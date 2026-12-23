@@ -463,8 +463,11 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         let tab = sh.diy.expect("ECON_DIY=1 without the 自选 table");
         let mut bst = crate::diy::BringSt { tier: 5, picks: vec![], used_owned: vec![], off: g.diy_off(), tab };
         let mut nsteps: Vec<usize> = vec![];
+        // `start.diy` names the bring: no decision is left
+        let given = from.as_ref().and_then(|f| f.start.as_ref()).and_then(|v| v.get("diy"));
+        if let Some(v) = given { g.diy_given(&sh.tabs, &mut bst, v).unwrap_or_else(|e| panic!("{}", e)); }
         for tier in crate::diy::DIY_TIERS {
-            if !crate::diy::tier_on(tier) { continue; } // ECON_DIY_TIERS
+            if given.is_some() || !crate::diy::tier_on(tier) { continue; } // ECON_DIY_TIERS
             bst.tier = tier;
             loop {
                 let cands = g.diy_candidates(&sh.tabs, &bst);
@@ -473,11 +476,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
                 let k = decide(&mut g, sh, cfg, &ctx, "diy", &cands, &mut ec, &st, None, bans_on, diy_obs, Some(&bst), obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, &mut seat);
                 nsteps.push(cands.len());
                 let (ti, ci) = match cands[k].act { Act::Diy(ti, ci) => (ti, ci), _ => break };
-                let si = bst.picks.iter().filter(|p| p.tier == tier).count();
-                let t = &tab.tiers[ti];
-                let base_c = t.slots[si];
-                bst.picks.push(crate::diy::DiyPick { base: base_c, golden: d.ch_raw(base_c).golden.unwrap(), tier, ti, ci, si });
-                if !t.cands[ci].proto { bst.used_owned.push(t.cands[ci].char_id.clone()); }
+                bst.push(d, ti, ci);
             }
         }
         let picks = g.diy_apply(&bst);

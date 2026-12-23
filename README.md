@@ -37,6 +37,14 @@ obs, result = env.reset(1, core="ursusShip", start={
     "pieces": [{"id": "chess_char_4_03_a", "golden": True, "at": "field"}]})
 ```
 
+自选干员在 `diy` 里指定，之后用 `charId` 当棋子 ID。现在只有莫菲丝和赤刃明霄陈（三技能）能用，每阶最多带 2 个：
+
+```python
+obs, result = env.reset(1, core="yanShip", start={
+    "round": 12, "level": 5, "diy": [{"id": "char_1050_chen3", "tier": 5}],
+    "pieces": [{"id": "char_1050_chen3", "golden": True, "at": "field"}]})
+```
+
 `start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
 
 并行采样用 `load("/path/to/data").Act3Pool(n)`：每局一个线程，`recv` 取回已到决策点的一批，`act` 提交动作，两者不必同步。

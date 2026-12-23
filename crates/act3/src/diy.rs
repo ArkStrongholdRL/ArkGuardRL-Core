@@ -243,6 +243,17 @@ impl DiyState {
 /// the bring step in progress (diy.mjs `st`)
 pub struct BringSt { pub tier: i64, pub picks: Vec<DiyPick>, pub used_owned: Vec<String>, pub off: Vec<bool>, pub tab: &'static DiyTable }
 
+impl BringSt {
+    /// candidate `ci` of tier index `ti` takes the tier's next slot
+    pub fn push(&mut self, d: &Data, ti: usize, ci: usize) {
+        let t = &self.tab.tiers[ti];
+        let si = self.picks.iter().filter(|p| p.tier == t.tier).count();
+        let base = t.slots[si];
+        self.picks.push(DiyPick { base, golden: d.ch_raw(base).golden.unwrap(), tier: t.tier, ti, ci, si });
+        if !t.cands[ci].proto { self.used_owned.push(t.cands[ci].char_id.clone()); }
+    }
+}
+
 /// diy.mjs summary(picks)
 fn summary(tab: &DiyTable, picks: &[DiyPick]) -> (f64, f64, f64, [f32; 26], [f32; 26]) {
     let (mut n5, mut n6, mut protos) = (0.0, 0.0, 0.0);
@@ -398,6 +409,23 @@ impl<'d> Game<'d> {
         }
         out.push(stop);
         out
+    }
+
+    /// `start.diy` = [{"id": charId, "tier": 5 (default) | 6, "skill": index (optional)}, …]: each must be a candidate the
+    /// policy could have chosen (same bans and limits; the tiers ECON_DIY_TIERS hides are open)
+    pub fn diy_given(&self, tabs: &crate::econ::tabs::Tabs, st: &mut BringSt, v: &Value) -> Result<(), String> {
+        for p in v.as_array().ok_or("start.diy: not a list")? {
+            let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            st.tier = p.get("tier").and_then(|x| x.as_i64()).unwrap_or(5);
+            let skill = p.get("skill").and_then(|x| x.as_i64());
+            let found = self.diy_candidates(tabs, st).into_iter().find_map(|c| match c.act {
+                Act::Diy(ti, ci) => { let k = &st.tab.tiers[ti].cands[ci]; (k.char_id == id && skill.map_or(true, |s| s == k.skill_index)).then_some((ti, ci)) }
+                _ => None,
+            });
+            let (ti, ci) = found.ok_or_else(|| format!("start.diy {}: cannot be brought at tier {} (not in the 自选 table, bond disabled, or no slot left)", id, st.tier))?;
+            st.push(self.d, ti, ci);
+        }
+        Ok(())
     }
 
     /// The bring is decided (diy.mjs bring after the policy's steps): PlayerState.setDiy(picks, { allowBot }) — the

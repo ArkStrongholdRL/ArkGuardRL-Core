@@ -54,11 +54,13 @@ fn field(g: &mut Game, uid: u32, at: &Value) -> Result<(), String> {
 
 /// Change the match before round `r` starts, with the game's own acquire / place / equip actions:
 ///   {"seed", "round" (fresh match only), "clear": true, "lp", "funds", "level", "layers": {bond: n},
-///    "pieces": [{"id", "golden", "at": "hand" (default) | "field" | [row, col, facing], "items": [id, …]}]}
+///    "diy": [{"id": charId, "tier", "skill"}] (fresh match only: the 自选 brought, instead of the policy's choice),
+///    "pieces": [{"id" (a brought 自选 operator by its charId), "golden", "at": "hand" (default) | "field" | [row, col, facing], "items": [id, …]}]}
 /// Acquire triggers stay silent, and `layers` is set last. Returns the round to start at.
 pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Result<i64, String> {
     let o = v.as_object().ok_or("start: not an object")?;
-    if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "pieces"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
+    if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "diy", "pieces"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
+    if !fresh && v.get("diy").is_some() { return Err("start.diy: only for a fresh match".into()); }
     if let Some(s) = v.get("seed").and_then(|x| x.as_u64()) { reseed(g, s as u32); }
     let mut r = r;
     if let Some(n) = v.get("round").and_then(|x| x.as_i64()) {
@@ -81,7 +83,8 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
     for (i, p) in v.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         let at = |e: String| format!("start.pieces[{}] {}: {}", i, id, e);
-        let c = d.cid(id).ok_or_else(|| at("unknown piece".into()))?;
+        let brought = || g.diy.as_ref().and_then(|s| s.roster.iter().find(|p| s.cand(p).char_id == id).map(|p| p.base));
+        let c = d.cid(id).or_else(brought).ok_or_else(|| at("unknown piece, or a 自选 operator not in start.diy".into()))?;
         let c = if p.get("golden").and_then(|x| x.as_bool()) == Some(true) { d.golden_chess(d.base_chess(c)).ok_or_else(|| at("no elite form".into()))? } else { c };
         let uid = g.acquire_chess(c, "start", true, true).ok_or_else(|| at("cannot be gained in this match (disabled or an unpicked 自选 slot)".into()))?;
         match p.get("at") {
