@@ -20,4 +20,9 @@ target = "arkguardrl_core._act3"
 path = "crates/act3-python/Cargo.toml"
 binding = "PyO3"
 debug = false
+py-limited-api = "auto"
 args = ["--locked"]
+
+# one wheel for every Python from 3.10 on
+[tool.distutils.bdist_wheel]
+py-limited-api = "cp310"

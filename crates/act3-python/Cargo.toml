@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 stronghold_rs = { path = "../act3" }
-pyo3 = { version = "=0.27.2", features = ["extension-module"] }
+pyo3 = { version = "=0.27.2", features = ["extension-module", "abi3-py310"] }
 numpy = "=0.27.1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 mimalloc = { version = "0.1", default-features = false }
