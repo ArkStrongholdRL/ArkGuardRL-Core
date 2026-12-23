@@ -3,13 +3,11 @@ import json
 import os
 from pathlib import Path
 
-from .native_runtime import load_extension
-
 _loaded = None
 
 
-def load(library, data):
-    """Load the extension once per process. `data` holds data/, engine/, training/ and models/ as in alpha-ark-cond.
+def load(data):
+    """The extension, set up once per process. `data` holds data/, engine/, training/ and models/ as in alpha-ark-cond.
 
     The engine reads its rule switches from the process environment, so they are set here.
     """
@@ -38,15 +36,16 @@ def load(library, data):
         'SH_MAP_FEAT': '1', 'SH_BOSSES': '1', 'SH_ITEM_ROW': '1', 'SH_COCOON_FIX': '1', 'SH_NO_AUTOSELL': '1', 'SH_DEV_FIXES': 'all',
         'SH_OFFER_LOCK': '1', 'SH_LIVE_LAYERS': 'all', 'SH_REAL_FIXES': 'all', 'SH_DETAIL': '1',
     })
-    _loaded = load_extension('_act3', library), root
+    from . import _act3
+    _loaded = _act3, root
     return _loaded[0]
 
 
 class Act3Env:
     """One match: reset / step / save / load. Use the extension's Act3Pool for many."""
 
-    def __init__(self, library, data):
-        self.pool = load(library, data).Act3Pool(1)
+    def __init__(self, data):
+        self.pool = load(data).Act3Pool(1)
 
     def _next(self):
         batch, done, errors = self.pool.recv()

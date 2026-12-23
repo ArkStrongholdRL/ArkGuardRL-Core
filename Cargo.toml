@@ -1,9 +1,7 @@
 [workspace]
-members = ["crates/engine", "crates/python"]
-exclude = ["crates/routes", "crates/slots", "crates/act3", "crates/act3-python"]
+members = ["crates/act3", "crates/act3-python"]
 resolver = "2"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
-
+codegen-units = 4

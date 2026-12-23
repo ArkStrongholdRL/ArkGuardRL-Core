@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "stronghold_rs"
 version = "0.1.0"
@@ -12,12 +10,3 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 indexmap = "2"
 half = "2"
 mimalloc = { version = "0.1", default-features = false }
-
-[profile.release]
-opt-level = 3
-lto = "fat"
-codegen-units = 1
-debug = 1
-
-[profile.dev]
-opt-level = 1
