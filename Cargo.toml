@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/engine", "crates/python"]
-exclude = ["crates/routes", "crates/slots"]
+exclude = ["crates/routes", "crates/slots", "crates/act3", "crates/act3-python"]
 resolver = "2"
 
 [profile.release]

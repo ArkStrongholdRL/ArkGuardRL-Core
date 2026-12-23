@@ -18,3 +18,9 @@ deterministic math from Stronghold Protocol commit
 41bbca5712ac08394bbc4d5b4e3411c6be1634b6 (app 0.3.3), under GPL-3.0-or-later.
 The trigonometric routines retain the upstream fdlibm-based algorithms and
 operation order.
+
+crates/act3 is the Rust engine of alpha-ark-cond (https://github.com/jiyideshenke/alpha-ark-cond,
+`114b1496a6bec30582670fe92489e7768eb7d221`), a fork of AlphaArk (https://github.com/Archettto/alpha-ark),
+GPL-3.0-or-later. Changed here: decisions made outside the engine, resumable round states, chosen
+lineups at a round's start, the core bond per match (src/seat.rs, src/env.rs). The game data, tables
+and the placement generator's weights (CC BY-NC 4.0, Archettto) it reads are not included.

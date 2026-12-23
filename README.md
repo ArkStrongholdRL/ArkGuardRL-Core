@@ -56,6 +56,28 @@ with gym.make(
 将随机采样替换为策略选出的候选行索引即可接入模型。核心支持 `band_amiya`、`band_sarkazb`、`band_chen`、`band_sciurus`。
 Linux 动态库为 `lib_native.so`，Windows 使用 CI 的 `_native*.pyd`。[跨平台构建](docs/benchmarks/README.md#跨平台构建)
 
+## 单人规程 20（act3 引擎）
+
+`crates/act3` 是另一套引擎，跑 `act3autochess@V3_1_1` 的 `mode_single_20`，与上面的 0.3.3 运行时互不依赖。数据目录需自备，结构同 alpha-ark-cond 的 `data/`、`engine/`、`training/econ/`、`models/`。
+
+```sh
+cd crates/act3-python && PYO3_PYTHON="$(command -v python3)" cargo build --release --locked
+```
+
+```python
+from arkguardrl_core.act3 import Act3Env
+
+env = Act3Env("crates/act3-python/target/release/lib_act3.dylib", "/path/to/data")
+obs, result = env.reset(1, band="band_bonus", core="ursusShip")
+state = env.save()                                   # 任意决策点存档，env.load(state) 续打
+obs, result = env.step(0)                            # 候选行下标；对局结束时 obs 为 None
+obs, result = env.reset(1, core="ursusShip", start={  # 从指定阵容开局
+    "round": 12, "level": 5, "lp": 20, "layers": {"ursusShip": 60},
+    "pieces": [{"id": "chess_char_4_03_a", "golden": True, "at": "field"}]})
+```
+
+`obs["bond"]` 是所选核心盟约的人数、档位、是否激活、层数。并行训练用扩展模块的 `Act3Pool`（`reset`、`recv`、`act`、`save`、`load`）。
+
 ## 环境接口
 
 观测为 NumPy 字典，动作引用当前候选行，默认容量 16,384。
