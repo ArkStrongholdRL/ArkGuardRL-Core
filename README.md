@@ -64,7 +64,7 @@ engine.layout(state)                 # 回合末的站位：{"plan": [[uid, "行
 engine.placement(state)              # 站位生成器的输入
 ```
 
-`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
+默认按单人 20 级读数据，多人对局传 `mode="mode_multi_abyss"` 等模式名。`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
 
 ## 观测
 

@@ -37,10 +37,13 @@ def load(source, game_data):
 
 
 class LiveEngine:
-    """`net`: an exported attention economy net, for `decide`. `generator`: a placement generator bundle (.genrs), for `layout`."""
+    """`net`: an exported attention economy net, for `decide`. `generator`: a placement generator bundle (.genrs), for `layout`.
 
-    def __init__(self, source, game_data, net=None, generator=None):
-        self._live = load(source, game_data).Act3Live(*(None if p is None else str(p) for p in (net, generator)))
+    `mode`: the match's mode, `mode_single_*` or `mode_multi_*`. Engines of one mode share its data.
+    """
+
+    def __init__(self, source, game_data, net=None, generator=None, mode='mode_single_20'):
+        self._live = load(source, game_data).Act3Live(*(None if p is None else str(p) for p in (net, generator)), mode)
 
     def decide(self, state, phase, **options):
         """The net's choice: {value, probability, count, action}. Options are the request fields of live.rs."""

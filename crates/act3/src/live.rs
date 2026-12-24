@@ -90,7 +90,7 @@ fn fit_kinds(g: &Game, boss: Option<&str>, seen: &BTreeSet<String>, allowed: Opt
         let ok = allowed.map_or(true, |a| a.contains(&pick.ty));
         if !ok && !leader { continue; }
         setup.picks[round as usize] = Some(pick.clone());
-        let wave = match boss { Some(b) => crate::waves::build_boss_wave(d, &setup, round, b, true), None => crate::waves::build_normal_wave(d, &setup, round) };
+        let wave = match boss { Some(b) => crate::waves::build_boss_wave(d, &setup, round, b, d.is_solo()), None => crate::waves::build_normal_wave(d, &setup, round) };
         let mut shown: Vec<_> = wave.spawns.iter().filter(|s| s.tag.as_deref() != Some("part")).collect();
         shown.sort_by(|a, b| a.time.total_cmp(&b.time));
         let kinds: BTreeSet<String> = shown.iter().map(|s| s.enemy_key.clone()).collect();
@@ -386,7 +386,7 @@ pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
     let boss = g.boss_wave.is_some();
     let hidden = g.round != g.d.boss_round();
     let leader = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let wave = if boss { crate::teach::boss_wave(g.d, &g.setup, g.round, &leader) } else { crate::teach::normal_wave(g.d, &g.setup, g.round) };
+    let wave = if boss { crate::teach::boss_wave_solo(g.d, &g.setup, g.round, &leader, g.d.is_solo()) } else { crate::teach::normal_wave(g.d, &g.setup, g.round) };
     let mut out = crate::teach::state_of(&mut g, &wave, boss);
     for p in out["pieces"].as_array_mut().into_iter().flatten() { if p["d"].is_null() { p["d"] = json!("RIGHT"); } }
     let tiles = req["state"]["self"].get("deployTiles").and_then(|x| x.as_object());
