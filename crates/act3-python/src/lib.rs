@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use stronghold_rs::econ::{attn::AttnNet, cands::{dyn_w, Cand, BONDS}, tokens::{Toks, TF, TI}};
 use stronghold_rs::env::{act_detail, round_detail, run_game_seat, Cfg, RoundState, Shared, PORTED_BANDS};
 use stronghold_rs::game::Game;
+use stronghold_rs::gen::GenRs;
 use stronghold_rs::seat::{From as Origin, Seat, SendState};
 
 #[global_allocator]
@@ -234,7 +235,7 @@ impl Act3Pool {
 /// Decisions on a match played elsewhere (stronghold_rs::live): requests and answers are JSON. Calls share nothing but the
 /// data and the net, so they may come from any thread.
 #[pyclass(frozen)]
-struct Act3Live { sh: &'static Shared, net: Option<AttnNet> }
+struct Act3Live { sh: &'static Shared, net: Option<AttnNet>, gen: Option<GenRs> }
 
 impl Act3Live {
     fn run(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
@@ -245,17 +246,18 @@ impl Act3Live {
 
 #[pymethods]
 impl Act3Live {
-    /// `net`: an exported attention economy net (without it only `placement` answers)
+    /// `net`: an exported attention economy net, for `decide`; `generator`: a placement generator bundle, for `layout`
     #[new]
-    #[pyo3(signature = (net=None))]
-    fn new(py: Python<'_>, net: Option<String>) -> PyResult<Self> {
+    #[pyo3(signature = (net=None, generator=None))]
+    fn new(py: Python<'_>, net: Option<String>, generator: Option<String>) -> PyResult<Self> {
         py.detach(|| {
             let sh = shared()?;
             let net = net.map(|p| catch_unwind(|| AttnNet::load(&p)).map_err(|e| format!("{p}: {}", text(e)))).transpose()?;
             if let Some(n) = net.as_ref().filter(|n| n.dyn_w != dyn_w()) { return Err(format!("the net reads {} candidate features, the engine writes {}", n.dyn_w, dyn_w())); }
+            let gen = generator.map(|p| catch_unwind(|| GenRs::load_current(&p)).map_err(|e| format!("{p}: {}", text(e))).and_then(|r| r)).transpose()?;
             // reading the data leaves some 40 MB of freed pages with the allocator, and a live match never needs them again
             unsafe { mi_collect(true) };
-            Ok(Act3Live { sh, net })
+            Ok(Act3Live { sh, net, gen })
         }).map_err(PyRuntimeError::new_err)
     }
     fn decide(&self, py: Python<'_>, request: &str) -> PyResult<String> {
@@ -263,6 +265,10 @@ impl Act3Live {
         self.run(py, request, |sh, q| stronghold_rs::live::decide(sh, net, q))
     }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
+    fn layout(&self, py: Python<'_>, request: &str) -> PyResult<String> {
+        let gen = self.gen.as_ref().ok_or_else(|| bad("no placement generator was loaded"))?;
+        self.run(py, request, |sh, q| stronghold_rs::live::layout(sh, gen, q))
+    }
 }
 
 #[pymodule]

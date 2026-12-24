@@ -10,6 +10,7 @@ use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{attn::{forward_toks, AttnNet, AttnWork}, cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
 use crate::game::*;
+use crate::gen::GenRs;
 use crate::jsv;
 use crate::waves::{Pick, Wave};
 use serde_json::{json, Value};
@@ -391,4 +392,12 @@ pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
     let tiles = req["state"]["self"].get("deployTiles").and_then(|x| x.as_object());
     if let (Some(t), Some(map)) = (tiles, out["deployMap"].as_array_mut()) { map.retain(|x| x[0].as_str().is_some_and(|k| t.contains_key(k))); }
     Ok(out)
+}
+
+/// The generator's greedy layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
+/// generator has no legal layout the plan is the board as it stands, and `fallback` says why.
+pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
+    let state = placement(sh, req)?;
+    let mut r = gen.respond(&json!({ "state": state, "mode": "b" }))?;
+    Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"].take(), "fallback": r["fallback"].take() }))
 }

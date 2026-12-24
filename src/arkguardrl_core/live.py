@@ -37,10 +37,10 @@ def load(source, game_data):
 
 
 class LiveEngine:
-    """`net`: an exported attention economy net; without it only `placement` answers."""
+    """`net`: an exported attention economy net, for `decide`. `generator`: a placement generator bundle (.genrs), for `layout`."""
 
-    def __init__(self, source, game_data, net=None):
-        self._live = load(source, game_data).Act3Live(None if net is None else str(net))
+    def __init__(self, source, game_data, net=None, generator=None):
+        self._live = load(source, game_data).Act3Live(*(None if p is None else str(p) for p in (net, generator)))
 
     def decide(self, state, phase, **options):
         """The net's choice: {value, probability, count, action}. Options are the request fields of live.rs."""
@@ -49,3 +49,10 @@ class LiveEngine:
     def placement(self, state, **options):
         """The placement generator's input for the seat."""
         return json.loads(self._live.placement(json.dumps(dict(options, state=state))))
+
+    def layout(self, state, **options):
+        """The generator's layout of the board: {plan: [[uid, "row,col", facing]], changed, fallback}.
+
+        Without a legal layout `plan` is the board as it stands and `fallback` says why.
+        """
+        return json.loads(self._live.layout(json.dumps(dict(options, state=state))))
