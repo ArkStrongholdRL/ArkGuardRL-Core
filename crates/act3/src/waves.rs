@@ -120,7 +120,7 @@ pub fn replaced_count(d: &Data, tpl_key: &str, n: i64, new_key: &str) -> i64 {
     (min as f64).max((max as f64).min(r)) as i64
 }
 
-fn first_half_max(d: &Data) -> i64 { int_or(gen(d).and_then(|g| g.get("firstHalfMaxRound")), (int_or(gen(d).and_then(|g| g.get("maxLevelCnt")), 15) as f64 / 2.0).floor() as i64) }
+pub(crate) fn first_half_max(d: &Data) -> i64 { int_or(gen(d).and_then(|g| g.get("firstHalfMaxRound")), (int_or(gen(d).and_then(|g| g.get("maxLevelCnt")), 15) as f64 / 2.0).floor() as i64) }
 
 fn entry_list(d: &Data) -> Vec<&Value> {
     let mut e: Vec<&Value> = match factions(d).get("entries").and_then(|x| x.as_object()) {

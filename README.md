@@ -4,7 +4,7 @@
 
 ## 安装
 
-需要 Python 3.10+ 和 Rust stable，支持 Linux 和 macOS。
+需要 Python 3.10+ 和 Rust stable，支持 Linux、macOS 和 Windows。
 
 ```sh
 git clone https://github.com/ArkStrongholdRL/ArkGuardRL-Core.git
@@ -48,6 +48,21 @@ obs, result = env.reset(1, core="yanShip", start={
 `start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
 
 并行采样用 `load("/path/to/data").Act3Pool(n)`：每局一个线程，`recv` 取回已到决策点的一批，`act` 提交动作，两者不必同步。
+
+## 实战决策
+
+`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选、特征和前向给出一步决策，在 Python 进程内运行：
+
+```python
+from arkguardrl_core.live import LiveEngine
+
+engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1", "/path/to/econ-net")
+engine.decide(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
+# {"value": …, "probability": …, "count": 12, "action": {"kind": "buy", "idx": 2}}
+engine.placement(state)              # 站位生成器的输入
+```
+
+`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
 
 ## 观测
 

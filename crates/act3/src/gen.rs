@@ -497,7 +497,9 @@ trait Isa {
     unsafe fn exps(v: &mut [f32], m: f32) { for x in v.iter_mut() { *x = expf(*x - m); } }
 }
 struct Scalar;
-impl Isa for Scalar { #[inline(always)] unsafe fn gemm(x: &[f32], rows: usize, w: &Packed, bias: Option<&[f32]>, y: &mut [f32]) { gemm_scalar(x, rows, w, bias, y) } }
+// a function of its own: copied into every layer of the decode it makes one so large that LLVM's MSVC exception handling
+// (colorEHFunclets, once per loop) takes over 15 minutes on it
+impl Isa for Scalar { #[inline(never)] unsafe fn gemm(x: &[f32], rows: usize, w: &Packed, bias: Option<&[f32]>, y: &mut [f32]) { gemm_scalar(x, rows, w, bias, y) } }
 
 /// the panels' columns of one row block, scalar: acc_j = Σ_k x_k · w_kj (fused, k ascending, from 0), then + bias_j
 #[inline(always)]

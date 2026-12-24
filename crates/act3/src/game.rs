@@ -263,4 +263,6 @@ pub struct Game<'d> {
     /// ECON_DIY: the JS call depth (frames) of the running code and the depths of the economy.js frames on it (crate::diy
     /// jsf_in / jsf_out: games.json diy.draws classifies a draw by env_full's 10-frame stack trace)
     pub jsd: i32, pub econ_d: Vec<i32>,
+    /// the seat mirrors a match played elsewhere (crate::live)
+    pub live: Option<crate::live::LiveView>,
 }

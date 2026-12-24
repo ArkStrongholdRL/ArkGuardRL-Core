@@ -657,6 +657,7 @@ impl<'d> Game<'d> {
     /// economy.js priceOf (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
     pub fn price_of(&mut self, slot: &Slot) -> f64 { self.jsf_in(1, true); let r = self.price_of_js(slot); self.jsf_out(1, true); r }
     fn price_of_js(&mut self, slot: &Slot) -> f64 {
+        if self.live.is_some() { return slot.base_price; }
         let mut ev = Ev { slot: Some(slot.clone()), kind: Some(slot.kind.as_str()), price: slot.base_price, ..Default::default() };
         self.dispatch(Hook::Price, &mut ev);
         let p = ev.price;
@@ -1265,7 +1266,7 @@ impl<'d> Game<'d> {
         self.deploy_map.clone().unwrap()
     }
     /// Match.deployFieldOf: 'bossL' while the boss round's waves are planned (solo: the left half)
-    pub fn deploy_field_of(&self) -> &'static str { if self.boss_wave.is_some() { "bossL" } else { "normal" } }
+    pub fn deploy_field_of(&self) -> &'static str { if self.boss_wave.is_none() { "normal" } else if self.live.is_some_and(|v| v.right_half) { "bossR" } else { "bossL" } }
     /// _evictIllegal
     fn evict_illegal(&mut self) {
         self.legality_stale = false;
