@@ -484,7 +484,7 @@ pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
 fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
     let mut tiles = tiles_of(own);
     if tiles.is_empty() { tiles = g.deploy_map_now().iter().map(|x| x.0).collect(); }
-    let waiting: Vec<Piece> = g.hand.iter().chain(g.temp.iter()).flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
+    let waiting: Vec<Piece> = g.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
     for uid in g.by_value(&waiting) {
         if g.deploy_count() >= g.deploy_cap() { break; }
         if let Some((r, c)) = destination(g, uid, &tiles) { let _ = g.move_to_board(uid, r, c, Dir::Right); }
@@ -511,16 +511,20 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
 }
 
 /// The generator's greedy layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
-/// generator has no legal layout the plan is the board as it stands, and `fallback` says why. With "fill" the
+/// generator has no legal layout, or the wave is unknown, the plan is the board as it stands, and `fallback` says why. With "fill" the
 /// board is completed first (`fill`): "equips" lists the [item uid, operator uid] pairs and "summons" the summons to field after
 /// the plan, [[id, owner uid, "row,col", dir]].
 pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
-    let mut g = known_seat(sh, req)?;
+    let (mut g, known) = seat(sh, req)?;
     let own = &req["state"]["self"];
-    if !flag(req, "fill") { return generated(&mut g, gen, own); }
-    let equips = fill(&mut g, own);
-    let mut out = generated(&mut g, gen, own)?;
+    let equips = if flag(req, "fill") { Some(fill(&mut g, own)) } else { None };
+    // an unread enemy panel is no reason to leave the prep unfinished
+    let mut out = if known { generated(&mut g, gen, own)? } else {
+        let plan: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|(k, p)| json!([p.uid, key_str(*k), p.dir.unwrap_or(Dir::Right).as_str()])).collect();
+        json!({ "plan": plan, "changed": false, "fallback": "no wave fits the enemies shown" })
+    };
+    let Some(equips) = equips else { return Ok(out) };
     out["equips"] = json!(equips);
     out["summons"] = json!(field(&mut g, &out["plan"]));
     Ok(out)
