@@ -58,7 +58,7 @@ from arkguardrl_core.live import LiveEngine
 
 engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1", "/path/to/econ-net")
 engine.decide(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
-# {"value": …, "probability": …, "count": 12, "action": {"kind": "buy", "slot": 2}}
+# {"value": …, "probability": …, "count": 12, "action": {"kind": "buy", "idx": 2}}
 engine.placement(state)              # 站位生成器的输入
 ```
 
