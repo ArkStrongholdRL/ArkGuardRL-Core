@@ -2,7 +2,7 @@
 //! the same candidates, tokens and forward as a simulated match. Nothing is played on; every call starts from its own state.
 //!
 //! A request is {"state", "phase": "econ" | "offer" | "card" | "diy", "stats": {steps, buys, sells, refreshes}, "frozen",
-//! "fielded": [uid], "benched": [uid], "exclude": [item id prefix], "enemyScale": [hp, speed]}. `state` is the harness's
+//! "fielded": [uid], "benched": [uid], "exclude": [item id prefix], "enemyScale": [hp, speed, atk?, attack speed bonus?]}. `state` is the harness's
 //! ScreenState: {"match": {round, stageId, bossId, hiddenBossId, disabledBonds, bondChoice, factions, sp}, "self": {lp, funds,
 //! bandId, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
 use crate::data::Data;
@@ -12,8 +12,9 @@ use crate::env::Shared;
 use crate::game::*;
 use crate::gen::GenRs;
 use crate::jsv;
-use crate::waves::{Pick, Wave};
-use serde_json::{json, Value};
+use crate::teach::{self, Plan};
+use crate::waves::{Pick, Setup, Wave};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
 type Res<T> = Result<T, String>;
@@ -25,6 +26,19 @@ pub struct LiveView {
     pub right_half: bool,
     /// the round's enemy (HP, speed) multipliers, when the caller knows better than the mode table
     pub enemy_scale: Option<(f64, f64)>,
+    /// and its (ATK multiplier, attack speed bonus), which only a battle reads
+    pub enemy_attack: Option<(f64, f64)>,
+}
+impl LiveView {
+    /// the known multipliers in place of the mode table's `base`, on the spawns of a battle
+    pub fn rescale(&self, base: &Map<String, Value>, spawns: &mut [Value]) {
+        let old = |k: &str| base.get(k).and_then(|x| x.as_f64()).unwrap_or(1.0);
+        for m in spawns.iter_mut().filter_map(|s| s.get_mut("mods")?.as_object_mut()) {
+            let mut mul = |k: &str, x: f64| if let Some(v) = m.get(k).and_then(|v| v.as_f64()) { m.insert(k.into(), json!(v * x / old(k))); };
+            if let Some((hp, speed)) = self.enemy_scale { mul("hpMul", hp); mul("speedMul", speed); }
+            if let Some((atk, aspd)) = self.enemy_attack { mul("atkMul", atk); m.insert("aspdAdd".into(), json!(aspd)); }
+        }
+    }
 }
 
 fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] { v.get(k).and_then(|x| x.as_array()).map(|x| x.as_slice()).unwrap_or(&[]) }
@@ -74,62 +88,118 @@ fn faction_types(d: &Data, names: &[Value]) -> Option<BTreeSet<String>> {
     Some(out)
 }
 
-#[derive(Clone)]
-struct Fit { pick: Pick, wave: Wave, kinds: BTreeSet<String>, sig: String }
-struct Found { fit: Fit, distinct: usize, approx: bool }
+/// one row of the round's enemy preview
+#[derive(Clone, PartialEq)]
+struct Row { key: String, count: i64, gate: String, fly: bool, elite: bool, boss: bool, t: f64, bounty: bool }
+impl Row {
+    fn new(key: &str, count: i64, t: f64, info: &Value, boss: bool, bounty: bool) -> Row {
+        Row { key: key.into(), count: count.max(1), gate: text(info, "gate").unwrap_or("lower").into(), fly: flag(info, "fly"), elite: flag(info, "elite") || boss, boss, t: t.max(0.0), bounty }
+    }
+    fn of_wave(d: &Data, w: &Wave) -> Vec<Row> {
+        let tpl = w.template_id.as_ref().and_then(|t| d.rec("waves", t));
+        let route = |i: i64| tpl.and_then(|t| t.get("routes")).and_then(|r| r.get(usize::try_from(i).ok()?));
+        let leader = matches!(tpl.and_then(|t| text(t, "kind")), Some("boss" | "hidden"));
+        w.spawns.iter().filter(|s| s.tag.as_deref() != Some("part")).map(|s| {
+            let boss = s.tag.as_deref() == Some("boss");
+            Row::new(&s.enemy_key, s.count, s.time, &teach::preview_info(d, &s.enemy_key, route(s.route_index), boss, Some(leader)), boss, false)
+        }).collect()
+    }
+    fn json(&self) -> Value {
+        json!({ "enemyKey": self.key, "count": self.count, "gate": self.gate, "t": teach::jn(self.t), "fly": self.fly, "elite": self.elite, "boss": self.boss,
+            "source": if self.bounty { "bounty" } else { "wave" } })
+    }
+}
+fn kinds(rows: &[Row]) -> BTreeSet<String> { rows.iter().map(|r| r.key.clone()).collect() }
 
-fn fit_kinds(g: &Game, boss: Option<&str>, seen: &BTreeSet<String>, allowed: Option<&BTreeSet<String>>, bounties: &BTreeSet<String>) -> Option<Found> {
-    let (d, round) = (g.d, g.round);
-    let leader = boss.is_some_and(|b| d.round_cfg(round).and_then(|c| c.get("bossTemplates")).and_then(|t| t.get(b)).is_some()
-        && d.rec("bosses", b).and_then(|x| text(x, "enemyKey")).is_some_and(|k| seen.contains(k)));
-    let mut setup = g.setup.clone();
+/// a pick the round can have drawn: what the wave alone shows, and with the bounties that still come
+#[derive(Clone)]
+struct Fit { pick: Pick, wave: Wave, base: Vec<Row>, rows: Vec<Row> }
+/// `approx`: the enemies shown are not exactly the pick's; `partial`: the pick even has some that were not shown
+struct Found { rows: Vec<Row>, fit: Fit, distinct: usize, approx: bool, partial: bool }
+/// what is known of a round: its leader (None on a normal round), the enemy kinds shown and the bounties taken
+struct Seen<'a> { boss: Option<&'a str>, kinds: BTreeSet<String>, bounties: &'a [Bounty] }
+
+fn fit_kinds(d: &Data, setup: &Setup, round: i64, seen: &Seen, allowed: Option<&BTreeSet<String>>, allow_partial: bool) -> Option<Found> {
+    let leader = seen.boss.is_some_and(|b| d.round_cfg(round).and_then(|c| c.get("bossTemplates")).and_then(|t| t.get(b)).is_some()
+        && d.rec("bosses", b).and_then(|x| text(x, "enemyKey")).is_some_and(|k| seen.kinds.contains(k)));
+    let mut setup = setup.clone();
     setup.picks = vec![None; round.max(0) as usize + 1];
     let mut fits: Vec<Fit> = vec![];
     let mut fixed: Option<BTreeSet<String>> = None;   // the kinds every pick of a recognised leader's template has
     for pick in candidate_picks(d, round) {
-        let ok = allowed.map_or(true, |a| a.contains(&pick.ty));
+        let ok = allowed.is_none_or(|a| a.contains(&pick.ty));
         if !ok && !leader { continue; }
         setup.picks[round as usize] = Some(pick.clone());
-        let wave = match boss { Some(b) => crate::waves::build_boss_wave(d, &setup, round, b, d.is_solo()), None => crate::waves::build_normal_wave(d, &setup, round) };
-        let mut shown: Vec<_> = wave.spawns.iter().filter(|s| s.tag.as_deref() != Some("part")).collect();
-        shown.sort_by(|a, b| a.time.total_cmp(&b.time));
-        let kinds: BTreeSet<String> = shown.iter().map(|s| s.enemy_key.clone()).collect();
-        if leader { fixed = Some(match fixed { None => kinds.clone(), Some(f) => f.intersection(&kinds).cloned().collect() }); }
-        if !ok { continue; }
-        let sig = shown.iter().map(|s| format!("{},{},{},{},{:?}", s.enemy_key, s.count, s.route_index, s.time, s.tag)).collect::<Vec<_>>().join(";");
-        fits.push(Fit { pick, wave, kinds, sig });
+        let wave = match seen.boss { Some(b) => crate::waves::build_boss_wave(d, &setup, round, b, d.is_solo()), None => crate::waves::build_normal_wave(d, &setup, round) };
+        let mut base = Row::of_wave(d, &wave);
+        let mut rows = base.clone();
+        if !seen.bounties.is_empty() {
+            let full = match seen.boss { Some(b) => teach::boss_wave_solo(d, &setup, round, b, d.is_solo()), None => teach::normal_wave(d, &setup, round) };
+            rows.extend(teach::bounty_spawns(d, round, &full, seen.bounties, "ai_0", None).iter()
+                .map(|s| Row::new(text(s, "enemyKey").unwrap_or(""), int(s, "count").unwrap_or(1), num(s, "time").unwrap_or(0.0), &s["preview"], false, true)));
+        }
+        for v in [&mut base, &mut rows] { v.sort_by(|a, b| a.t.total_cmp(&b.t)); }
+        if leader { let k = kinds(&base); fixed = Some(match fixed { None => k, Some(f) => f.intersection(&k).cloned().collect() }); }
+        if ok { fits.push(Fit { pick, wave, base, rows }); }
     }
     let exact = |want: &BTreeSet<String>| {
-        let mut out: Vec<Fit> = vec![];
-        for f in &fits { if f.kinds.union(bounties).eq(want.iter()) && out.iter().all(|x| x.sig != f.sig) { out.push(f.clone()); } }
+        let mut out: Vec<&Fit> = vec![];
+        for f in &fits { if kinds(&f.rows) == *want && out.iter().all(|x| x.rows != f.rows) { out.push(f); } }
         out
     };
-    let mut all = exact(seen);
-    if let (true, Some(f)) = (all.is_empty(), &fixed) { all = exact(&seen.union(f).cloned().collect()); }
-    let approx = all.is_empty();
-    if approx {
-        // the screen shows more than the wave has (a bounty the caller lost track of): the pick explaining the most of it
-        let mut best = 0;
-        for f in fits.iter().filter(|f| f.kinds.is_subset(seen)) {
-            if all.is_empty() || f.kinds.len() > best { best = f.kinds.len(); all = vec![f.clone()]; }
-            else if f.kinds.len() == best && all.len() < 2 && all[0].sig != f.sig { all.push(f.clone()); }
-        }
+    let found = |all: Vec<&Fit>, base: bool, approx: bool, partial: bool| all.first().map(|&f| Found { rows: if base { f.base.clone() } else { f.rows.clone() }, fit: f.clone(), distinct: all.len(), approx, partial });
+    let mut all = exact(&seen.kinds);
+    if let (true, Some(f)) = (all.is_empty(), &fixed) { all = exact(&seen.kinds.union(f).cloned().collect()); }
+    if !all.is_empty() { return found(all, false, false, false); }
+    // the screen shows more than the wave has (a bounty the caller lost track of): the pick explaining the most of it
+    let mut best = 0;
+    for f in &fits {
+        let k = kinds(&f.base);
+        if !k.is_subset(&seen.kinds) { continue; }
+        if all.is_empty() || k.len() > best { best = k.len(); all = vec![f]; } else if k.len() == best && all.len() < 2 && all[0].base != f.base { all.push(f); }
     }
-    Some(Found { distinct: all.len(), fit: all.into_iter().next()?, approx })
+    if !all.is_empty() || !allow_partial { return found(all, true, true, false); }
+    // the screen misses some of every pick: the one with the most kinds shown, then the fewest missing
+    let mut best = (0, 0);
+    for f in fits.iter().filter(|f| !f.rows.is_empty()) {
+        let k = kinds(&f.rows);
+        let shown = k.intersection(&seen.kinds).count();
+        let score = (shown as i64, shown as i64 - k.len() as i64);
+        if !all.is_empty() && score < best { continue; }
+        if all.is_empty() || score > best { best = score; all = vec![f]; } else if all.len() < 2 && all[0].rows != f.rows { all.push(f); }
+    }
+    found(all, false, true, true)
 }
 
-/// The panel's enemy types are a hint: only a unique exact fit without them overrides it.
-fn find_wave(g: &Game, boss: Option<&str>, own: &Value, pub_: &Value) -> Option<Fit> {
-    let seen: BTreeSet<String> = list(own, "nextEnemies").iter().filter_map(|e| text(e, "enemyKey")).map(|s| s.to_string()).collect();
-    if seen.is_empty() { return None; }
-    let bounties: BTreeSet<String> = list(own, "bounties").iter().filter_map(|b| b.get("card").and_then(|c| text(c, "enemyKey")))
-        .filter(|k| g.d.rec("enemies", k).is_some()).map(|s| s.to_string()).collect();
-    let names = list(pub_, "factions");
-    let hinted = fit_kinds(g, boss, &seen, faction_types(g.d, names).as_ref(), &bounties);
-    if !names.is_empty() && hinted.as_ref().map_or(true, |h| h.approx) {
-        if let Some(f) = fit_kinds(g, boss, &seen, None, &bounties) { if f.distinct == 1 && !f.approx { return Some(f.fit); } }
+/// The round's wave and whether the panel's enemy types were set aside: they are a hint, which a unique exact fit without
+/// them overrides, and so does any fit when nothing fits them.
+fn find_wave(d: &Data, setup: &Setup, round: i64, seen: &Seen, factions: &[Value], allow_partial: bool) -> Option<(Found, bool)> {
+    let hinted = fit_kinds(d, setup, round, seen, faction_types(d, factions).as_ref(), allow_partial);
+    if !factions.is_empty() && hinted.as_ref().is_none_or(|h| h.approx) {
+        let free = fit_kinds(d, setup, round, seen, None, hinted.is_none() && allow_partial);
+        if let Some(f) = free.filter(|f| (f.distinct == 1 && !f.approx) || (hinted.is_none() && allow_partial)) { return Some((f, true)); }
     }
-    hinted.map(|h| h.fit)
+    hinted.map(|h| (h, false))
+}
+
+fn seen_kinds(v: &[Value]) -> BTreeSet<String> { v.iter().filter_map(|e| e.as_str().or_else(|| text(e, "enemyKey"))).map(|s| s.to_string()).collect() }
+fn bounties(v: &Value) -> Vec<Bounty> {
+    list(v, "bounties").iter().enumerate().map(|(i, b)| Bounty { id: format!("bounty:s{i}"), card: b.get("card").cloned().unwrap_or(Value::Null),
+        rounds_left: int(b, "roundsLeft").unwrap_or(1), chooser: None, econ_pick: None }).collect()
+}
+
+/// The round's enemies in full, from the kinds a screen names: {"round", "kinds", "bossId", "bounties", "factions",
+/// "allowPartial"} gives {"preview", "templateId", "distinct", "approx", "partial", "factionFallback"}, or a null preview when
+/// nothing fits.
+pub fn preview(sh: &Shared, req: &Value) -> Res<Value> {
+    let d = &sh.d;
+    let round = int(req, "round").ok_or("round")?;
+    let boss = (round == d.boss_round() || Some(round) == d.hidden_round()).then(|| text(req, "bossId").unwrap_or(""));
+    let bounties = bounties(req);
+    let seen = Seen { boss, kinds: seen_kinds(list(req, "kinds")), bounties: &bounties };
+    let Some((f, fallback)) = find_wave(d, &Game::new(d, 1).setup, round, &seen, list(req, "factions"), flag(req, "allowPartial")) else { return Ok(json!({ "preview": null })) };
+    Ok(json!({ "preview": f.rows.iter().map(Row::json).collect::<Vec<_>>(), "templateId": f.fit.wave.template_id, "distinct": f.distinct,
+        "approx": f.approx, "partial": f.partial, "factionFallback": fallback }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -200,8 +270,9 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     let mut g = Game::new(d, 1);
     g.loadout = sh.tabs.loadout.iter().map(|(&c, (s, module))| (c, *s, module.clone())).collect();
     g.loadout.sort_by_key(|x| x.0);
+    let scale = |i: usize| req.get("enemyScale").and_then(|x| Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)));
     g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
-        enemy_scale: req.get("enemyScale").and_then(|x| Some((x.get(0)?.as_f64()?, x.get(1)?.as_f64()?))) });
+        enemy_scale: scale(0), enemy_attack: scale(2) });
     // ---- match
     g.round = int(m, "round").ok_or("match.round")?;
     g.phase = Phase::Prep;
@@ -222,7 +293,9 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     });
     // ---- the wave
     let leader = if g.round == d.boss_round() { g.boss_id.clone() } else if Some(g.round) == d.hidden_round() { g.setup.hidden_boss_id.clone() } else { None };
-    let fit = find_wave(&g, leader.as_deref(), own, m);
+    g.bounties = bounties(own);
+    let seen = Seen { boss: leader.as_deref(), kinds: seen_kinds(list(own, "nextEnemies")), bounties: &g.bounties };
+    let fit = if seen.kinds.is_empty() { None } else { find_wave(d, &g.setup, g.round, &seen, list(m, "factions"), false).map(|(f, _)| f.fit) };
     let known = fit.is_some();
     g.setup.picks = vec![None; g.round.max(0) as usize + 1];
     let wave = fit.map(|f| { g.setup.picks[g.round as usize] = Some(f.pick); f.wave });
@@ -247,8 +320,6 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     for b in list(own, "bonds") {
         if let (Some(id), Some(n)) = (text(b, "bondId").and_then(|b| d.bid(b)), num(b, "layers").filter(|n| *n != 0.0)) { g.set_layers(id, n); }
     }
-    g.bounties = list(own, "bounties").iter().enumerate().map(|(i, b)| Bounty { id: format!("bounty:s{i}"), card: b.get("card").cloned().unwrap_or(Value::Null),
-        rounds_left: int(b, "roundsLeft").unwrap_or(1), chooser: None, econ_pick: None }).collect();
     g.command_marks = list(own, "commandMarks").to_vec();
     // ---- pieces
     let mut item_uid = 1_000_000;
@@ -378,26 +449,142 @@ pub fn decide(sh: &Shared, net: &AttnNet, req: &Value) -> Res<Value> {
     Ok(out)
 }
 
+/// The wave the seat's field meets, as battles read it.
+fn full_wave(g: &Game) -> teach::WaveJs {
+    if g.boss_wave.is_none() { return teach::normal_wave(g.d, &g.setup, g.round); }
+    let leader = if g.round == g.d.boss_round() { &g.boss_id } else { &g.setup.hidden_boss_id };
+    teach::boss_wave_solo(g.d, &g.setup, g.round, leader.as_deref().unwrap_or(""), g.d.is_solo())
+}
+
+fn known_seat<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> {
+    let (g, known) = seat(sh, req)?;
+    if known { Ok(g) } else { Err(format!("round {}: no wave fits the enemies shown", g.round)) }
+}
+
+fn generator_state(g: &mut Game, own: &Value) -> Value {
+    let wave = full_wave(g);
+    let boss = g.boss_wave.is_some();
+    let mut out = teach::state_of(g, &wave, boss);
+    for p in out["pieces"].as_array_mut().into_iter().flatten() { if p["d"].is_null() { p["d"] = json!("RIGHT"); } }
+    let tiles = own.get("deployTiles").and_then(|x| x.as_object());
+    if let (Some(t), Some(map)) = (tiles, out["deployMap"].as_array_mut()) { map.retain(|x| x[0].as_str().is_some_and(|k| t.contains_key(k))); }
+    out
+}
+
 /// The placement generator's input for the seat as it stands (teach::state_of), on the tiles the caller can use.
 pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
-    let (mut g, known) = seat(sh, req)?;
-    if !known { return Err(format!("round {}: no wave fits the enemies shown", g.round)); }
-    let boss = g.boss_wave.is_some();
-    let hidden = g.round != g.d.boss_round();
-    let leader = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let wave = if boss { crate::teach::boss_wave_solo(g.d, &g.setup, g.round, &leader, g.d.is_solo()) } else { crate::teach::normal_wave(g.d, &g.setup, g.round) };
-    let mut out = crate::teach::state_of(&mut g, &wave, boss);
-    for p in out["pieces"].as_array_mut().into_iter().flatten() { if p["d"].is_null() { p["d"] = json!("RIGHT"); } }
-    let tiles = req["state"]["self"].get("deployTiles").and_then(|x| x.as_object());
-    if let (Some(t), Some(map)) = (tiles, out["deployMap"].as_array_mut()) { map.retain(|x| x[0].as_str().is_some_and(|k| t.contains_key(k))); }
-    Ok(out)
+    Ok(generator_state(&mut known_seat(sh, req)?, &req["state"]["self"]))
+}
+
+/// The most valuable benched operators take the free places of the deploy cap, on any tile that takes them, and the passive
+/// equipment of the item row goes to the operators on the board with a free slot: survival items to blockers and the rest to
+/// damage dealers first, the most valuable first. Items that do something when equipped are left to the caller. Gives the
+/// [item uid, operator uid] pairs.
+fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
+    let mut tiles = tiles_of(own);
+    if tiles.is_empty() { tiles = g.deploy_map_now().iter().map(|x| x.0).collect(); }
+    let waiting: Vec<Piece> = g.hand.iter().chain(g.temp.iter()).flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
+    for uid in g.by_value(&waiting) {
+        if g.deploy_count() >= g.deploy_cap() { break; }
+        if let Some((r, c)) = destination(g, uid, &tiles) { let _ = g.move_to_board(uid, r, c, Dir::Right); }
+    }
+    let fielded: Vec<Piece> = g.board.v.iter().map(|x| x.1.clone()).filter(|p| p.kind == Kind::Chess).collect();
+    let fielded = g.by_value(&fielded);
+    let items: Vec<(u32, u16)> = g.item_cards().iter().map(|p| (p.uid, p.id)).collect();
+    let mut out = vec![];
+    for (item, id) in items {
+        let rec = g.d.it(id);
+        let category = text(&rec.raw, "category");
+        if !rec.kind.as_deref().is_some_and(|k| k.starts_with("passive")) || category == Some("BOND_GRANT") { continue; }
+        let mut order = fielded.clone();
+        order.sort_by_key(|&u| {
+            let c = g.piece(u).map_or(0, |p| p.id);
+            if category == Some("SURVIVAL") { !crate::bot::is_blocker(g.d, c) } else { crate::bot::is_healer(g.d, c) || text(&g.d.ch(c).raw, "attackKind") == Some("none") }
+        });
+        for u in order {
+            let free = g.piece(u).is_some_and(|p| (p.items.len() as i64) < g.d.equip_slots(p.id));
+            if free && g.equip(item, u).is_ok() { out.push((item, u)); break; }
+        }
+    }
+    out
 }
 
 /// The generator's greedy layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
-/// generator has no legal layout the plan is the board as it stands, and `fallback` says why.
+/// generator has no legal layout the plan is the board as it stands, and `fallback` says why. With "fill" the
+/// board is completed first (`fill`): "equips" lists the [item uid, operator uid] pairs and "summons" the summons to field after
+/// the plan, [[uid, "row,col", dir]].
 pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
-    let state = placement(sh, req)?;
-    let mut r = gen.respond(&json!({ "state": state, "mode": "b" }))?;
+    let _view = ViewGuard::new();
+    let mut g = known_seat(sh, req)?;
+    let own = &req["state"]["self"];
+    if !flag(req, "fill") { return generated(&mut g, gen, own); }
+    let equips = fill(&mut g, own);
+    let mut out = generated(&mut g, gen, own)?;
+    out["equips"] = json!(equips);
+    out["summons"] = json!(field(&mut g, &out["plan"]));
+    Ok(out)
+}
+fn generated(g: &mut Game, gen: &GenRs, own: &Value) -> Res<Value> {
+    if g.deploy_count() == 0 { return Ok(json!({ "plan": [], "changed": false, "fallback": null })); }
+    let mut r = gen.respond(&json!({ "state": generator_state(g, own), "mode": "b" }))?;
     Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"].take(), "fallback": r["fallback"].take() }))
+}
+/// the plan on the board, then the summons that wait in hand: those now standing where they did not
+fn field(g: &mut Game, plan: &Value) -> Vec<Value> {
+    let summons = |g: &Game| -> Plan { g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() };
+    let before = summons(g);
+    teach::apply_plan(g, plan, 8);
+    g.place_summons();
+    summons(g).into_iter().filter(|x| !before.contains(x)).map(|(u, k, dir)| json!([u, key_str(k), dir.as_str()])).collect()
+}
+
+/// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
+/// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir]]}. The board is completed as in
+/// `layout`.
+pub fn evaluate(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
+    let _view = ViewGuard::new();
+    let mut g = known_seat(sh, req)?;
+    if g.boss_wave.is_some() { return Err("a leader round has no single-seat forecast".into()); }
+    let own = &req["state"]["self"];
+    for a in list(req, "actions") {
+        match text(a, "name") {
+            Some("buy") => g.buy(int(a, "slot").and_then(|i| usize::try_from(i).ok()).ok_or("slot")?),
+            Some("sell") => g.sell(int(a, "uid").and_then(|u| u32::try_from(u).ok()).ok_or("uid")?),
+            x => return Err(format!("unknown action {x:?}")),
+        }.map_err(|e| e.to_string())?;
+    }
+    let (funds, offers, lp) = (g.funds, g.offers.len(), g.lp);
+    fill(&mut g, own);
+    let plan = generated(&mut g, gen, own)?;
+    field(&mut g, &plan["plan"]);
+    crate::fachain::prep_end(&mut g);
+    let wave = full_wave(&g);
+    let board: Plan = g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();
+    let fought = teach::Teacher::new(teach::TeachCfg::from_env(), false).eval_normal(&mut g, &crate::env::sim_ctx(), &wave, &board, &[1]);
+    let [loss, leaks, ..] = fought.res[0];
+    Ok(json!({ "loss": teach::jn(loss.min(lp)), "leaks": teach::jn(leaks), "funds": teach::jn(funds), "offers": offers,
+        "board": board.iter().filter_map(|(u, k, dir)| g.piece(*u).filter(|p| p.kind == Kind::Chess).map(|p| json!([u, g.d.ch_raw(p.id).id, key_str(*k), dir.as_str()]))).collect::<Vec<_>>() }))
+}
+
+/// The chance that the board as it stands kills the enemy of a bounty card ("card").
+pub fn kill_chance(sh: &Shared, req: &Value) -> Res<Value> {
+    let _view = ViewGuard::new();
+    Ok(json!(known_seat(sh, req)?.bounty_kill_chance(req.get("card").ok_or("card")?)))
+}
+
+/// The operator a full hand gives up at the end of a prep, as in training: its uid, or null when none may go.
+pub fn weakest(sh: &Shared, req: &Value) -> Res<Value> {
+    let _view = ViewGuard::new();
+    Ok(json!(seat(sh, req)?.0.weakest_hand(true, false)))
+}
+
+/// The records of brought 自选 operators, {slot id: {charId, skillIndex}} giving {slot id and its elite's: record}.
+pub fn squad(sh: &Shared, req: &Value) -> Res<Value> {
+    let _view = ViewGuard::new();
+    let mut g = Game::new(&sh.d, 1);
+    bring(&mut g, sh, req)?;
+    let st = g.diy.as_ref().map(|s| s.roster.clone()).unwrap_or_default();
+    if st.len() != req.as_object().map_or(0, |o| o.len()) { return Err("a 自选 pick is not in the table".into()); }
+    Ok(Value::Object(st.iter().flat_map(|p| [p.base, p.golden]).map(|c| (g.d.ch_raw(c).id.clone(), g.d.ch(c).raw.clone())).collect()))
 }

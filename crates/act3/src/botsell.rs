@@ -205,8 +205,19 @@ impl<'d> Game<'d> {
         let c = p.id as CId;
         self.d.ch(c).bonds.iter().any(|&b| self.d.bond(b).raw.get("countMode").and_then(|x| x.as_str()) == Some("BOARD_AND_DECK")) || self.recurring_traits(c) > 0
     }
+    /// the uids of these operators, the most valuable first
+    pub fn by_value(&mut self, pieces: &[Piece]) -> Vec<u32> {
+        let ctx = self.sell_ctx();
+        let mut v: Vec<(f64, u32)> = pieces.iter().map(|p| (self.piece_value(p, &ctx), p.uid)).collect();
+        v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        v.into_iter().map(|x| x.1).collect()
+    }
     /// bot.js sellWeakestHand(m, ps, { keepPairs, handOnly }) (below = ∞, no keepFresh / keepCarriers)
     pub fn sell_weakest_hand(&mut self, keep_pairs: bool, hand_only: bool) -> bool {
+        match self.weakest_hand(keep_pairs, hand_only) { None => false, Some(uid) => self.sell(uid).is_ok() }
+    }
+    /// the operator it sells
+    pub fn weakest_hand(&mut self, keep_pairs: bool, hand_only: bool) -> Option<u32> {
         let ctx = self.sell_ctx();
         let fa_kept = self.bot_fa_hunt == Some(self.round);
         let list: Vec<Piece> = if hand_only { self.hand.iter().flatten().cloned().collect() } else { self.temp.iter().chain(self.hand.iter()).flatten().cloned().collect() };
@@ -220,6 +231,6 @@ impl<'d> Game<'d> {
             let v = self.piece_value(p, &ctx);
             if v < worst_v { worst_v = v; worst = Some(p.uid); }
         }
-        match worst { None => false, Some(uid) => self.sell(uid).is_ok() }
+        worst
     }
 }

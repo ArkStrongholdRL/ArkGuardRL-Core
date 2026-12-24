@@ -248,6 +248,10 @@ impl Act3Live {
         let req: Value = serde_json::from_str(req).map_err(bad)?;
         py.detach(|| catch_unwind(AssertUnwindSafe(|| f(self.sh, &req))).map_err(text).and_then(|r| r)).map(|v| v.to_string()).map_err(PyRuntimeError::new_err)
     }
+    fn generate(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &GenRs, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
+        let gen = self.gen.as_ref().ok_or_else(|| bad("no placement generator was loaded"))?;
+        self.run(py, req, |sh, q| f(sh, gen, q))
+    }
 }
 
 #[pymethods]
@@ -272,10 +276,12 @@ impl Act3Live {
         self.run(py, request, |sh, q| stronghold_rs::live::decide(sh, net, q))
     }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
-    fn layout(&self, py: Python<'_>, request: &str) -> PyResult<String> {
-        let gen = self.gen.as_ref().ok_or_else(|| bad("no placement generator was loaded"))?;
-        self.run(py, request, |sh, q| stronghold_rs::live::layout(sh, gen, q))
-    }
+    fn layout(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.generate(py, request, stronghold_rs::live::layout) }
+    fn evaluate(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.generate(py, request, stronghold_rs::live::evaluate) }
+    fn preview(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::preview) }
+    fn kill_chance(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::kill_chance) }
+    fn weakest(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::weakest) }
+    fn squad(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::squad) }
 }
 
 #[pymodule]
