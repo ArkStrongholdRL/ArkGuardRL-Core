@@ -8,6 +8,9 @@
 //! Mac, but no longer bit-identical to env_full (rounding-level logit differences; a rare game takes another action late);
 //! leave it off for the JS comparisons. SH_TPROF=1: time per part (rehearsals, forward, live final field) on stderr.
 //! Games are written in seed order (env_full writes them in worker completion order; tools/cmp_out.mjs compares per seed).
+//! 联合模拟 (ECON_MODE=mode_multi_*): one games[] entry per seat; ECON_COOP_DUP=1 plays game index g as rotation g % 4 of the deal on
+//! seed seed0 + g / 4 (crate::coop::dup_bands; `seed` is the deal's); ECON_COOP_POOL marks a seat on a pool net `"frozen": true`;
+//! SH_POOL_FEAT=1 with SH_TOK=1 adds tp.f16 (the pool-copies input per token, tok.json "pool": 1).
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use half::f16;
@@ -61,7 +64,21 @@ fn tok_arrays(o: &GameOut, bufs: &mut [Vec<u8>; 5]) {
     }
 }
 
-/// max |Δlogit|, |Δvalue| of the Rust forward against the reference lines {ti, tf, ptr, cands: [[t, a, b, i, y, dyn…]], lg, v}
+/// 联合模拟 with SH_TOK=1: the acting seat's teammates per step (crate::econ::team) — tmu.i16 (TM_N × TM_UNITS × TM_UI per step)
+/// and tmf.f16 (TM_N × TM_F per step); written only for co-op runs (solo output files are unchanged)
+const TEAM_FILES: [&str; 2] = ["tmu.i16", "tmf.f16"];
+fn team_arrays(o: &GameOut, bufs: &mut [Vec<u8>; 2]) {
+    use stronghold_rs::econ::team::{TM_F, TM_N, TM_UI, TM_UNITS};
+    for s in &o.steps {
+        let t = s.tok.as_ref().and_then(|t| t.tm.as_ref()).expect("co-op SH_TOK: a step without the team input");
+        assert!(t.u.len() == TM_N * TM_UNITS * TM_UI && t.f.len() == TM_N * TM_F);
+        for &x in &t.u { bufs[0].extend_from_slice(&x.to_le_bytes()); }
+        for &x in &t.f { bufs[1].extend_from_slice(&f16::from_f32(x).to_le_bytes()); }
+    }
+}
+
+/// max |Δlogit|, |Δvalue| of the Rust forward against the reference lines {ti, tf, ptr, cands: [[t, a, b, i, y, dyn…]], lg, v, and the
+/// team input tmu / tmf when the line has it (co-op steps)}
 fn attn_check(net: &str, file: &str) {
     use stronghold_rs::econ::cands::{Act, Cand, DYN_MAX};
     let n = stronghold_rs::econ::attn::AttnNet::load(net);
@@ -80,8 +97,12 @@ fn attn_check(net: &str, file: &str) {
             for (k, x) in c[5..].iter().enumerate() { dy[k] = x.as_f64().unwrap() as f32; }
             Cand { t: c[0].as_u64().unwrap() as u8, a: c[1].as_u64().unwrap() as u16, b: c[2].as_u64().unwrap() as u16, i: c[3].as_u64().unwrap() as u16, y: c[4].as_u64().unwrap() as u8, dy, act: Act::End }
         }).collect();
+        let tm = v.get("tmu").filter(|x| x.is_array()).map(|u| stronghold_rs::econ::team::Team {
+            u: u.as_array().unwrap().iter().map(|x| x.as_i64().unwrap() as i16).collect(),
+            f: v["tmf"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect(), held: vec![] });
         let t1 = std::time::Instant::now();
-        let (lg, val) = n.forward(&mut w, &ti, &tf, &ptr, &cands);
+        let tp: Option<Vec<f32>> = v.get("tp").filter(|x| x.is_array()).map(|a| a.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect());
+        let (lg, val) = n.forward(&mut w, &ti, &tf, &ptr, &cands, tm.as_ref(), tp.as_deref());
         ft += t1.elapsed().as_secs_f64();
         for (a, b) in lg.iter().zip(v["lg"].as_array().unwrap()) { dl = dl.max((*a as f64 - b.as_f64().unwrap()).abs()); }
         dv = dv.max((val as f64 - v["v"].as_f64().unwrap()).abs());
@@ -96,6 +117,11 @@ struct Row { json: String, ok: bool, r: f64, dmg: f64, surv: f64, real: Option<s
 fn diy_json(v: &serde_json::Value) -> String { v.to_string() }
 
 /// env_full's games[] entry (key order and number formatting of JSON.stringify)
+/// 联合模拟 with ECON_COOP_POOL: whether this seat played a pool net (real.coop.net "pool:<i>"), as game_json's "frozen"
+fn seat_frozen(o: &GameOut) -> bool {
+    o.real.as_deref().and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .and_then(|v| v.get("coop").and_then(|c| c.get("net")).and_then(|x| x.as_str()).map(|s| s.starts_with("pool:"))).unwrap_or(false)
+}
 fn game_json(o: &GameOut, start: usize, kstart: usize, n: usize, k: usize) -> Row {
     let scores = &o.scores;
     let late_pen = scores.iter().filter(|s| s.0 >= 8 && s.0 <= 13).fold(0.0, |a, s| a + s.4);
@@ -121,9 +147,12 @@ fn game_json(o: &GameOut, start: usize, kstart: usize, n: usize, k: usize) -> Ro
         }
         _ => (n, k, String::new()),
     };
-    let json = format!("{{\"fin\":{},\"real\":{},\"seed\":{},\"hardBan\":{},\"start\":{},\"kstart\":{},\"n\":{},\"k\":{},\"R\":{},\"final\":{},\"latePen\":{},\"band\":{},\"rounds\":{},\"err\":{},\"injected\":{{\"bounty\":{}}},\"scores\":[{}]{}{}}}",
-        o.fin.as_deref().unwrap_or("null"), o.real.as_deref().unwrap_or("null"), o.seed, o.hard_ban, start, kstart, n, k, js(r), final_s, js(late_pen), jstr(&o.band), o.rounds, err, js(o.bounty), sc, diy, br);
-    Row { json, ok: o.err.is_none(), r, dmg: fin.map(|s| s.2).unwrap_or(0.0), surv: fin.map(|s| s.3).unwrap_or(0.0), real: o.real.as_deref().map(|x| serde_json::from_str(x).unwrap()), diy: o.diy.clone() }
+    let real: Option<serde_json::Value> = o.real.as_deref().map(|x| serde_json::from_str(x).unwrap());
+    // 联合模拟 with ECON_COOP_POOL: a seat played by a pool net (real.coop.net "pool:<i>") is marked "frozen" (the trainer's band update skips it)
+    let frozen = if real.as_ref().and_then(|v| v.get("coop")).and_then(|c| c.get("net")).and_then(|x| x.as_str()).map(|s| s.starts_with("pool:")).unwrap_or(false) { ",\"frozen\":true" } else { "" };
+    let json = format!("{{\"fin\":{},\"real\":{},\"seed\":{},\"hardBan\":{},\"start\":{},\"kstart\":{},\"n\":{},\"k\":{},\"R\":{},\"final\":{},\"latePen\":{},\"band\":{},\"rounds\":{},\"err\":{},\"injected\":{{\"bounty\":{}}},\"scores\":[{}]{}{}{}}}",
+        o.fin.as_deref().unwrap_or("null"), o.real.as_deref().unwrap_or("null"), o.seed, o.hard_ban, start, kstart, n, k, js(r), final_s, js(late_pen), jstr(&o.band), o.rounds, err, js(o.bounty), sc, diy, br, frozen);
+    Row { json, ok: o.err.is_none(), r, dmg: fin.map(|s| s.2).unwrap_or(0.0), surv: fin.map(|s| s.3).unwrap_or(0.0), real, diy: o.diy.clone() }
 }
 
 fn main() {
@@ -135,6 +164,24 @@ fn main() {
         let threads = args.get(1).and_then(|v| v.parse().ok()).or_else(|| envn("SH_SERVE_THREADS")).unwrap_or(1.max(cpus.saturating_sub(4)));
         let cap = args.get(2).and_then(|v| v.parse().ok()).or_else(|| envn("SH_SERVE_CAP")).unwrap_or(4000);
         stronghold_rs::serve::serve(threads, cap);
+        return;
+    }
+    // sh_env theory <states.jsonl> <out.jsonl> [cap=60]: the engine's theoretical optimum (src/theory.rs, ECON_STAKE_TAB) on
+    // {"state": …} lines, for the parity test against training/train/gen/stake_tab.py ref
+    if args.first().map(|s| s == "theory").unwrap_or(false) {
+        if args.len() < 3 { eprintln!("usage: sh_env theory <states.jsonl> <out.jsonl> [cap=60] (ECON_STAKE_TAB=<stake_tab.py export>)"); std::process::exit(2); }
+        let tab = stronghold_rs::theory::tab().unwrap_or_else(|| { eprintln!("sh_env theory: set ECON_STAKE_TAB"); std::process::exit(2) });
+        let cap: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(60.0);
+        use std::io::{BufRead, Write};
+        let fi = std::io::BufReader::new(std::fs::File::open(&args[1]).expect("states"));
+        let mut fo = std::io::BufWriter::new(std::fs::File::create(&args[2]).expect("out"));
+        let t0 = std::time::Instant::now(); let mut n = 0;
+        for line in fi.lines() {
+            let v: serde_json::Value = serde_json::from_str(&line.expect("line")).expect("json");
+            let o = match stronghold_rs::theory::opt_state(tab, &v["state"], cap) { Ok(o) => o.json(), Err(e) => serde_json::json!({ "err": e }) };
+            writeln!(fo, "{}", o).unwrap(); n += 1;
+        }
+        eprintln!("{} states in {:.2} s", n, t0.elapsed().as_secs_f64());
         return;
     }
     // sh_env fachain <out.jsonl> <games> <seed0> <net> [threads] [K] [S] [HS] [greedy]: the Final Assault layout → layers →
@@ -219,15 +266,23 @@ fn main() {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let jobs: usize = get(6, &(1.max(10.min(cpus.saturating_sub(4)))).to_string()).parse().unwrap();
     if out.is_empty() || mode != "policy" || net.is_empty() { eprintln!("usage: sh_env <out_dir> policy <games> <seed0> <net> [greedy=0] [jobs]  (policy mode with a net only)"); std::process::exit(2); }
-    for (k, want) in [("ECON_MODE", "mode_single_20"), ("ECON_SCORE", "score7.mjs")] {
-        if let Ok(v) = std::env::var(k) { if !v.is_empty() && v != want { eprintln!("{}={} is not ported (only {})", k, v, want); std::process::exit(2); } }
-    }
+    // ECON_MODE: mode_single_20 (default), or a co-op mode (联合模拟, crate::coop: four seats played by the net, ECON_REAL=1;
+    // ported and checked for 终极模拟 mode_multi_abyss); a co-op game writes one games[] entry per seat
+    let econ_mode = std::env::var("ECON_MODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "mode_single_20".into());
+    let coop = econ_mode.starts_with("mode_multi_");
+    if econ_mode != "mode_single_20" && econ_mode != "mode_multi_abyss" { eprintln!("ECON_MODE={} is not ported (mode_single_20, mode_multi_abyss)", econ_mode); std::process::exit(2); }
+    if let Ok(v) = std::env::var("ECON_SCORE") { if !v.is_empty() && v != "score7.mjs" { eprintln!("ECON_SCORE={} is not ported (only score7.mjs)", v); std::process::exit(2); } }
     // ECON_BAND (env_full.mjs, default band_bonus): the seat's strategy; only the ported ones run
     let band = std::env::var("ECON_BAND").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| stronghold_rs::env::DEFAULT_BAND.to_string());
     if !stronghold_rs::env::PORTED_BANDS.contains(&band.as_str()) { eprintln!("ECON_BAND={}: this strategy's effects (command, opening strategy, band rules) are not ported (ported: {})", band, stronghold_rs::env::PORTED_BANDS.join(", ")); std::process::exit(2); }
     // ECON_REAL=1 (env_full.mjs 1eca028): real battles, the match played out; the teacher is off in that mode
     let real = std::env::var("ECON_REAL").map(|v| v == "1").unwrap_or(false);
     let teach = !real && std::env::var("ECON_TEACH").map(|v| v == "1").unwrap_or(false);
+    if coop {
+        if !real { eprintln!("ECON_MODE={}: the co-op match needs ECON_REAL=1 (real battles: 联防 and the shared boss fields)", econ_mode); std::process::exit(2); }
+        if std::env::var("SH_HC_BRANCH").map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_MODE={}: SH_HC_BRANCH is not ported for the co-op match", econ_mode); std::process::exit(2); }
+        if std::env::var("SH_BOSSRULES").map(|v| v.is_empty()).unwrap_or(true) { eprintln!("ECON_MODE={}: set SH_BOSSRULES to the mode's boss rules (data/bossrules_{}.json)", econ_mode, econ_mode); std::process::exit(2); }
+    }
     for k in ["ECON_TRACE", "ECON_DIAG", "ECON_FORCE_SPEND", "ECON_FORCE_FIELD", "ECON_BANOBS"] {
         if std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("{} is not ported", k); std::process::exit(2); }
     }
@@ -242,10 +297,12 @@ fn main() {
     if !real && std::env::var("ECON_PICK").map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_PICK is ported for ECON_REAL=1 only (the picker test of ECON_TEACH is not)"); std::process::exit(2); }
     std::fs::create_dir_all(&out).unwrap();
     let t0 = std::time::Instant::now();
-    let sh = Arc::new(Shared::load(Some(&net)));
+    let sh = Arc::new(Shared::load_mode(Some(&net), &econ_mode));
     let cfg = Arc::new(cfg);
     // results by game index; written in order as soon as the prefix is complete
-    let slots: Arc<Mutex<Vec<Option<Result<GameOut, String>>>>> = Arc::new(Mutex::new((0..games).map(|_| None).collect()));
+    let slots: Arc<Mutex<Vec<Option<Result<Vec<GameOut>, String>>>>> = Arc::new(Mutex::new((0..games).map(|_| None).collect()));
+    let dup = coop && stronghold_rs::coop::dup_on();
+    if dup && games % 4 != 0 { eprintln!("ECON_COOP_DUP=1: {} games is not a multiple of 4 (the last deal is played in fewer rotations)", games); }
     let next = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
     let mut hs = vec![];
@@ -254,9 +311,10 @@ fn main() {
         hs.push(std::thread::spawn(move || loop {
             let i = next.fetch_add(1, Ordering::SeqCst);
             if i >= games { break; }
-            let seed = seed0 + i as u32;
+            // ECON_COOP_DUP=1 (co-op): game i is rotation i % 4 of the deal on seed seed0 + i / 4 (crate::coop::dup_bands)
+            let (seed, rot) = if dup { (seed0 + (i / 4) as u32, Some(i % 4)) } else { (seed0 + i as u32, None) };
             let tp = stronghold_rs::tprof::start();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_game(&sh, &cfg, seed, None)))
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if coop { stronghold_rs::coop::run_coop_dup(&sh, &cfg, seed, rot) } else { vec![run_game(&sh, &cfg, seed, None)] }))
                 .map_err(|e| e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "panic".into()));
             stronghold_rs::tprof::stop(tp, stronghold_rs::tprof::GAME);
             slots.lock().unwrap()[i] = Some(r);
@@ -267,7 +325,16 @@ fn main() {
     let mut fds: Vec<std::io::BufWriter<std::fs::File>> = FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect();
     let tok = stronghold_rs::econ::tokens::on() && !teach;
     let lite = std::env::var("SH_LITE").map(|v| v == "1").unwrap_or(false);
+    // SH_NO_OBS=1: obs.f16 (the flat observation, the largest file after cd.f16) stays empty — the attention trainer reads the tokens
+    // (SH_TOK) instead; an 800-match co-op rollout then fits a RAM disk (~10 GB instead of ~14 GB)
+    let no_obs = std::env::var("SH_NO_OBS").map(|v| v == "1").unwrap_or(false);
     let mut tfds: Vec<std::io::BufWriter<std::fs::File>> = if tok { TOK_FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect() } else { vec![] };
+    let team_out = tok && coop;
+    // SH_POOL_FEAT=1 with SH_TOK=1: tp.f16, the pool-copies input per token (crate::econ::tokens pool_feat)
+    let pool_out = tok && stronghold_rs::econ::tokens::pool_feat();
+    let mut pfd: Option<std::io::BufWriter<std::fs::File>> = if pool_out { Some(std::io::BufWriter::new(std::fs::File::create(format!("{}/tp.f16", out)).unwrap())) } else { None };
+    let mut mfds: Vec<std::io::BufWriter<std::fs::File>> = if team_out { TEAM_FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect() } else { vec![] };
+    let skip_frozen = std::env::var("ECON_COOP_SKIP_FROZEN").map(|v| v == "1").unwrap_or(false);
     let mut t_tot = 0usize;
     let (mut n_tot, mut k_tot, mut d_dim) = (0usize, 0usize, 0usize);
     let mut rows: Vec<Row> = vec![];
@@ -281,25 +348,38 @@ fn main() {
             let item = { let mut s = slots.lock().unwrap(); s[*w].take() };
             let item = match item { Some(x) => x, None => { if upto_all { std::thread::sleep(std::time::Duration::from_millis(2)); continue; } else { break; } } };
             match item {
-                Ok(o) => {
+                Ok(outs) => for o in outs {
                     if teach {
                         if !o.teach.is_empty() { std::fs::create_dir_all(format!("{}/teach", out)).unwrap(); std::fs::write(format!("{}/teach/{}.jsonl", out, o.seed), o.teach.join("\n") + "\n").unwrap(); }
                         for p in &o.pdata { pdata_lines.push(p.to_string()); }
                     }
                     // TEACH: the trajectory drives the decisions but is not written (env_full.mjs `traj.length && !TEACH`)
-                    let (n, k) = if teach { (0, 0) } else { (o.steps.len(), o.steps.iter().map(|s| s.cands.len()).sum()) };
+                    // ECON_COOP_SKIP_FROZEN=1: a seat on a pool net (games[] "frozen", in no band's update) writes no steps (n 0): ~half the
+                    // co-op rollout's size with ECON_COOP_POOL_P 0.5. Its games[] row (reward, real) stays.
+                    let skip = skip_frozen && seat_frozen(&o);
+                    let (n, k) = if teach || skip { (0, 0) } else { (o.steps.len(), o.steps.iter().map(|s| s.cands.len()).sum()) };
                     if n > 0 {
                         d_dim = o.obs_dim;
                         let mut bufs: [Vec<u8>; 13] = Default::default();
                         arrays(&o, &mut bufs);
                         // SH_LITE=1 (evaluations that read games.json and the small arrays only, e.g. the formal test): obs.f16 and
                         // cd.f16, the two big files, stay empty
-                        for ((f, b), name) in fds.iter_mut().zip(bufs.iter()).zip(FILES.iter()) { if lite && (*name == "obs.f16" || *name == "cd.f16") { continue; } f.write_all(b).unwrap(); }
+                        for ((f, b), name) in fds.iter_mut().zip(bufs.iter()).zip(FILES.iter()) { if (lite && (*name == "obs.f16" || *name == "cd.f16")) || (no_obs && *name == "obs.f16") { continue; } f.write_all(b).unwrap(); }
                         if tok {
                             let mut tb: [Vec<u8>; 5] = Default::default();
                             tok_arrays(&o, &mut tb);
                             t_tot += tb[0].iter().map(|&x| x as usize).sum::<usize>();
                             for (f, b) in tfds.iter_mut().zip(tb.iter()) { f.write_all(b).unwrap(); }
+                            if let Some(pf) = pfd.as_mut() {
+                                let mut pb: Vec<u8> = vec![];
+                                for s in &o.steps { let t = s.tok.as_ref().unwrap(); assert!(t.p.len() == t.n(), "SH_POOL_FEAT: a step without the pool input"); for &x in &t.p { pb.extend_from_slice(&f16::from_f32(x).to_le_bytes()); } }
+                                pf.write_all(&pb).unwrap();
+                            }
+                            if team_out {
+                                let mut mb: [Vec<u8>; 2] = Default::default();
+                                team_arrays(&o, &mut mb);
+                                for (f, b) in mfds.iter_mut().zip(mb.iter()) { f.write_all(b).unwrap(); }
+                            }
                         }
                     }
                     if let Some(df) = detf.as_mut() {
@@ -309,10 +389,10 @@ fn main() {
                     }
                     rows.push(game_json(&o, n_tot, k_tot, n, k));
                     n_tot += n; k_tot += k;
-                }
+                },
                 Err(e) => {
                     let e: String = format!("{}", e).chars().take(800).collect();
-                    rows.push(Row { json: format!("{{\"seed\":{},\"start\":{},\"kstart\":{},\"n\":0,\"k\":0,\"R\":0,\"err\":{}}}", seed0 + *w as u32, n_tot, k_tot, jstr(&e)), ok: false, r: 0.0, dmg: 0.0, surv: 0.0, real: None, diy: None });
+                    rows.push(Row { json: format!("{{\"seed\":{},\"start\":{},\"kstart\":{},\"n\":0,\"k\":0,\"R\":0,\"err\":{}}}", if dup { seed0 + (*w / 4) as u32 } else { seed0 + *w as u32 }, n_tot, k_tot, jstr(&e)), ok: false, r: 0.0, dmg: 0.0, surv: 0.0, real: None, diy: None });
                 }
             }
             *w += 1;
@@ -321,10 +401,12 @@ fn main() {
     while w < games { flush(false, &mut w, &mut rows); std::thread::sleep(std::time::Duration::from_millis(5)); if hs.iter().all(|h| h.is_finished()) { flush(true, &mut w, &mut rows); } }
     for h in hs { h.join().unwrap(); }
     if teach { std::fs::write(format!("{}/pdata.jsonl", out), pdata_lines.iter().map(|l| format!("{}\n", l)).collect::<String>()).unwrap(); }
-    for f in fds.iter_mut().chain(tfds.iter_mut()) { f.flush().unwrap(); }
+    for f in fds.iter_mut().chain(tfds.iter_mut()).chain(mfds.iter_mut()) { f.flush().unwrap(); }
     if let Some(df) = detf.as_mut() { df.flush().unwrap(); }
-    if tok { std::fs::write(format!("{}/tok.json", out), format!("{{\"TI\":{},\"TF\":{},\"T\":{},\"N\":{},\"K\":{},\"ext\":{},\"ban\":{},\"diy\":{}}}", stronghold_rs::econ::tokens::TI, stronghold_rs::econ::tokens::TF, t_tot, n_tot, k_tot,
-        stronghold_rs::game::Game::extra_size(&sh.tabs), stronghold_rs::game::Game::ban_size(&sh.tabs), stronghold_rs::diy::DIY_OBS)).unwrap(); }
+    if let Some(pf) = pfd.as_mut() { pf.flush().unwrap(); }
+    if tok { std::fs::write(format!("{}/tok.json", out), format!("{{\"TI\":{},\"TF\":{},\"T\":{},\"N\":{},\"K\":{},\"ext\":{},\"ban\":{},\"diy\":{}{}", stronghold_rs::econ::tokens::TI, stronghold_rs::econ::tokens::TF, t_tot, n_tot, k_tot,
+        stronghold_rs::game::Game::extra_size(&sh.tabs), stronghold_rs::game::Game::ban_size(&sh.tabs), stronghold_rs::diy::DIY_OBS,
+        if team_out { format!(",\"team\":{{\"N\":{},\"U\":{},\"UI\":{},\"F\":{}}}", stronghold_rs::econ::team::TM_N, stronghold_rs::econ::team::TM_UNITS, stronghold_rs::econ::team::TM_UI, stronghold_rs::econ::team::TM_F) } else { String::new() }) + if pool_out { ",\"pool\":1}" } else { "}" }).unwrap(); }
     let gj = format!("{{\"N\":{},\"K\":{},\"D\":{},\"DYN\":{},\"mode\":{},\"games\":[{}]}}", n_tot, k_tot, d_dim, stronghold_rs::econ::cands::dyn_w(), jstr(&mode), rows.iter().map(|r| r.json.as_str()).collect::<Vec<_>>().join(","));
     std::fs::write(format!("{}/games.json", out), gj).unwrap();
     let ok: Vec<&Row> = rows.iter().filter(|r| r.ok).collect();

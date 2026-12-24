@@ -63,6 +63,7 @@ fn on_spawn(b: &mut Battle, e: UId) {
     let tpl = template_of(b);
     let ab = ab_of(b, e);
     let list: Vec<Ability> = match kit.as_str() {
+        "kitLucien" | "lucienCore" => super::encounters::lucien(b, e, &ab.borrow(), kit == "kitLucien"),
         "kitPipe" => kit_pipe(b, e, &ab, &tpl),
         "kitString" => kit_string(b, e, &ab, &tpl),
         "kitEcho" => kit_echo(&ab),
@@ -85,7 +86,36 @@ fn on_spawn(b: &mut Battle, e: UId) {
         }
     }
     // mirrored leader for 2 players (boss_battle_multi_player)
-    if (b.units[e].is_boss || b.units[e].tag.as_deref() == Some("boss")) && b.players.len() >= 2 { todo!("boss mirror for two players"); }
+    if b.units[e].is_boss || b.units[e].tag.as_deref() == Some("boss") { mirror(b, e, &tpl); }
+}
+
+/// mirror(b, e, tpl): on a pair field (≥ 2 players) a leader of a template with a `boss_battle_multi_player` branch gets
+/// its mirrored copy from that branch (铳, 卢西恩) — once per leader key, on the branch's route, with the leader's mods;
+/// skipped when the field already has two of them, when versionRules.bossMirrorShare is false or opts.bossMirror false
+fn mirror(b: &mut Battle, e: UId, tpl: &Tpl) {
+    if b.data.raw.get("game").and_then(|g| g.get("versionRules")).and_then(|r| r.get("bossMirrorShare")) == Some(&Value::Bool(false)) { return; }
+    let tplv = match tpl.as_ref() { Some(t) => t.clone(), None => return };
+    let br = match tplv.get("branches").and_then(|x| x.get("boss_battle_multi_player")).and_then(|x| x.as_array()) { Some(a) if !a.is_empty() => a.clone(), _ => return };
+    let key = b.units[e].def_id.clone();
+    let done: Vec<String> = b.ext.get("bosses:mirrored").and_then(|x| x.clone().downcast::<Vec<String>>().ok()).map(|x| (*x).clone()).unwrap_or_default();
+    if done.contains(&key) || b.opts.get("bossMirror") == Some(&Value::Bool(false)) { return; }
+    if b.players.len() < 2 || b.units[e].mem.get("mirror").is_some() { return; }
+    let mut done2 = done; done2.push(key.clone()); b.ext.insert("bosses:mirrored", Rc::new(done2));
+    let mods = b.units[e].mods.clone();
+    for s in br[0].as_array().cloned().unwrap_or_default() {
+        let k = s.get("key").or_else(|| s.get("enemyKey")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if k != key { continue; }
+        let t = s.get("time").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let route = s.get("routeIndex").and_then(|x| x.as_u64()).and_then(|i| tplv.get("extraRoutes").and_then(|r| r.get(i as usize)).cloned()).filter(|r| !r.is_null()).unwrap_or(Value::Null);
+        let (k2, mods2) = (k.clone(), mods.clone());
+        let f: crate::sim::hooks::SchedFn = Rc::new(move |bt: &mut Battle, _r| {
+            let n = bt.enemies.iter().filter(|&&o| bt.units[o].alive && bt.units[o].def_id == k2 && bt.units[o].is_boss).count();
+            if n >= 2 { return; } // the match already did it
+            if let Some(u) = spawn(bt, &k2, route.clone(), None, Some("boss".into()), None, mods2.clone()) { bt.units[u].mem.insert("mirror".into(), Value::Bool(true)); }
+        });
+        let dt = crate::jsmath::max(0.0, t - b.time);
+        b.after(dt, f, Owner::None, false);
+    }
 }
 
 fn patrol_loop() -> Ability {
@@ -178,7 +208,7 @@ fn branch_spawn(b: &mut Battle, tpl: &Tpl, name: &str, phase_idx: usize, mods: &
 }
 
 /// summonMods(b, hpRatio): the round's enemy effects for a leader's mid-fight summon
-fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
+pub(super) fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
     let s = b.flags.raw.get("enemyScale").filter(|x| x.is_object());
     let s = match s { Some(s) => s, None => return match hp_ratio { Some(h) if h != 0.0 && !h.is_nan() => json!({ "hpMul": h }), _ => Value::Null } };
     // SH_REAL_FIXES=summonexcl: under SH_ENEMY_BUFFS the round's scale carries `byKey`, the real buffs with each excluded key's own
@@ -733,13 +763,32 @@ fn kit_equip() -> Vec<Ability> {
 // ---------------------------------------------------------------------------------------------------------------
 // “萨米的意志” (boss_7)
 
-struct DeerP { low: bool, acc: f64, held_until: f64 }
+struct DeerP { low: bool, acc: f64, held_until: f64, turn: i64 }
 
 /// fairOrder(b, e, list, P): the engine priority (one player: byPriority)
-fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>) -> Vec<UId> {
+/// fairOrder(b, e, list, P): the engine's priority (blocker → taunt → latest deployed), and on a pair field the top tier taken
+/// in turns between the players' units, starting with the next player each call (`turn` = P.turn) [ASSUMED fairness rule]
+fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>, turn: &mut i64) -> Vec<UId> {
     let l = super::ekits::by_priority(b, e, l);
-    if b.players.len() >= 2 && l.len() >= 2 { todo!("fairOrder for two players"); }
-    l
+    if b.players.len() < 2 || l.len() < 2 { return l; }
+    let blocked_by = b.units[e].blocked_by;
+    let mut key = |b: &mut Battle, u: UId| -> (i32, f64) { (if blocked_by == Some(u) { 0 } else { 1 }, { let t = b.units[u].s().taunt; if t.is_nan() { 0.0 } else { t } }) };
+    let top = key(b, l[0]);
+    let (mut tier, mut rest) = (vec![], vec![]);
+    for &u in &l { if key(b, u) == top { tier.push(u); } else { rest.push(u); } }
+    let ids: Vec<Option<String>> = b.players.iter().map(|p| Some(p.player_id.clone())).collect();
+    *turn = (*turn + 1).rem_euclid(ids.len() as i64);
+    let mut queues: Vec<std::collections::VecDeque<UId>> = ids.iter().map(|pid| tier.iter().copied().filter(|&u| b.units[u].owner_id == *pid).collect()).collect();
+    let mut out: Vec<UId> = vec![];
+    let mut k = 0usize;
+    while out.len() < tier.len() && k < tier.len() * ids.len() + ids.len() {
+        let q = &mut queues[(*turn as usize + k) % ids.len()];
+        if let Some(u) = q.pop_front() { out.push(u); }
+        k += 1;
+    }
+    for &u in &tier { if !out.contains(&u) { out.push(u); } }
+    out.extend(rest);
+    out
 }
 
 fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
@@ -748,7 +797,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
     let atk_n = a0.t(&["Madness.enemy_smdeer_mad[attack].max_cnt"]).unwrap_or(1.0);
     let sk_n = a0.t(&["Madness.enemy_smdeer_mad[skill].max_target"]).unwrap_or(1.0);
     let (lasso, doom) = (sk(&a0, "Lasso"), sk(&a0, "Doom"));
-    let p = Rc::new(RefCell::new(DeerP { low: false, acc: f64::INFINITY, held_until: 0.0 }));
+    let p = Rc::new(RefCell::new(DeerP { low: false, acc: f64::INFINITY, held_until: 0.0, turn: -1 }));
     let (p1, p2) = (p.clone(), p.clone());
     let mut out = vec![Ability {
         spawn: spawn_fn(|bt, e2, _a| { bt.units[e2].eprofile.no_attack = true; }),
@@ -762,7 +811,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let iv = bt.units[e2].s().interval;
             if p1.borrow().acc < iv || bt.time < p1.borrow().held_until { return; }
             let l = all_targets(bt, e2);
-            let cands = fair_order(bt, e2, l);
+            let cands = { let mut t = p1.borrow().turn; let r = fair_order(bt, e2, l, &mut t); p1.borrow_mut().turn = t; r };
             if cands.is_empty() { return; }
             p1.borrow_mut().acc = 0.0;
             if let Some(cast) = attack_turn_skill(bt, e2, false) { p1.borrow_mut().held_until = bt.time + if cast.clip > 0.0 { cast.clip } else { 0.0 }; return; }
@@ -785,7 +834,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let dur = skb(Some(&s), "projectile_life_time", 0.0);
             let sc = skb(Some(&s), "atk_scale", 0.0);
             let l = all_targets(bt, e2);
-            let l = fair_order(bt, e2, l);
+            let l = { let mut t = p2.borrow().turn; let r = fair_order(bt, e2, l, &mut t); p2.borrow_mut().turn = t; r };
             let k = (n.max(0.0).floor() as usize).min(l.len());
             for t in l.into_iter().take(k) {
                 bt.apply_status(t, "stun", crate::sim::status::StatusOpts { duration: Some(dur), source: Some(e2), ..Default::default() });

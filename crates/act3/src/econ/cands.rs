@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 
 pub const T_END: u8 = 0; pub const T_BUY: u8 = 1; pub const T_SELL: u8 = 2; pub const T_REFRESH: u8 = 3; pub const T_LEVEL: u8 = 4; pub const T_FREEZE: u8 = 5;
 pub const T_FIELD: u8 = 6; pub const T_BENCH: u8 = 7; pub const T_EQUIP: u8 = 8; pub const T_OFFER: u8 = 9; pub const T_CARD: u8 = 10; pub const T_LINK: u8 = 11; pub const T_COMMAND: u8 = 12;
+/// 兼容上游 v0.3.1: 命令候选类型号 (cands.mjs T.CMD)
+pub const T_CMD: u8 = T_COMMAND;
 pub const BONDS: [&str; 26] = ["yanShip", "sargonShip", "victoriaShip", "kjeragShip", "egirShip", "siracusaShip", "kazimierzShip", "ursusShip", "iberiaShip", "lethaniaShip", "preciShip", "swiftShip", "skillfulShip", "steadShip", "deputShip", "visiShip", "miraShip", "investShip", "raidShip", "indomShip", "maniShip", "emptyShip", "soloShip", "suntShip", "docShip", "arcaneShip"];
 pub const PIECE_DYN: usize = 8;
 /// the dyn width the vocab files, the 选择自编 table and every unwidened net have (cands.mjs DYN_BASE)
@@ -47,6 +49,10 @@ pub fn merge_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::O
 /// for room (ECON_OFFER_WAIT, an econ decision with the first offer blocked) holds: its best open slot's tier / 6, and 1 when an
 /// open operator slot would complete a merge. 0 otherwise.
 pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_OFFER_FEAT").ok().as_deref() == Some("1")) }
+/// ECON_CMD_CAND == "1" (2026-12-16): an econ candidate (T_CMD) uses the strategy's command when the live row is a usable
+/// ACTIVE NO_TARGET command whose use is ported (Game::command_usable_no_target). Off (default): never offered — the nets
+/// trained so far have 12 / 13 candidate types.
+pub fn cmd_cand() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
 /// SH_EQUIP_BAN (2026-12-15, analysis only — does the net's 伊比利亚骨刺刀 on 薇薇安娜 habit still pay?): a comma list
 /// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching
 /// operator. Unset (the default): no change.
@@ -301,7 +307,10 @@ impl<'d> Game<'d> {
             let s = match &self.shop.slots[i] { Some(s) if !s.sold => s.clone(), _ => continue };
             let price = self.price_of(&s);
             if price > self.funds { continue; }
-            if self.hand_slot(s.kind).is_none() && !(s.kind == Kind::Chess && self.completes_chess_merge(s.id)) { continue; }
+            // The real game's buy refuses a full hand even when this copy would complete a merge
+            // (player.rs::buy_js returns ERR_HAND_FULL before acquire_chess). Never offer a Buy the
+            // runtime is guaranteed to reject: the policy would otherwise waste a decision on it.
+            if self.hand_slot(s.kind).is_none() { continue; }
             let mut c = cand(T_BUY, Act::Buy(i));
             if s.kind == Kind::Chess {
                 c.a = tabs.vocab.chess_idx[s.id as usize];
@@ -390,10 +399,15 @@ impl<'d> Game<'d> {
         for it in &bench_items {
             let rec = d.it(it.id);
             if rec.item_type != "EQUIP" { continue; }
+            let rejects_golden_target = Self::equip_rejects_golden_target(&rec.raw);
             for (p, loc) in &targets {
                 let cap = d.equip_slots(p.id) as usize;
                 let consume = rec.kind.as_deref().map(|k| k.starts_with("consume_on_equip")).unwrap_or(false);
                 if !consume && p.items.len() >= cap { continue; }
+                // 博士投影的两种形态（普通/金）在 Hook::Equip 里都会对已精锐目标返回 BAD_TARGET
+                // （effects.rs: equip_round_start_upgrade_char / use_equip_upgrade_char）。
+                // 先过滤掉必然回滚的候选，避免策略尝试不可能执行的装备动作。
+                if rejects_golden_target && d.ch(p.id).is_golden { continue; }
                 // 信标: not on a 自选 piece (the game refuses it)
                 if self.diy.as_ref().map(|s| !s.roster.is_empty()).unwrap_or(false) && d.ch(p.id).is_diy && d.item_forbids_diy(it.id) { continue; }
                 if equip_ban().iter().any(|(a, b)| rec.id.starts_with(a.as_str()) && d.ch(p.id).id.starts_with(b.as_str())) { continue; }
@@ -415,6 +429,17 @@ impl<'d> Game<'d> {
         self.diy_y(tabs, &mut out);
         out
     }
+
+    /// Whether an equipment's Hook::Equip handler refuses an already-golden target.
+    /// Mirrors effects.rs `equip_round_start_upgrade_char` / `use_equip_upgrade_char` (both return BAD_TARGET
+    /// for is_golden targets). Candidate enumeration must share this legality check with the runtime; otherwise
+    /// the model is offered an EQUIP action that equip() rolls back.
+    fn equip_rejects_golden_target(raw: &serde_json::Value) -> bool {
+        raw.get("buffs").and_then(serde_json::Value::as_array).map(|a| a.iter().any(|b| {
+            matches!(b.get("key").and_then(serde_json::Value::as_str),
+                Some("equip_round_start_upgrade_char") | Some("use_equip_upgrade_char"))
+        })).unwrap_or(false)
+    }
     /// apply(m, ps, c) → ok
     pub fn apply_cand(&mut self, act: &Act) -> bool {
         match act {
@@ -422,6 +447,7 @@ impl<'d> Game<'d> {
             Act::Refresh => self.refresh().is_ok(),
             Act::Level => self.level_up().is_ok(),
             Act::Freeze => self.freeze().is_ok(),
+            Act::Command(t) => self.use_command(t.clone()),
             Act::Buy(i) => self.buy(*i).is_ok(),
             Act::Sell(u) => self.sell(*u).is_ok(),
             Act::Destroy(u) => self.destroy_item(*u),
@@ -500,4 +526,94 @@ impl<'d> Game<'d> {
     }
     pub fn extra_size(tabs: &Tabs) -> usize { 64 + tabs.vocab.items.len() + 16 + 12 }
     pub fn ban_size(tabs: &Tabs) -> usize { 2 * 26 + tabs.vocab.chess.len() }
+}
+
+#[cfg(test)]
+mod legality_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn doctor_projection_blocks_golden_target_only_for_upgrade_equip_effects() {
+        let normal = json!({"buffs": [{"key": "equip_round_start_upgrade_char"}]});
+        let merged = json!({"buffs": [{"key": "use_equip_upgrade_char"}]});
+        let ordinary = json!({"buffs": [{"key": "attr_common_global_buff"}]});
+        assert!(Game::equip_rejects_golden_target(&normal));
+        assert!(Game::equip_rejects_golden_target(&merged));
+        assert!(!Game::equip_rejects_golden_target(&ordinary));
+        assert!(!Game::equip_rejects_golden_target(&json!({})));
+    }
+}
+// 2026-12-16: the economy candidates never offer an action the engine refuses (live: a buy with a full 整备区 for the third
+// copy of a pair; 博士投影 onto an elite). Needs the data checkout (SP_REPO / the built-in SP_DIR) and the econ tables (ECON_DIR).
+#[cfg(test)]
+mod invalid_cands_tests {
+    use super::*;
+    use crate::data::IId;
+    use crate::econ::gains::Gains;
+    use crate::econ::tabs::Tabs;
+
+    fn load() -> Option<(&'static Data, &'static Tabs, &'static Gains)> {
+        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+        let dir = crate::data::version_dir();
+        if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return None; }
+        let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_single_20")));
+        let tabs: &'static Tabs = Box::leak(Box::new(Tabs::load(d)));
+        let gains: &'static Gains = Box::leak(Box::new(Gains::load(d)));
+        Some((d, tabs, gains))
+    }
+    /// a fresh seat in the round-3 prep
+    fn prep(d: &'static Data) -> Game<'static> {
+        let mut g = Game::new(d, 4242);
+        g.round = 3; g.phase = Phase::Prep; g.ready = false; g.alive = true;
+        g.bond_choice = None;   // a pending 盟约 choice (no pick yet) refuses every gain
+        g.funds = 50.0;
+        g
+    }
+    fn econ(g: &mut Game, tabs: &Tabs, gains: &Gains) -> Vec<Cand> {
+        let ctx = g.cctx(tabs);
+        g.enumerate_econ(tabs, gains, &ctx, &EnumExtra { froze: false, fielded: &[], benched: &[], linked: &[] })
+    }
+    /// shop operators: visible, not elite, not 自选, with a price, not banned
+    fn normals(d: &Data, g: &Game) -> Vec<CId> {
+        (0..d.chess.len() as CId).filter(|&c| { let r = d.ch(c); r.visible && !r.is_golden && !r.is_diy && !r.is_hidden && r.tier.is_some() && r.price.is_some() && !g.banned_chess.contains(&c) && !g.chess_excluded(c) }).collect()
+    }
+
+    #[test]
+    fn full_hand_no_merge_buy() {
+        let Some((d, tabs, gains)) = load() else { return };
+        let mut g = prep(d);
+        let ns = normals(d, &g);
+        let pair = ns[0];
+        for _ in 0..2 { assert!(g.acquire_chess(pair, "test", false, true).is_some(), "grant the pair"); }
+        for &c in &ns[1..] { if g.hand_slot(Kind::Chess).is_none() { break; } if g.count_copies(d.ch(c).base) == 0 { g.acquire_chess(c, "test", false, true); } }
+        assert!(g.hand_slot(Kind::Chess).is_none(), "整备区 is full");
+        assert_eq!(g.count_copies(d.ch(pair).base), 2, "the pair is still two copies");
+        if g.shop.slots.is_empty() { g.shop.slots.push(None); }
+        g.shop.slots[0] = Some(Slot { kind: Kind::Chess, id: pair, base_price: d.ch(pair).price.unwrap(), frozen: false, sold: false });
+        assert!(g.completes_chess_merge(pair), "the shop copy would complete the merge");
+        let buys = econ(&mut g, tabs, gains).into_iter().filter(|c| matches!(c.act, Act::Buy(0))).count();
+        assert_eq!(g.buy(0), Err("HAND_FULL"), "the engine refuses the purchase");
+        assert_eq!(buys, 0, "a buy candidate for the third copy with a full 整备区");
+    }
+
+    #[test]
+    fn projection_not_on_elite() {
+        let Some((d, tabs, gains)) = load() else { return };
+        let projs: Vec<IId> = (0..d.items.len() as IId).filter(|&i| Game::equip_rejects_golden_target(&d.it(i).raw)).collect();
+        assert!(projs.len() >= 2, "博士投影 (normal + 进阶) in the data: {:?}", projs);
+        for &proj in &projs {
+            let mut g = prep(d);
+            let ns = normals(d, &g);
+            let normal = ns[0];
+            let elite = ns.iter().filter_map(|&c| d.ch(c).golden).find(|&e| d.ch(e).base != d.ch(normal).base).expect("an elite operator");
+            let nu = g.acquire_chess(normal, "test", false, true).expect("normal");
+            let eu = g.acquire_chess(elite, "test", false, true).expect("elite");
+            let iu = g.acquire_item(proj, "test", true, true, false, true).expect("博士投影");
+            let eq: Vec<(u32, u32)> = econ(&mut g, tabs, gains).into_iter().filter_map(|c| match c.act { Act::Equip(i, t) if i == iu => Some((i, t)), _ => None }).collect();
+            assert!(!eq.iter().any(|&(_, t)| t == eu), "{}: an equip candidate onto an elite", d.it(proj).id);
+            assert!(eq.iter().any(|&(_, t)| t == nu), "{}: no equip candidate onto the normal operator", d.it(proj).id);
+            assert!(g.equip(iu, eu).is_err(), "{}: the engine equips it onto an elite", d.it(proj).id);
+        }
+    }
 }

@@ -1,6 +1,6 @@
-//! effectsMeta.js EffectDispatcher + the ctx helpers + every prep-side handler reachable with V3_1 / band_bonus
+//! effectsMeta.js EffectDispatcher + the ctx helpers + every prep-side handler reachable with V3_1 / the ported bands (env::PORTED_BANDS)
 //! (garrisons/meta.js, builtinMeta.js items & effects & passbook, bonds/core.js 维多利亚 / 谢拉格, bonds/addon/meta.js,
-//! the 复奏 command passive, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
+//! the command passives and the band prep keys — crate::command —, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
 //! bonds (gd.bondIds) → garrisons → equipped items → persistent effects; nesting capped at MAX_DEPTH = 6.
 use crate::data::{BId, CId, IId};
 use crate::ev::{Ev, Hook};
@@ -374,7 +374,7 @@ impl<'d> Game<'d> {
     /// frontPiece(ctx, p, k)
     fn front_piece(&self, me: &BView, k: i32) -> Option<BView> { let (a, b) = me.dir.vec(); self.piece_at_view(me.r + a * k, me.c + b * k) }
     /// ctx.pieceBonds(uid, fallback): the live piece's bonds (own + morph), else the source's
-    fn meta_bonds_uid(&self, uid: u32, fallback: Option<&Piece>) -> Vec<BId> {
+    pub(crate) fn meta_bonds_uid(&self, uid: u32, fallback: Option<&Piece>) -> Vec<BId> {
         if let Some(p) = self.piece(uid) { if p.kind == Kind::Chess { return crate::bonds::piece_bonds(self.d, p); } return vec![]; }
         match fallback { Some(p) if p.uid == uid && p.kind == Kind::Chess => crate::bonds::piece_bonds(self.d, p), _ => vec![] }
     }
@@ -633,7 +633,9 @@ impl<'d> Game<'d> {
             if step != 0.0 { self.inc_counter(&format!("passbook:{}", uid), step); }
         }
     }
-    /// 复奏 (band_bonus) command passive: promote_char_extra_award on onMerge; the item onPrice discount (none queued)
+    /// commandMetaHandler: the band's prep keys read from the live row (bands/meta.js: 华法琳 prep_finish_char_bond_add_layer
+    /// on onPrepEnd, crate::command), then commandPassive (复奏: promote_char_extra_award on onMerge; the item onPrice
+    /// discount, none queued)
     fn band_handler(&mut self, hook: Hook, ev: &mut Ev) {
         let _ = crate::band_c4::passive_hook(self, hook, ev);
         if crate::band_c1::passive_hook(self, hook, ev) { return; }
@@ -645,6 +647,7 @@ impl<'d> Game<'d> {
             }
         }
         match hook {
+            Hook::PrepEnd => self.band_prep_end(),
             Hook::Merge => {
                 if ev.kind == Some("chess") {
                     for (n, count) in self.command_buffs("promote_char_extra_award") {
