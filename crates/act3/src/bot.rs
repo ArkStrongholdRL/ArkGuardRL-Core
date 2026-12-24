@@ -93,6 +93,22 @@ fn unit_of(d: &Data, c: CId, k: Key, dir: Dir, model: &Model) -> Unit {
     let cover = range_grid(d, c).iter().map(|&(dr, dc)| { let (a, b) = rotate_offset(dr, dc, dir); (k.0 + a, k.1 + b) }).collect();
     Unit { id: c, key: k, dir, dps: eff_dps(d, model, c) * mul, air: hits_fly(d, c), ground: attack_kind(d, c) != Some("heal") && !is_healer(d, c), block, heal: is_healer(d, c), cover }
 }
+/// unitOf + dpsVs of a summon's record (tokens.json: its own position, range and stats)
+fn token_unit(rec: &Value, k: Key, dir: Dir, def: f64, res: f64) -> (Unit, f64) {
+    let txt = |f: &str| rec.get(f).and_then(|x| x.as_str()).unwrap_or("");
+    let stat = |f: &str| rec.get("stats").and_then(|s| s.get(f)).and_then(|x| x.as_f64());
+    let (kind, heal) = (txt("attackKind"), txt("dmgType") == "heal" || txt("attackKind") == "heal");
+    let blocks = stat("blockCnt").unwrap_or(1.0);
+    let block = if txt("position").eq_ignore_ascii_case("MELEE") && blocks > 0.0 && kind != "none" { crate::jsmath::max(1.0, blocks) } else { 0.0 };
+    let grid: Vec<(i32, i32)> = rec.get("rangeGrid").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_i64()? as i32, p.get(1)?.as_i64()? as i32))).collect();
+    let grid = if grid.is_empty() { vec![(0, 0), (0, 1)] } else { grid };
+    let atk = nz(stat("atk"), 0.0);
+    let hit = if txt("dmgType") == "arts" { atk * (1.0 - crate::jsmath::min(100.0, crate::jsmath::max(0.0, res)) / 100.0) } else { atk - crate::jsmath::max(0.0, def) };
+    let interval = crate::jsmath::max(0.2, nz(stat("bat"), 1.0) * 100.0 / crate::jsmath::max(20.0, nz(stat("aspd"), 100.0)));
+    let dps = if heal { 0.0 } else { crate::jsmath::max(hit, 0.05 * atk) / interval * if kind == "none" { 0.4 } else { 1.0 } };
+    let cover = grid.into_iter().map(|(r, c)| { let (a, b) = rotate_offset(r, c, dir); (k.0 + a, k.1 + b) }).collect();
+    (Unit { id: u16::MAX, key: k, dir, dps, air: jsv::truthy(rec.get("canHitFly")) && !heal && kind != "none", ground: !heal, block, heal, cover }, dps)
+}
 /// SH_SUMMON_PLACE == "1" (Game::place_summons)
 pub fn summon_place_on() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_SUMMON_PLACE").ok().as_deref() == Some("1")) }
 /// a summon's range grid: tokens.json variants[owner] (the golden owner's _a form too), else the token's own, else its tile
@@ -447,7 +463,7 @@ impl<'d> Game<'d> {
         let e = match d.rec("enemies", &key) { Some(e) => e, None => return 0.5 };
         let st = match e.get("stats").filter(|x| x.is_object()) { Some(s) => s, None => return 0.5 };
         let model = self.field_model();
-        let (hp_mul, sp_mul) = bot_scale(d, self.round);
+        let (hp_mul, sp_mul) = self.live.and_then(|v| v.enemy_scale).unwrap_or_else(|| bot_scale(d, self.round));
         let sv = |f: &str| st.get(f).and_then(|x| x.as_f64());
         let hp = crate::jsmath::max(1.0, nz(sv("maxHp"), 1000.0) * hp_mul);
         let (def, res) = (nz(sv("def"), 0.0), nz(sv("res"), 0.0));
@@ -461,10 +477,12 @@ impl<'d> Game<'d> {
         let tile_time = crate::jsmath::max(0.4, crate::jsmath::min(6.0, 1.0 / (speed * 0.5)));
         let mut units: Vec<(Unit, f64)> = vec![];
         for (k, p) in &self.board.v {
-            if p.kind != Kind::Chess { panic!("bountyKillChance: a token on the board is not modelled"); }
-            let u = unit_of(d, p.id, *k, p.dir.unwrap_or(Dir::Right), &model);
-            let vs = dps_vs(d, p.id, def, res) * airflow_mul(&model, *k, p.dir.unwrap_or(Dir::Right));
-            units.push((u, vs));
+            let dir = p.dir.unwrap_or(Dir::Right);
+            let (u, vs) = match p.kind {
+                Kind::Chess => (unit_of(d, p.id, *k, dir, &model), dps_vs(d, p.id, def, res)),
+                _ => match d.rec("tokens", d.token_ids.get(p.id as usize).map(|s| s.as_str()).unwrap_or("")) { Some(t) => token_unit(t, *k, dir, def, res), None => continue },
+            };
+            units.push((u, vs * airflow_mul(&model, *k, dir)));
         }
         let mut exp = 0.0; let mut held = false;
         for &k in &route.tiles {
