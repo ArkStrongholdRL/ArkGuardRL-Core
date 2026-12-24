@@ -10,6 +10,7 @@ use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{attn::{forward_toks, AttnNet, AttnWork}, cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
 use crate::game::*;
+use crate::gen::GenRs;
 use crate::jsv;
 use crate::waves::{Pick, Wave};
 use serde_json::{json, Value};
@@ -89,7 +90,7 @@ fn fit_kinds(g: &Game, boss: Option<&str>, seen: &BTreeSet<String>, allowed: Opt
         let ok = allowed.map_or(true, |a| a.contains(&pick.ty));
         if !ok && !leader { continue; }
         setup.picks[round as usize] = Some(pick.clone());
-        let wave = match boss { Some(b) => crate::waves::build_boss_wave(d, &setup, round, b, true), None => crate::waves::build_normal_wave(d, &setup, round) };
+        let wave = match boss { Some(b) => crate::waves::build_boss_wave(d, &setup, round, b, d.is_solo()), None => crate::waves::build_normal_wave(d, &setup, round) };
         let mut shown: Vec<_> = wave.spawns.iter().filter(|s| s.tag.as_deref() != Some("part")).collect();
         shown.sort_by(|a, b| a.time.total_cmp(&b.time));
         let kinds: BTreeSet<String> = shown.iter().map(|s| s.enemy_key.clone()).collect();
@@ -385,10 +386,18 @@ pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
     let boss = g.boss_wave.is_some();
     let hidden = g.round != g.d.boss_round();
     let leader = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let wave = if boss { crate::teach::boss_wave(g.d, &g.setup, g.round, &leader) } else { crate::teach::normal_wave(g.d, &g.setup, g.round) };
+    let wave = if boss { crate::teach::boss_wave_solo(g.d, &g.setup, g.round, &leader, g.d.is_solo()) } else { crate::teach::normal_wave(g.d, &g.setup, g.round) };
     let mut out = crate::teach::state_of(&mut g, &wave, boss);
     for p in out["pieces"].as_array_mut().into_iter().flatten() { if p["d"].is_null() { p["d"] = json!("RIGHT"); } }
     let tiles = req["state"]["self"].get("deployTiles").and_then(|x| x.as_object());
     if let (Some(t), Some(map)) = (tiles, out["deployMap"].as_array_mut()) { map.retain(|x| x[0].as_str().is_some_and(|k| t.contains_key(k))); }
     Ok(out)
+}
+
+/// The generator's greedy layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
+/// generator has no legal layout the plan is the board as it stands, and `fallback` says why.
+pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
+    let state = placement(sh, req)?;
+    let mut r = gen.respond(&json!({ "state": state, "mode": "b" }))?;
+    Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"].take(), "fallback": r["fallback"].take() }))
 }

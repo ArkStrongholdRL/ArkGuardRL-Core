@@ -260,10 +260,7 @@ impl GenRs {
 
 fn load_env(var: &str) -> Option<GenRs> {
     let p = std::env::var(var).ok().filter(|s| !s.is_empty())?;
-    let g = GenRs::load(&p).unwrap_or_else(|e| panic!("{}", e));
-    let want = crate::version::version();
-    if g.version != want { panic!("{} {}: exported for {}, this run is {}", var, p, g.version, want); }
-    Some(g)
+    Some(GenRs::load_current(&p).unwrap_or_else(|e| panic!("{}", e)))
 }
 
 /// ECON_GEN_RS=<bundle>: the process's generator (loaded on first use; a bad bundle stops the run)
@@ -1569,6 +1566,12 @@ fn start_of(s: &Value) -> Vec<Value> {
 }
 
 impl GenRs {
+    /// `load`, refusing a bundle exported for another version than this run's
+    pub fn load_current(path: &str) -> Result<GenRs, String> {
+        let (g, want) = (GenRs::load(path)?, crate::version::version());
+        if g.version != want { return Err(format!("{}: exported for {}, this run is {}", path, g.version, want)); }
+        Ok(g)
+    }
     /// online.plan_of: None when an operator was left unplaced
     fn plan_of(&self, s: &Value, f: &Feats, cur_t: &[i32], cur_d: &[i32]) -> Option<Vec<Value>> {
         let mut plan = vec![];

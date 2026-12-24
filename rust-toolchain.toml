@@ -1,0 +1,4 @@
+# rustc 1.101.0 crashes on Windows while compiling the numpy crate.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

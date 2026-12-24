@@ -56,13 +56,15 @@ obs, result = env.reset(1, core="yanShip", start={
 ```python
 from arkguardrl_core.live import LiveEngine
 
-engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1", "/path/to/econ-net")
+engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1", "/path/to/econ-net",
+                    generator="/path/to/placement-v0.2.0.genrs")
 engine.decide(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
 # {"value": …, "probability": …, "count": 12, "action": {"kind": "buy", "idx": 2}}
+engine.layout(state)                 # 回合末的站位：{"plan": [[uid, "行,列", 朝向], …], "changed": …, "fallback": …}
 engine.placement(state)              # 站位生成器的输入
 ```
 
-`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
+默认按单人 20 级读数据，多人对局传 `mode="mode_multi_abyss"` 等模式名。`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
 
 ## 观测
 
