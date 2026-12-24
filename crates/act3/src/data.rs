@@ -147,7 +147,9 @@ pub struct Data {
 
 fn read_json(path: &str) -> Value {
     let s = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {}", path, e));
-    serde_json::from_str(&s).unwrap_or_else(|e| panic!("parse {}: {}", path, e))
+    // the parser grows its arrays and maps by doubling; a clone has none of the spare room, and this one is kept for good
+    let v: Value = serde_json::from_str(&s).unwrap_or_else(|e| panic!("parse {}: {}", path, e));
+    v.clone()
 }
 
 impl Data {

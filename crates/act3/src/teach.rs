@@ -466,7 +466,7 @@ impl SeatTables {
         if let (Some(p), Some(s)) = (g.diy_pick_of(c), g.diy.as_ref()) {
             let k = s.cand(&p);
             u.insert("diy".into(), json!({ "charId": k.char_id, "skillIndex": k.skill_index, "uniEquipId": k.uni_equip_id }));
-            let form = &k.forms[p.si][if c == p.golden { 1 } else { 0 }];
+            let form = &k.forms(p.si)[if c == p.golden { 1 } else { 0 }];
             // ECON_POTENTIAL: the seat's ps.ops gives every owned pick that potential (练度 stays the table's default)
             if let Some((pt, cu)) = form.cult { u.insert("potential".into(), json!(econ_potential().unwrap_or(pt))); u.insert("cultivate".into(), json!(cultivate_for(g.d, &k.char_id, cu))); }
             return;

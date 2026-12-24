@@ -277,7 +277,7 @@ fn loadout_fields(g: &Game, piece: &Piece, out: &mut Map<String, Value>) {
         out.insert("diy".into(), json!({ "charId": cand.char_id, "skillIndex": cand.skill_index, "uniEquipId": cand.uni_equip_id }));
         // teach.rs loadout_fields also sends the pick's potential / 练度: simdata's diy defs are keyed
         // by p<potential>, and getDiy falls back to 6 when the field is missing.
-        let form = &cand.forms[pick.si][if piece.id == pick.golden { 1 } else { 0 }];
+        let form = &cand.forms(pick.si)[if piece.id == pick.golden { 1 } else { 0 }];
         if let Some((pt, cu)) = form.cult {
             out.insert("potential".into(), json!(crate::teach::econ_potential().unwrap_or(pt)));
             out.insert("cultivate".into(), json!(crate::teach::cultivate_for(g.d, &cand.char_id, cu)));

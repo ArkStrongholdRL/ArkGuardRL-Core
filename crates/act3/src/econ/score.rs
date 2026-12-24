@@ -34,7 +34,7 @@ impl Score {
         a.sort_by(|x, y| x.partial_cmp(y).unwrap());
         let norm_dps = a[a.len() >> 1];
         let mut s = Score { pairs, norm_dps, zf: HashMap::new(), zg: HashMap::new(), zbase: HashMap::new() };
-        let zj = &tabs.zones;
+        let zj = &super::tabs::read("zones.json");
         let zl: Vec<f64> = zj["layers"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         // ZF in file order (Object.entries)
         let mut zf_order: Vec<String> = vec![];

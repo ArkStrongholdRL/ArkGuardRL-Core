@@ -33,13 +33,12 @@ pub struct Tabs {
     pub mults: Vec<f64>,
     pub pairs: Vec<String>,
     pub ops: HashMap<String, OpTab>,
-    pub zones: Value,
     pub vocab: Vocab,
     /// base chess id -> (skill index, module id) from SH_LOADOUT; used by condition tokens.
     pub loadout: HashMap<crate::data::CId, (i64, Option<String>)>,
 }
 fn arr(v: &Value) -> Vec<f64> { v.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default() }
-fn read(f: &str) -> Value { serde_json::from_str(&std::fs::read_to_string(crate::version::econ_path(f)).unwrap()).unwrap() }
+pub(super) fn read(f: &str) -> Value { serde_json::from_str(&std::fs::read_to_string(crate::version::econ_path(f)).unwrap()).unwrap() }
 
 impl Tabs {
     pub fn load(d: &Data) -> Tabs {
@@ -54,7 +53,6 @@ impl Tabs {
             }
             ops.insert(k.clone(), op);
         }
-        let zones = read("zones.json");
         let v = read("full/vocab.json");
         let chess: Vec<String> = v["chess"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
         let items: Vec<String> = v["items"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
@@ -77,7 +75,7 @@ impl Tabs {
                 loadout.insert(c, (row.get("skill").and_then(|x| x.as_i64()).unwrap_or(0), row.get("module").and_then(|x| x.as_str()).map(|s| s.to_string())));
             }
         }
-        Tabs { mults: arr(&t["mults"]), pairs: t["pairs"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect(), ops, zones, vocab, loadout }
+        Tabs { mults: arr(&t["mults"]), pairs: t["pairs"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect(), ops, vocab, loadout }
     }
     /// TAB.ops[id]?.t?.[pair]?.[0] || 0
     pub fn t0(&self, id: &str, pair: &str) -> f64 { self.ops.get(id).and_then(|o| o.t.get(pair)).and_then(|r| r.first()).copied().filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0) }

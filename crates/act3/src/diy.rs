@@ -20,6 +20,7 @@ use crate::econ::cands::{hash_y, Act, Cand, BONDS, DYN, DYN_MAX, MISC};
 use crate::game::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 /// diy.mjs DIY_OBS: the observation block after the ban block (a widened net's input, rl/widen_diy.py)
 pub const DIY_OBS: usize = 62;
@@ -64,8 +65,33 @@ pub struct DiyCand {
     pub bonds: Vec<String>,
     pub y: u8,
     pub f: [f32; DYN],
-    /// forms[slot index within the tier][0 normal, 1 elite]
-    pub forms: Vec<[DiyForm; 2]>,
+    /// the exported [normal, elite] forms, as the table's JSON text: the parsed pool is some 40 MB, a match uses four picks
+    src: [String; 2],
+    /// by slot index within the tier, made when a seat first brings the pick there (diy_apply)
+    forms: Vec<OnceLock<[DiyForm; 2]>>,
+}
+impl DiyCand {
+    /// [normal, elite] in slot `si` of the tier, for a pick some seat has brought
+    pub fn forms(&self, si: usize) -> &[DiyForm; 2] { self.forms[si].get().expect("a 自选 pick no seat brought") }
+    fn bring(&self, si: usize, slot: CId, d: &Data) -> &[DiyForm; 2] {
+        self.forms[si].get_or_init(|| [0, 1].map(|k| {
+            let src: Value = serde_json::from_str(&self.src[k]).unwrap();
+            let id_c = if k == 0 { slot } else { d.ch_raw(slot).golden.expect("diy golden") };
+            // the composed record of the tier's first slot, with this slot's ids (gen_diy.mjs checks the rest is equal)
+            let mut rec = src["rec"].clone();
+            let own = &d.ch_raw(id_c).raw;
+            for key in ["chessId", "baseId", "goldenId", "upgradeChessId", "identifier", "shopSortId"] { rec[key] = own.get(key).cloned().unwrap_or(Value::Null); }
+            rec["diyFor"] = json!(d.ch_raw(slot).id);
+            DiyForm {
+                chess: Chess::parse(&d.ch_raw(id_c).id, &rec, &d.chess_ix, &d.bond_ix),
+                place: cls(src["place"].as_str().unwrap_or("all")), base_pos: cls(src["basePos"].as_str().unwrap_or("all")),
+                tokens: src["tokens"].as_array().unwrap().iter().filter_map(|x| d.token_ix.get(x[0].as_str().unwrap()).map(|&ti| (ti, x[1].as_i64().unwrap()))).collect(),
+                owner_grid: grid(&src["ownerGrid"]).unwrap_or_default(),
+                range_rec: grid(&src["rangeRecGrid"]),
+                cult: src["cult"].as_array().map(|a| (a[0].as_i64().unwrap(), a[1].as_i64().unwrap())),
+            }
+        }))
+    }
 }
 pub struct DiyTier {
     pub tier: i64,
@@ -154,33 +180,13 @@ impl DiyTable {
             for c in t["cands"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                 let mut f = [0f32; DYN];
                 for (i, x) in c["f"].as_array().unwrap().iter().enumerate() { f[i] = x.as_f64().unwrap() as f32; }
-                let jf = c["forms"].as_array().unwrap();
-                let mut forms = vec![];
-                for &slot in &slots[..used] {
-                    let form = |k: usize| -> DiyForm {
-                        let src = &jf[k];
-                        let id_c = if k == 0 { slot } else { d.ch_raw(slot).golden.expect("diy golden") };
-                        // the composed record of the tier's first slot, with this slot's ids (gen_diy.mjs checks the rest is equal)
-                        let mut rec = src["rec"].clone();
-                        let own = &d.ch_raw(id_c).raw;
-                        for key in ["chessId", "baseId", "goldenId", "upgradeChessId", "identifier", "shopSortId"] { rec[key] = own.get(key).cloned().unwrap_or(Value::Null); }
-                        rec["diyFor"] = json!(d.ch_raw(slot).id);
-                        DiyForm {
-                            chess: Chess::parse(&d.ch_raw(id_c).id, &rec, &d.chess_ix, &d.bond_ix),
-                            place: cls(src["place"].as_str().unwrap_or("all")), base_pos: cls(src["basePos"].as_str().unwrap_or("all")),
-                            tokens: src["tokens"].as_array().unwrap().iter().filter_map(|x| d.token_ix.get(x[0].as_str().unwrap()).map(|&ti| (ti, x[1].as_i64().unwrap()))).collect(),
-                            owner_grid: grid(&src["ownerGrid"]).unwrap_or_default(),
-                            range_rec: grid(&src["rangeRecGrid"]),
-                            cult: src["cult"].as_array().map(|a| (a[0].as_i64().unwrap(), a[1].as_i64().unwrap())),
-                        }
-                    };
-                    forms.push([form(0), form(1)]);
-                }
+                let forms = c["forms"].as_array().unwrap();
+                let src = [forms[0].to_string(), forms[1].to_string()];
                 cands.push(DiyCand {
                     char_id: c["charId"].as_str().unwrap().to_string(), name: c["name"].as_str().unwrap_or("").to_string(), proto: c["proto"].as_bool().unwrap_or(false),
                     skill_index: c["skillIndex"].as_i64().unwrap_or(0), uni_equip_id: c["uniEquipId"].as_str().map(|s| s.to_string()),
                     bonds: c["bonds"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default(),
-                    y: c["Y"].as_u64().unwrap() as u8, f, forms,
+                    y: c["Y"].as_u64().unwrap() as u8, f, src, forms: slots[..used].iter().map(|_| OnceLock::new()).collect(),
                 });
             }
             tiers.push(DiyTier { tier, cap, slots, shop_level, cands });
@@ -205,7 +211,7 @@ pub fn clear_view() { VIEW.with(|x| x.borrow_mut().clear()); }
 /// the game's own view, set by diy_apply on the game thread, does not exist): the same (slot, form) pairs diy_apply sets
 pub fn restore_view(st: &DiyState) {
     let mut view: Vec<(CId, &'static DiyForm)> = vec![];
-    for p in &st.roster { let fs = &st.tab.tiers[p.ti].cands[p.ci].forms[p.si]; view.push((p.base, &fs[0])); view.push((p.golden, &fs[1])); }
+    for p in &st.roster { let fs = st.tab.tiers[p.ti].cands[p.ci].forms(p.si); view.push((p.base, &fs[0])); view.push((p.golden, &fs[1])); }
     set_view(view);
 }
 /// clears the view when the game that set it ends (or panics)
@@ -438,7 +444,7 @@ impl<'d> Game<'d> {
         let mut roster = st.picks.clone();
         roster.sort_by_key(|p| (p.tier, p.si));
         let mut view: Vec<(CId, &'static DiyForm)> = vec![];
-        for p in &roster { let fs = &tab.tiers[p.ti].cands[p.ci].forms[p.si]; view.push((p.base, &fs[0])); view.push((p.golden, &fs[1])); }
+        for p in &roster { let fs = tab.tiers[p.ti].cands[p.ci].bring(p.si, p.base, d); view.push((p.base, &fs[0])); view.push((p.golden, &fs[1])); }
         set_view(view);
         // buildDiyStock (off: the bring already left the bond-excluded picks out; bring = the roster)
         let off = self.diy_off();
