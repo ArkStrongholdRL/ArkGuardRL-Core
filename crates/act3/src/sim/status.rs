@@ -8,7 +8,10 @@ use std::rc::Rc;
 
 /// the mods(value) of a 同名效果取最高 effect
 pub type ValMods = Rc<dyn Fn(Option<f64>) -> Option<Mods>>;
-pub const RESIST_STATUSES: [&str; 14] = ["stun", "freeze", "cold", "sleep", "fear", "tremble", "attract", "levitate", "bind", "silence", "disarm", "sluggish", "slow", "groundbind"];
+// PC Buff._InitIsStatusResistable checks the abnormal flag mask in automatic
+// mode. sluggish, silence, disarmed_combat and sleep lack a matching flag.
+// The cold, fear and doze templates explicitly opt in.
+pub const RESIST_STATUSES: [&str; 11] = ["stun", "freeze", "cold", "doze", "fear", "tremble", "attract", "levitate", "bind", "slow", "groundbind"];
 pub const COLD_FREEZE_DURATION: f64 = 3.0;
 pub const LEVITATE_HALF_WEIGHT: f64 = 3.0;
 pub const RESIST_DEFAULT: f64 = 0.5;
@@ -37,6 +40,9 @@ pub fn status_tpl(key: &str) -> Option<StatusTpl> {
         "fear" => t(&["fear", "unblockable"], Some("feared")),
         "tremble" => t(&["tremble"], Some("feared")),
         "disarm" => t(&["disarm"], extra("disarmedcombat")),
+        "forceDisarm" => t(&["disarm"], None),
+        // PALSYING is the active interruption, distinct from stored PALSY stacks.
+        "doze" | "palsying" => t(&["actionLock"], None),
         "stealth" => t(&["stealth"], None),
         "camou" => t(&["camou"], None),
         "reveal" => t(&["reveal"], None),

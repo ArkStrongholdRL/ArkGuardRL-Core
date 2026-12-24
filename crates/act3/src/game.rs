@@ -269,4 +269,10 @@ pub struct Game<'d> {
     pub jsd: i32, pub econ_d: Vec<i32>,
     /// the seat mirrors a match played elsewhere (crate::live)
     pub live: Option<crate::live::LiveView>,
+    /// 联合模拟 (unless SH_COOP_BEACON=0): the living teammates (seat, the member count of every bond) as they stand while this seat holds
+    /// the shared match state (crate::coop Coop::take), for 信标's gift; empty otherwise and in solo
+    pub mates: Vec<(usize, Vec<f64>)>,
+    /// 联合模拟 (unless SH_COOP_ITEMPOOL=0): per base item (by its index) the copies the other living seats hold, refreshed like `mates`:
+    /// they count against the one shared stock (item_held); empty otherwise and in solo
+    pub mates_items: Vec<i64>,
 }

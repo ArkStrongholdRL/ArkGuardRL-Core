@@ -12,7 +12,7 @@ cd ArkGuardRL-Core
 python -m pip install .
 ```
 
-游戏数据和站位生成器权重不在本仓库，需自备一个目录，结构同 [alpha-ark-cond](https://github.com/jiyideshenke/alpha-ark-cond) 的 `data/`、`engine/`、`training/econ/`、`models/`。
+游戏数据和站位生成器权重不在本仓库，需自备一个目录，结构同 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 `data/`、`engine/`、`training/econ/`、`models/`，另把游戏数据放在 `data/stronghold-protocol/act3autochess-v3_1_1/`。站位生成器用同版本发布的 `placement-v0.2.0.genrs`。
 
 ## 使用
 

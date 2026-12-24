@@ -57,20 +57,26 @@ impl Drop for BlendGuard { fn drop(&mut self) { BLEND_T.with(|b| b.set(0.0)); } 
 /// buffs. The file maps each round to its cumulative global effect list as the official game applies it
 /// (`{"rounds": {"1": ["aceffect_enemy_7"], …}}`, a later round without an entry keeps the last listed). An enemy's HP / ATK
 /// multiplier is then the product of the listed effects' enemy_attribute_mul buffs whose enemy_exclude does not name it (each
-/// effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物). Move speed stays the mode table's
-/// (×1.3 from R3: the replays of 99 real rounds matched the real LP loss with it, 88 vs 86, and not without, 67); no attack
+/// effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物). Move speed uses the mode table
+/// except for solomove below (legacy ×1.3 from R3 was inferred from aggregate LP loss); no attack
 /// speed is added. Normal and leader rounds alike (the leader's HP pool keeps bloodPoint). Exclusive with SH_ENEMY_BLEND.
-fn load_buffs(var: &str) -> Option<Vec<(i64, Vec<String>)>> {
+/// Two optional parts (the 2026-12-23 patch): `"effects"` = definitions the installed effects.json does not have yet (its own
+/// format), and `"motion": "effects"` = move speed and attack speed come from the listed effects too (env_gbuff_new
+/// enemy_move_speed_mul, enemy_attribute_add), with each effect's exclusions, instead of the mode table's move speed.
+#[derive(Default)]
+struct Sched { rounds: Vec<(i64, Vec<String>)>, effects: Map<String, Value>, motion: bool }
+fn load_buffs(var: &str) -> Option<Sched> {
     let p = std::env::var(var).ok().filter(|s| !s.is_empty())?;
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{} {}: {}", var, p, e))).unwrap_or_else(|_| panic!("{} json", var));
     let mut out: Vec<(i64, Vec<String>)> = v.get("rounds").and_then(|r| r.as_object()).unwrap_or_else(|| panic!("{}: rounds", var)).iter()
         .map(|(k, l)| (k.parse::<i64>().expect("round"), l.as_array().expect("list").iter().map(|x| x.as_str().expect("effect id").to_string()).collect()))
         .collect();
     out.sort_by_key(|x| x.0);
-    Some(out)
+    let motion = match v.get("motion") { None => false, Some(m) if m == "effects" => true, Some(m) => panic!("{}: motion {}", var, m) };
+    Some(Sched { rounds: out, effects: v.get("effects").and_then(|x| x.as_object()).cloned().unwrap_or_default(), motion })
 }
-fn real_buffs() -> &'static Option<Vec<(i64, Vec<String>)>> {
-    static C: std::sync::OnceLock<Option<Vec<(i64, Vec<String>)>>> = std::sync::OnceLock::new();
+fn real_buffs() -> &'static Option<Sched> {
+    static C: std::sync::OnceLock<Option<Sched>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         let b = load_buffs("SH_ENEMY_BUFFS")?;
         assert!(blend_cfg().is_none(), "SH_ENEMY_BUFFS and SH_ENEMY_BLEND are exclusive");
@@ -80,8 +86,8 @@ fn real_buffs() -> &'static Option<Vec<(i64, Vec<String>)>> {
 /// ECON_GEN_LABEL_HARD=<file> (2026-12-13: when the enemies are too weak for the generator's layouts to differ, label with
 /// stronger ones, the 终极模拟 multipliers): a second buff table in SH_ENEMY_BUFFS's format (econ/full/enemy_buffs_multi_abyss.json: the real 终极模拟 list),
 /// used while a HardGuard lives on the thread — gen_label re-fights a state's candidates with it when none of them lost LP
-fn hard_buffs() -> &'static Option<Vec<(i64, Vec<String>)>> {
-    static C: std::sync::OnceLock<Option<Vec<(i64, Vec<String>)>>> = std::sync::OnceLock::new();
+fn hard_buffs() -> &'static Option<Sched> {
+    static C: std::sync::OnceLock<Option<Sched>> = std::sync::OnceLock::new();
     C.get_or_init(|| load_buffs("ECON_GEN_LABEL_HARD"))
 }
 thread_local! { static HARD_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -98,14 +104,32 @@ fn real_mul(d: &Data, r: i64, key: &str) -> Option<(f64, f64)> {
 /// round r's SH_ENEMY_BUFFS effect list (the thread's ECON_GEN_LABEL_HARD table while a HardGuard lives), None when unset — for
 /// the battle side, which multiplies the effects' buffs from its own data (SH_REAL_FIXES=childexcl, sim/content/ekits.rs)
 pub fn real_effect_list(r: i64) -> Option<&'static [String]> {
-    let sched = if HARD_ON.with(|h| h.get()) { hard_buffs().as_ref().or(real_buffs().as_ref())? } else { real_buffs().as_ref()? };
-    Some(sched.iter().rev().find(|(k, _)| *k <= r).map(|(_, l)| l.as_slice()).unwrap_or_default())
+    Some(sched()?.rounds.iter().rev().find(|(k, _)| *k <= r).map(|(_, l)| l.as_slice()).unwrap_or_default())
+}
+fn sched() -> Option<&'static Sched> {
+    if HARD_ON.with(|h| h.get()) { hard_buffs().as_ref().or(real_buffs().as_ref()) } else { real_buffs().as_ref() }
+}
+/// an effect the buff file defines itself (`"effects"`), before the installed effects.json is asked
+pub fn listed_effect(id: &str) -> Option<&'static Value> { sched()?.effects.get(id) }
+/// (speedMul, aspdAdd) of enemy `key` in round r from the listed effects; None unless the buff file says `"motion": "effects"`.
+/// Solo with solomove off keeps the table's move speed (None in the pair): the ×1.3 from R3 that training uses.
+pub fn real_motion(effs: &Value, mode: &str, r: i64, key: &str) -> Option<(Option<f64>, f64)> {
+    let list = real_effect_list(r)?;
+    if !sched()?.motion { return None; }
+    let (speed, aspd) = crate::sim::enemy_stats::motion(effs, list, key);
+    Some(((mode != "mode_single_20" || crate::realfix::on(crate::realfix::SOLOMOVE)).then_some(speed), aspd))
+}
+/// speedMul / aspdAdd written over a round's own (an absent aspdAdd is 0)
+pub fn set_motion(m: &mut Map<String, Value>, (speed, aspd): (Option<f64>, f64)) {
+    if let Some(s) = speed { m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, s))); }
+    if aspd != 0.0 { m.insert("aspdAdd".into(), jn(aspd)); } else { m.remove("aspdAdd"); }
 }
 /// SH_ENEMY_BUFFS: a spawn's own HP / ATK multipliers (its key's exclusions); the leader keeps its pool (no hpMul)
 fn real_override(d: &Data, r: i64, key: &str, is_boss: bool, mods: &mut Map<String, Value>) {
     if let Some((hp, atk)) = real_mul(d, r, key) {
         if !is_boss { mods.insert("hpMul".into(), jn(hp)); }
         mods.insert("atkMul".into(), jn(atk));
+        if let Some(mo) = real_motion(d.raw.get("effects").expect("effects.json"), &d.mode_id, r, key) { set_motion(mods, mo); }
     }
 }
 /// Both the teacher and layer analysis bound each candidate to 900 game seconds.
@@ -146,13 +170,20 @@ pub fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
     let base = br["enemyScale"][r.to_string()].clone();
     match real_mul(d, r, "") {
         Some((hp, atk)) => {
-            let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": base.get("speedMul").cloned().unwrap_or(json!(1)) });
+            let table = base.get("speedMul").and_then(Value::as_f64).unwrap_or(1.0);
+            let speed = recorded_speed(&d.mode_id, has_march(r), table, crate::realfix::on(crate::realfix::SOLOMOVE));
+            let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": speed });
+            if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(v.as_object_mut().unwrap(), mo); }
             // SH_REAL_FIXES=summonexcl: `byKey` = the multipliers of every key some listed effect excludes (real_mul with that key),
             // so a mid-fight summon takes its own (bosses.rs summon_mods): the official buffs spare 刺胄之弹 / 余音 from 补给线 /
             // 攻坚装备XXXVII / LIX's HP as they spare them on the wave spawns (real_override). Off = the round's list with no exclusion.
             if crate::realfix::on(crate::realfix::SUMMONEXCL) {
                 let mut by = Map::new();
-                for k in real_excluded_keys(d, r) { if let Some((h, a)) = real_mul(d, r, &k) { by.insert(k, json!({ "hpMul": h, "atkMul": a })); } }
+                for k in real_excluded_keys(d, r) { if let Some((h, a)) = real_mul(d, r, &k) {
+                    let mut o = json!({ "hpMul": h, "atkMul": a });
+                    if let Some((s, x)) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, &k) { o["aspdAdd"] = jn(x); if let Some(s) = s { o["speedMul"] = jn(s); } }
+                    by.insert(k, o);
+                } }
                 v.as_object_mut().unwrap().insert("byKey".into(), Value::Object(by));
             }
             v
@@ -167,12 +198,32 @@ fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
     let effs = d.raw.get("effects").expect("effects.json");
     let mut out: Vec<String> = vec![];
     for id in list {
-        for b in effs.get(id.as_str()).and_then(|rec| rec.get("buffs")).and_then(|x| x.as_array()).into_iter().flatten() {
+        for b in listed_effect(id).or_else(|| effs.get(id.as_str())).and_then(|rec| rec.get("buffs")).and_then(|x| x.as_array()).into_iter().flatten() {
             let excl = b.get("bbStr").and_then(|s| s.get("enemy_exclude")).and_then(|s| s.as_str()).unwrap_or("");
             for k in excl.split('|').map(|x| x.trim()).filter(|x| !x.is_empty()) { if !out.iter().any(|o| o == k) { out.push(k.to_string()); } }
         }
     }
     out
+}
+
+// SH_REAL_FIXES=solomove: the mode table's ×1.3 from round 3 stands for 急行军 (aceffect_enemy_1). Where the round's
+// real effect list (SH_ENEMY_BUFFS) does not hold it, wave spawns and mid-fight summons, leaders included, walk at
+// their base speed; in a recorded real round an unblocked enemy walked ~2.8 tiles in 8 game seconds.
+fn has_march(r: i64) -> bool {
+    real_effect_list(r).is_some_and(|ids| ids.iter().any(|id| id == "aceffect_enemy_1"))
+}
+fn recorded_speed(mode: &str, march: bool, table: f64, fix: bool) -> f64 {
+    if fix && mode == "mode_single_20" && !march && table == 1.3 { 1.0 } else { table }
+}
+
+#[test]
+fn recorded_speed_only_removes_solo_bonus_without_march() {
+    assert_eq!(recorded_speed("mode_single_20", false, 1.3, true), 1.0);
+    assert_eq!(recorded_speed("mode_single_20", true, 1.3, true), 1.3);
+    assert_eq!(recorded_speed("mode_multi_abyss", false, 1.3, true), 1.3);
+    assert_eq!(recorded_speed("mode_single_20", false, 1.3, false), 1.3);
+    assert_eq!(recorded_speed("mode_single_20", false, 1.0, true), 1.0);
+    assert_eq!(recorded_speed("mode_single_20", false, 1.15, true), 1.15);
 }
 
 /// gamedata baseEnemyScale(r): { hpMul, atkMul, speedMul, supplyHpMul?, aspdAdd? (≠ 0), roundEnemyExcludeEffect? } (0.4.1)
@@ -181,10 +232,12 @@ fn enemy_scale(d: &Data, r: i64) -> Map<String, Value> {
     let mut m = Map::new();
     let e = match e { Some(e) => e, None => { m.insert("hpMul".into(), json!(1)); m.insert("atkMul".into(), json!(1)); m.insert("speedMul".into(), json!(1)); return m; } };
     let n = |k: &str| jsv::num_or(e.get(k), 1.0);
-    // SH_ENEMY_BUFFS: the real game's buffs (per enemy in real_override); the table's move speed only
+    // SH_ENEMY_BUFFS: per-enemy HP and ATK are applied in real_override.
     if let Some((hp, atk)) = real_mul(d, r, "") {
         m.insert("hpMul".into(), jn(hp)); m.insert("atkMul".into(), jn(atk));
-        m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, n("speed"))));
+        let speed = recorded_speed(&d.mode_id, has_march(r), n("speed"), crate::realfix::on(crate::realfix::SOLOMOVE));
+        m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, speed)));
+        if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(&mut m, mo); }
         return m;
     }
     // SH_ENEMY_BLEND: t of the way toward the other mode's multipliers on the normal rounds
@@ -721,6 +774,14 @@ pub fn settle_normal(g: &mut Game, pp: &Value) -> f64 { settle_normal_ex(g, pp, 
 /// min(cap, survivors) instead of its own counted leaks), `up` = the seat's perPlayer result of the 联防 field (a helper's
 /// coins, damage, kills)
 pub fn settle_normal_ex(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Option<&Value>) -> f64 {
+    let loss = settle_normal_stay(g, pp, survivors, up);
+    // eliminateBroken (the match then finishes: no player is left); eliminate() drops the temp layers and returns every
+    // piece's pool copies (a 自选 piece's to the stock: games.json diy.stock)
+    if g.lp <= 0.0 { g.lp = 0.0; g.alive = false; g.temp_layers = None; g.eliminate_copies(); }
+    loss
+}
+/// settle_normal_ex without the elimination (the co-op settle with the shared item stock: settle.js eliminates after every seat)
+pub fn settle_normal_stay(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Option<&Value>) -> f64 {
     let d = g.d;
     let cap = d.lp_cap_per_round() as f64;
     let leaked: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| jsv::truthy(Some(l)) && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
@@ -756,9 +817,6 @@ pub fn settle_normal_ex(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Op
     g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
     // 0.4.1: the temp layers stay until the next onPrepStart (match/prep.js deletes them there)
     g.recompute();
-    // eliminateBroken (the match then finishes: no player is left); eliminate() drops the temp layers and returns every
-    // piece's pool copies (a 自选 piece's to the stock: games.json diy.stock)
-    if g.lp <= 0.0 { g.lp = 0.0; g.alive = false; g.temp_layers = None; g.eliminate_copies(); }
     loss
 }
 
