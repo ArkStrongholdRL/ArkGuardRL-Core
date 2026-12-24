@@ -513,7 +513,7 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
 /// The generator's greedy layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
 /// generator has no legal layout the plan is the board as it stands, and `fallback` says why. With "fill" the
 /// board is completed first (`fill`): "equips" lists the [item uid, operator uid] pairs and "summons" the summons to field after
-/// the plan, [[uid, "row,col", dir]].
+/// the plan, [[id, owner uid, "row,col", dir]].
 pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
     let mut g = known_seat(sh, req)?;
@@ -530,17 +530,18 @@ fn generated(g: &mut Game, gen: &GenRs, own: &Value) -> Res<Value> {
     let mut r = gen.respond(&json!({ "state": generator_state(g, own), "mode": "b" }))?;
     Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"].take(), "fallback": r["fallback"].take() }))
 }
-/// the plan on the board, then the summons that wait in hand: those now standing where they did not
+/// the plan on the board, then the summons that wait in hand: those now standing where they did not, as [id, owner uid, "row,col", dir].
+/// An operator just fielded brings summons the screen has yet to show, so a uid would mean nothing to the caller.
 fn field(g: &mut Game, plan: &Value) -> Vec<Value> {
     let summons = |g: &Game| -> Plan { g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() };
     let before = summons(g);
     teach::apply_plan(g, plan, 8);
     g.place_summons();
-    summons(g).into_iter().filter(|x| !before.contains(x)).map(|(u, k, dir)| json!([u, key_str(k), dir.as_str()])).collect()
+    summons(g).into_iter().filter(|x| !before.contains(x)).filter_map(|(u, k, dir)| g.piece(u).map(|p| json!([g.d.token_ids[p.id as usize], p.owner_uid, key_str(k), dir.as_str()]))).collect()
 }
 
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
-/// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir]]}. The board is completed as in
+/// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir, [equipment id]]]}. The board is completed as in
 /// `layout`.
 pub fn evaluate(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
@@ -564,7 +565,8 @@ pub fn evaluate(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
     let fought = teach::Teacher::new(teach::TeachCfg::from_env(), false).eval_normal(&mut g, &crate::env::sim_ctx(), &wave, &board, &[1]);
     let [loss, leaks, ..] = fought.res[0];
     Ok(json!({ "loss": teach::jn(loss.min(lp)), "leaks": teach::jn(leaks), "funds": teach::jn(funds), "offers": offers,
-        "board": board.iter().filter_map(|(u, k, dir)| g.piece(*u).filter(|p| p.kind == Kind::Chess).map(|p| json!([u, g.d.ch_raw(p.id).id, key_str(*k), dir.as_str()]))).collect::<Vec<_>>() }))
+        "board": board.iter().filter_map(|(u, k, dir)| g.piece(*u).filter(|p| p.kind == Kind::Chess)
+            .map(|p| json!([u, g.d.ch_raw(p.id).id, key_str(*k), dir.as_str(), p.items.iter().map(|i| &g.d.it(i.id).id).collect::<Vec<_>>()]))).collect::<Vec<_>>() }))
 }
 
 /// The chance that the board as it stands kills the enemy of a bounty card ("card").

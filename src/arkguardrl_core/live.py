@@ -64,14 +64,14 @@ class LiveEngine:
 
         Without a legal layout `plan` is the board as it stands and `fallback` says why. With `fill` the board is
         completed first: benched operators take the free places, `equips` lists the [item uid, operator uid] pairs of the
-        passive equipment, and `summons` the summons to field after the plan, in its form.
+        passive equipment, and `summons` the summons to field after the plan, [id, owner uid, "row,col", facing].
         """
         return self._ask('layout', dict(options, state=state, fill=fill))
 
     def evaluate(self, state, actions=(), **options):
         """One simulated fight of a normal round, after buying {name: 'buy', slot} and selling {name: 'sell', uid}.
 
-        {loss, leaks, funds, offers, board: [[uid, id, "row,col", facing]]}: `loss` is the LP lost, `offers` the rewards the
+        {loss, leaks, funds, offers, board: [[uid, id, "row,col", facing, [equipment id]]]}: `loss` is the LP lost, `offers` the rewards the
         actions left unchosen. The board is completed as `layout` does with `fill`. The first call in a thread loads the battle data.
         """
         return self._ask('evaluate', dict(options, state=state, actions=list(actions)))
