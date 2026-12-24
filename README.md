@@ -64,6 +64,17 @@ engine.layout(state)                 # 回合末的站位：{"plan": [[uid, "行
 engine.placement(state)              # 站位生成器的输入
 ```
 
+不带模型的对局也可以用它回答引擎问题，这时不传 `net`：
+
+```python
+engine.preview(3, ["enemy_1007_slime", …], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
+engine.layout(state, fill=True)      # 先补满空位、装上被动装备，再给站位
+engine.evaluate(state, [{"name": "buy", "slot": 2}])   # 假设买卖后打一场，给出扣血和漏怪
+engine.kill_chance(state, card)      # 当前阵容击杀悬赏目标的概率
+engine.weakest(state)                # 整备区满时，按训练规则该卖掉的干员
+engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex": 2}})   # 自选干员的棋子记录
+```
+
 默认按单人 20 级读数据，多人对局传 `mode="mode_multi_abyss"` 等模式名。`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
 
 ## 观测

@@ -692,7 +692,8 @@ pub fn normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs, plan: &Plan, 
     let mut input = battle_input(g, seat, &board, &bonds);
     input.as_object_mut().unwrap().insert("contentInfo".into(), content_info(g, "normal"));
     let spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
-    let spawns = sanitize_spawns(g.d, spawns, Some("ai_0"));
+    let mut spawns = sanitize_spawns(g.d, spawns, Some("ai_0"));
+    if let Some(v) = &g.live { v.rescale(&enemy_scale(g.d, g.round), &mut spawns); }
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     json!({
