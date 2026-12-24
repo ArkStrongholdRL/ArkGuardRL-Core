@@ -73,6 +73,9 @@ impl<'d> Game<'d> {
         while j < self.temp.len() {
             if let Some(p) = &self.temp[j] {
                 let kind = p.kind;
+                // SH_OVERFLOW_STAY=1 (winpc live 12-15 m08 R13 and 22:52 R13): the real game leaves an overflow item outside
+                // when the equipment row frees a slot; it is gone at the end of the prep. Operators still refill.
+                if kind == Kind::Item && crate::game::overflow_stay() { j += 1; continue; }
                 if let Some(i) = self.hand_slot(kind) {
                     let p = self.temp[j].take().unwrap();
                     self.temp_due_delete(p.uid);
@@ -196,7 +199,7 @@ impl<'d> Game<'d> {
         }
     }
     /// round.js eliminate(): every piece's pool copies return (board, hand, temp; a 自选 piece's to this player's stock —
-    /// games.json diy.stock). The rest of eliminate (clearing the areas, item stock) is not observable in the env.
+    /// games.json diy.stock). The rest of eliminate (clearing the areas; the item stock: eliminate_items) is not observable in solo.
     pub fn eliminate_copies(&mut self) {
         let mut gives: Vec<(CId, i64)> = vec![];
         let d = self.d;
@@ -205,6 +208,16 @@ impl<'d> Game<'d> {
         for p in self.hand.iter_mut().flatten() { take(p); }
         for p in self.temp.iter_mut().flatten() { take(p); }
         for (base, n) in gives { self.pool_give(base, n as f64); }
+    }
+    /// the item part of round.js eliminate() in co-op with the shared stock: every item the seat held leaves the match, so what it
+    /// owed is repaid (the copies themselves are free again because a seat that is out is not counted: Coop::take)
+    pub fn eliminate_items(&mut self) {
+        let mut all: Vec<Piece> = vec![];
+        for p in self.board.v.iter().map(|x| &x.1).chain(self.hand.iter().flatten()).chain(self.temp.iter().flatten()) {
+            if p.kind == Kind::Item { all.push(p.clone()); }
+            all.extend(p.items.iter().cloned());
+        }
+        for p in &all { self.release_item_stock(p); }
     }
     /// removeTokensOf
     pub fn remove_tokens_of(&mut self, owner: u32) {
@@ -219,6 +232,24 @@ impl<'d> Game<'d> {
             let p = self.board.delete(k).unwrap();
             if let Err(p) = self.return_token(p, None, true) { self.board.set(k, p); }
         }
+    }
+    /// 2026-12-18 (a layout that fields the summons itself, teach::realize_plan): every summon on the board whose summoner
+    /// stands there too goes back to its stack in the 整备区 — a full one: the overflow queue, as _liftOutOfRange — so the
+    /// operators can be laid out on free tiles first. A summon without a summoner on the board stays. → how many were lifted
+    pub fn lift_summons(&mut self) -> usize {
+        let owners: Vec<u32> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.uid).collect();
+        let keys: Vec<Key> = self.board.v.iter().filter(|x| x.1.kind == Kind::Token && x.1.owner_uid.map(|o| owners.contains(&o)).unwrap_or(false)).map(|x| x.0).collect();
+        let mut n = 0;
+        for k in keys {
+            let p = self.board.delete(k).unwrap();
+            match self.return_token(p, None, true) { Ok(()) => n += 1, Err(p) => self.board.set(k, p) }
+        }
+        if n > 0 { self.recompute(); }
+        n
+    }
+    /// the 整备区 / overflow stack of `owner`'s summon `tid` (hand first, as _returnToken looks for it)
+    pub fn summon_stack(&self, owner: u32, tid: u16) -> Option<u32> {
+        self.hand.iter().chain(self.temp.iter()).flatten().find(|p| p.kind == Kind::Token && p.owner_uid == Some(owner) && p.id == tid).map(|p| p.uid)
     }
     fn token_count_of(&self, owner: u32, tid: u16) -> i64 {
         let mine = |p: &Piece| p.kind == Kind::Token && p.owner_uid == Some(owner) && p.id == tid;
@@ -434,7 +465,7 @@ impl<'d> Game<'d> {
         if !self.item_mergeable(id) { return false; }
         self.item_locations(id).len() as i64 + 1 >= self.item_upgrade_num(id)
     }
-    // ---- SharedItemPool (held from this player's pieces)
+    // ---- SharedItemPool (held from this player's pieces, and in co-op the teammates': mates_items)
     pub fn item_need(&self, id: IId) -> i64 { if self.d.it(id).is_golden { 2 } else { 1 } }
     pub fn item_held(&self, id: IId) -> i64 {
         let base = self.d.it(id).base;
@@ -446,7 +477,12 @@ impl<'d> Game<'d> {
         for p in self.hand.iter().flatten() { see(p); }
         for p in self.temp.iter().flatten() { see(p); }
         for x in &self.board.v { see(&x.1); }
-        n
+        n + self.mates_items.get(base as usize).copied().unwrap_or(0)
+    }
+    /// add the copies of every item this seat holds to `n`, per base item (by its index)
+    pub fn add_items_held(&self, n: &mut [i64]) {
+        let mut see = |p: &Piece| { if p.kind == Kind::Item { if let Some(x) = n.get_mut(self.d.it(p.id).base as usize) { *x += self.item_need(p.id); } } };
+        for p in self.hand.iter().chain(self.temp.iter()).flatten().chain(self.board.v.iter().map(|x| &x.1)) { see(p); for it in &p.items { see(it); } }
     }
     pub fn item_left(&self, id: IId) -> f64 { match self.d.item_pool_copies(id) { None => f64::INFINITY, Some(cap) => ((cap - self.item_held(id)) as f64).max(0.0) } }
     pub fn item_can_gain(&self, id: IId) -> bool { self.item_left(id) >= self.item_need(id) as f64 }

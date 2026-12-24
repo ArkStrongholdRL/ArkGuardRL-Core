@@ -37,16 +37,29 @@ impl Battle {
         for t in summons { self.deploy_seq += 1; self.units[t].aggro_seq = self.deploy_seq as i64; }
         for i in 0..self.ally_units.len() {
             let u = self.ally_units[i];
-            if self.units[u].kind == Kind::Op && self.units[u].alive && self.units[u].carry.get("down").and_then(|x| x.as_bool()) == Some(true) { todo!("联防 forced exit"); }
+            if self.units[u].kind == Kind::Op && self.units[u].alive && self.units[u].carry.get("down").and_then(|x| x.as_bool()) == Some(true) { self.safe("forcedExit", |b| { b.units[u].hp = 0.0; b.retreat(u, super::FORCED_EXIT, false, false); }); }
         }
         let mut c = Ctx::default();
         self.emit("battleStart", &mut c);
-        if self.kind == "unite" { todo!("联防 carry restore"); }
+        // 联防 restores the previous phase's state after the opening effects set the new stats (HP ratio for an operator, SP for
+        // every unit; a fractional survivor is not healed)
+        if self.kind == "unite" {
+            for i in 0..self.ally_units.len() {
+                let u = self.ally_units[i];
+                let cs = self.units[u].carry.clone();
+                if cs.is_null() || cs.get("down").and_then(|x| x.as_bool()) == Some(true) { continue; }
+                { let x = &self.units[u]; if !x.alive || !x.deployed || x.deploy_seq <= seq0 { continue; } }
+                if self.units[u].kind == Kind::Op { if let Some(h) = cs.get("hpPct").and_then(|x| x.as_f64()).filter(|h| h.is_finite() && *h > 0.0) { let mh = self.units[u].s().max_hp; self.units[u].hp = mh * crate::jsmath::min(1.0, h); } }
+                if let Some(sp) = cs.get("sp").and_then(|x| x.as_f64()).filter(|x| x.is_finite()) { if self.units[u].skill.is_some() { self.skill_set_sp_total(u, sp); } }
+            }
+        }
         for i in 0..self.ally_units.len() {
             let u = self.ally_units[i];
             let un = &self.units[u];
             if un.kind != Kind::Op || un.alive || un.removed || un.remove_reason.as_deref() != Some(super::FORCED_EXIT) { continue; }
-            todo!("re-read forced-exit redeploy timers");
+            // a battleStart redeploy-time effect covers the operators forced out above: their timer is re-read
+            let t = { let x = &mut self.units[u]; x.death_at + crate::jsmath::max(0.0, x.base.respawn_time * x.persist_redeploy_mul * x.s().redeploy_mul) };
+            self.units[u].respawn_at = t;
         }
     }
 
@@ -81,6 +94,7 @@ impl Battle {
         if self.phase_ok() { self.check_redeploys(); }
         if self.phase_ok() { self.boss_sync(); }
         if self.has_hook("tick") && self.phase_ok() { let mut c = Ctx { dt, ..Default::default() }; self.emit("tick", &mut c); }
+        if let Some(pool) = self.shared_boss.as_mut() { pool.close_frame(); }
         self.compact_enemies();
         if !self.to_release.is_empty() { self.release_removed(); }
         if self.end_req.is_none() && !self.finished {
@@ -194,8 +208,14 @@ impl Battle {
             if !pp.temp_layer_gains.is_empty() { o.insert("tempLayerGains".into(), Value::Object(pp.temp_layer_gains.clone())); }
             o.insert("resolved".into(), json!(pp.resolved)); o.insert("creditedKills".into(), json!(pp.credited_kills));
         }
-        json!({ "time": crate::jsmath::round(self.time * 1000.0) / 1000.0, "reason": self.reason, "perPlayer": per, "killed": self.killed, "total": self.total,
-            "resolved": self.total.min(self.killed_in_total + self.leaked_in_total), "errors": self.error_count })
+        let mut result = json!({ "time": crate::jsmath::round(self.time * 1000.0) / 1000.0, "reason": self.reason, "perPlayer": per, "killed": self.killed, "total": self.total,
+            "resolved": self.total.min(self.killed_in_total + self.leaked_in_total), "errors": self.error_count });
+        // Pending wave entries are not field leaks. The assist ledger still
+        // needs their source seats when the field times out before admission.
+        if !self.unspawned.is_empty() {
+            result["unspawned"] = Value::Array(self.unspawned.clone());
+        }
+        result
     }
     /// summons.js _spawnStageDevices(): platforms / mounds become obstacles, crates spawn as devices
     fn spawn_stage_devices(&mut self) {

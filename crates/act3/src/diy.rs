@@ -207,12 +207,18 @@ thread_local! {
 pub fn view_form(c: CId) -> Option<&'static DiyForm> { VIEW.with(|v| v.borrow().iter().find(|x| x.0 == c).map(|x| x.1)) }
 fn set_view(v: Vec<(CId, &'static DiyForm)>) { VIEW.with(|x| *x.borrow_mut() = v); }
 pub fn clear_view() { VIEW.with(|x| x.borrow_mut().clear()); }
+/// the thread's view as it is (联合模拟: each seat keeps its own; crate::coop swaps it with the acting seat)
+pub type View = Vec<(CId, &'static DiyForm)>;
+pub fn take_view() -> View { VIEW.with(|x| std::mem::take(&mut *x.borrow_mut())) }
+pub fn put_view(v: View) { set_view(v); }
 /// the seat's data view of a game's bring on this thread (crate::serve evaluates captured games on its worker threads, where
 /// the game's own view, set by diy_apply on the game thread, does not exist): the same (slot, form) pairs diy_apply sets
-pub fn restore_view(st: &DiyState) {
+pub fn restore_view(st: &DiyState) { set_view(view_of(st)); }
+/// the data view restore_view sets, as a value (crate::coop keeps one per seat)
+pub fn view_of(st: &DiyState) -> View {
     let mut view: Vec<(CId, &'static DiyForm)> = vec![];
     for p in &st.roster { let fs = st.tab.tiers[p.ti].cands[p.ci].forms(p.si); view.push((p.base, &fs[0])); view.push((p.golden, &fs[1])); }
-    set_view(view);
+    view
 }
 /// clears the view when the game that set it ends (or panics)
 pub struct ViewGuard;

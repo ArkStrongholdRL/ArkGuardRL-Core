@@ -38,7 +38,19 @@ impl serde::Serialize for Json { fn serialize<S: serde::Serializer>(&self, s: S)
 pub fn shared_doc(path: &str) -> Json {
     static DOCS: OnceLock<Mutex<std::collections::HashMap<String, Json>>> = OnceLock::new();
     let mut docs = DOCS.get_or_init(Default::default).lock().unwrap();
-    docs.entry(path.to_string()).or_insert_with(|| Json::new(serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {}", path, e))).unwrap())).clone()
+    docs.entry(path.to_string()).or_insert_with(|| {
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {}", path, e))).unwrap();
+        // SH_BOSSRULES=<file> (联合模拟): the mode's boss rules (tools/gen_simdata.mjs --mode <modeId>: game.bossRules — the pool
+        // per player count, the co-op hidden-core gate, the mode's boss-round enemyScale) over the simdata's own; the defs are
+        // the same in every mode, so one simdata serves both
+        if let Some(p) = std::env::var("SH_BOSSRULES").ok().filter(|s| !s.is_empty()) {
+            if v.get("game").map(|g| g.is_object()).unwrap_or(false) {
+                let br: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("SH_BOSSRULES={}: {}", p, e))).unwrap_or_else(|e| panic!("SH_BOSSRULES={}: {}", p, e));
+                v["game"]["bossRules"] = br;
+            }
+        }
+        Json::new(v)
+    }).clone()
 }
 pub type Grid = Vec<(f64, f64)>;
 
@@ -186,7 +198,8 @@ pub fn normalize_enemy(key: &str, e: &Value) -> EnemyDef {
     if let Some(Value::Array(a)) = st.get("otherImmunities").filter(|x| !x.is_null()).or(e.get("otherImmunities")) { for k in a { add(&match k { Value::String(s) => s.clone(), o => o.to_string() }, &mut immune); } }
     let extra = e.get("extra").cloned().unwrap_or(Value::Object(Default::default()));
     let first = |xs: &[Option<&Value>]| -> Option<Value> { xs.iter().flatten().find(|x| !x.is_null()).map(|x| (*x).clone()) };
-    let aspd = { let a = n(pick("aspd", "attackSpeed"), 100.0); if a == 0.0 || a.is_nan() { 100.0 } else { a } };
+    let preserve_zero = crate::realfix::on(crate::realfix::ZEROSTATS);
+    let aspd = { let a = n(pick("aspd", "attackSpeed"), 100.0); if (!preserve_zero && a == 0.0) || a.is_nan() { 100.0 } else { a } };
     if e.get("hitArea").map(|x| !x.is_null()).unwrap_or(false) || e.get("attackAnim").map(|x| !x.is_null()).unwrap_or(false) { todo!("normalizeEnemy inline hitArea / attackAnim"); }
     let v = serde_json::json!({
         "type": "enemy", "id": key, "key": key, "name": e.get("name").cloned().filter(|x| !x.is_null()).unwrap_or(Value::String(key.into())),
@@ -199,7 +212,7 @@ pub fn normalize_enemy(key: &str, e: &Value) -> EnemyDef {
         "motion": if first(&[st.get("motion"), e.get("motion")]).and_then(|x| x.as_str().map(|s| s.to_uppercase())).as_deref() == Some("FLY") { "FLY" } else { "WALK" },
         "applyWay": apply_way, "dmgType": dmg, "immune": immune,
         "tauntLevel": n(first(&[st.get("tauntLevel"), extra.get("tauntLevel"), e.get("tauntLevel")]).as_ref(), 0.0),
-        "blockCnt": crate::jsmath::max(1.0, n(first(&[st.get("blockCnt"), e.get("blockCnt"), extra.get("blockCnt")]).as_ref(), 1.0)),
+        "blockCnt": crate::jsmath::max(if preserve_zero { 0.0 } else { 1.0 }, n(first(&[st.get("blockCnt"), e.get("blockCnt"), extra.get("blockCnt")]).as_ref(), 1.0)),
         "epResistance": n(first(&[st.get("elementRes"), extra.get("epResistance"), e.get("epResistance")]).as_ref(), 0.0),
         "epDamageResistance": n(first(&[st.get("elementDmgRes"), extra.get("epDamageResistance"), e.get("epDamageResistance")]).as_ref(), 0.0),
         "hpRecoveryPerSec": n(first(&[st.get("hpRecoveryPerSec"), extra.get("hpRecoveryPerSec"), e.get("hpRecoveryPerSec")]).as_ref(), 0.0),
@@ -263,6 +276,37 @@ impl SimData {
         let chess = ops(j.sub("chess"));
         let tokens = ops(j.sub("tokens"));
         let mut enemies: HashMap<String, Rc<EnemyDef>> = j.sub("enemies").entries().map(|(k, v)| (k.clone(), Rc::new(EnemyDef::from_json(v)))).collect();
+        // In V3_1_1 the export kept m_value even for undefined level-zero
+        // fields on the two blades: undefined fields do not apply, and no
+        // level override supplies a replacement.
+        if crate::realfix::on(crate::realfix::STATUSIMMUNE) {
+            for id in ["enemy_9014_acstma", "enemy_9015_acstmb"] {
+                if let Some(def) = enemies.get_mut(id) {
+                    Rc::make_mut(def).immune.retain(|s| !matches!(s.as_str(),
+                        "stun" | "frozen" | "disarmedcombat" | "palsy"));
+                }
+            }
+        }
+        // The packaged training export used truthiness for these numeric fields.
+        // The raw stats still distinguish an explicit zero from a missing value.
+        if crate::realfix::on(crate::realfix::ZEROSTATS) {
+            for def in enemies.values_mut() {
+                let Some(st) = def.raw.get("stats") else { continue };
+                let zero = |k: &str| st.get(k).and_then(Value::as_f64) == Some(0.0);
+                let aspd = def.aspd == 100.0 && zero("aspd");
+                let block = def.block_cnt == 1.0 && zero("blockCnt");
+                // In V3_1_1 only these four records lost an explicit lpr=0 even
+                // from raw.stats. Apply before level overrides, never to inline enemies.
+                let lost_lpr = matches!(def.key.as_str(), "enemy_2001_duckmi_2" | "enemy_2002_bearmi_2"
+                    | "enemy_2034_sythef_2" | "enemy_2085_skzjxd_2");
+                let lpr = def.lpr == 1.0 && (zero("lpr") || (lost_lpr && st.get("lpr").and_then(Value::as_f64) == Some(1.0)));
+                if !aspd && !block && !lpr { continue; }
+                let d = Rc::make_mut(def);
+                if aspd { d.aspd = 0.0; }
+                if block { d.block_cnt = 0.0; }
+                if lpr { d.lpr = 0.0; }
+            }
+        }
         // SH_DEV_FIXES=captain (upstream 0ab81746, round 96: the spine import gave the two new 第三期下半 enemies their attack
         // clip): 乌萨斯突击者队长 and 联合政府军犬pro attack with that clip's windup / stand (ai.rs attack_windup /
         // attack_stand_rest) instead of the clip-less default pause. Our simdata comes from the pinned remake's enemies.json, which has
@@ -274,6 +318,14 @@ impl SimData {
             const DEV_ATTACK_ANIM: [(&str, f64, f64); 2] = [("enemy_1111_ucommd_2", 1.167, 0.567), ("enemy_1401_pogpro_2", 1.067, 0.467)];
             for (k, dur, hit) in DEV_ATTACK_ANIM {
                 if let Some(e) = enemies.get_mut(k) { if e.attack_anim.is_none() { let mut d = (**e).clone(); d.attack_anim = Some((dur, Some(hit))); *e = Rc::new(d); } }
+            }
+        }
+        if crate::realfix::on(crate::realfix::MHSLIMCLIP) {
+            // the attack clip lasts 1 s and hits at 2 / 3 s (single precision, as in the game data)
+            for key in ["enemy_1305_mhslim", "enemy_1305_mhslim_2"] {
+                if let Some(def) = enemies.get_mut(key) {
+                    Rc::make_mut(def).attack_anim = Some((1., Some(f32::from_bits(0x3f2aaaab) as f64)));
+                }
             }
         }
         let stages = j.sub("stages").entries().map(|(k, v)| (k.clone(), Rc::new(StageDef::from(v)))).collect();

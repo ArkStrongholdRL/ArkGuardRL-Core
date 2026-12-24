@@ -2,8 +2,9 @@
 
 Code is GPL-3.0-or-later; see LICENSE. This is an unofficial simulator research framework.
 
-crates/act3 is the Rust engine of alpha-ark-cond (https://github.com/jiyideshenke/alpha-ark-cond,
-`114b1496a6bec30582670fe92489e7768eb7d221`), a fork of AlphaArk (https://github.com/Archettto/alpha-ark,
+crates/act3 is the Rust engine of AlphaArk v0.3.2 (https://github.com/Archettto/alpha-ark,
+`7fe74d65d6de1d714be5e34b2bdf54d84c04758b`) with the strategies and condition inputs of its fork
+alpha-ark-cond (https://github.com/jiyideshenke/alpha-ark-cond, `b2dc669abdbcca8a5cc58f16fdbeacd179997a1e`;
 contributor lucy1405). Its rules, data formats and battle simulation are ported from Stronghold Protocol
 (https://github.com/sganggs/Stronghold-Protocol). All three are GPL-3.0-or-later. Changed here: decisions
 made outside the engine, resumable round states, chosen lineups at a round's start, the core bond per

@@ -75,6 +75,14 @@ pub fn on() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock:
 /// SH_MAP_FEAT == "1" (2026-12-15): the stage and the field's special-tile counts (global int columns 6–11) and the special tile
 /// under each board unit (unit float columns 23–31); unset, the tokens are byte-identical to before
 pub fn map_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_MAP_FEAT").ok().as_deref() == Some("1")) }
+/// SH_POOL_FEAT == "1" (2026-12-16, the public count a strong player tracks): Toks.p, one more float per token — for every unit
+/// token and every shop slot holding an operator, the copies of its base chess still in the shared pool as the acting seat can
+/// infer them: (cap − the copies its teammates held at the last team snapshot (crate::econ::team, co-op only) − its own copies now)
+/// ÷ cap, clamped to [0, 1]; 0 for the other tokens and for a chess not in the pool. Not a TF column (every unit column is taken):
+/// sh_env writes it as tp.f16 (one value per token) and the net reads it through its own tensor pool_emb.weight (NTYPE × d, model.py
+/// pool=True, zero at the start), so a net without pool_emb — or with it at zero — plays exactly as before. Unset: Toks.p is empty
+/// and every output is byte-identical.
+pub fn pool_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_POOL_FEAT").ok().as_deref() == Some("1")) }
 
 fn fnv1a(bytes: &[u8]) -> u64 { let mut h: u64 = 14695981039346656037; for b in bytes { h ^= *b as u64; h = h.wrapping_mul(1099511628211); } h }
 
@@ -97,11 +105,39 @@ pub fn module_code(module: Option<&str>) -> i16 {
     match module { Some(s) if !s.is_empty() => ((fnv1a(s.as_bytes()) & 1023) + 1) as i16, _ => 0 }
 }
 
+/// Frozen strategy_id table (data/strategy_ids.json, compiled in): existing band ids never change; a strategy
+/// added to the game data later is appended after them (next_id + its sorted position among the unknown bands).
+const STRATEGY_IDS_JSON: &str = include_str!("../../data/strategy_ids.json");
+
+fn strategy_id_table() -> &'static (Vec<(String, i16)>, i16) {
+    static MAP: std::sync::OnceLock<(Vec<(String, i16)>, i16)> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(STRATEGY_IDS_JSON).expect("data/strategy_ids.json: invalid JSON");
+        let mut ids: Vec<(String, i16)> = v.get("ids").and_then(|x| x.as_object())
+            .map(|m| m.iter().filter_map(|(k, n)| n.as_i64().filter(|id| *id > 0 && *id <= i16::MAX as i64).map(|id| (k.clone(), id as i16))).collect())
+            .unwrap_or_default();
+        ids.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let max = ids.iter().map(|entry| entry.1).max().unwrap_or(0);
+        let next = v.get("next_id").and_then(|x| x.as_i64()).map(|x| x as i16).unwrap_or(max.saturating_add(1)).max(max.saturating_add(1));
+        (ids, next)
+    })
+}
+
 pub fn strategy_code(d: &Data, band: Option<&str>) -> i16 {
     let Some(band) = band else { return 0; };
     let Some(bands) = d.file("bands").and_then(|x| x.as_object()) else { return 0; };
-    let mut ids: Vec<&String> = bands.keys().collect(); ids.sort();
-    ids.iter().position(|x| x.as_str() == band).map(|i| (i + 1) as i16).unwrap_or(0)
+    if !bands.contains_key(band) { return 0; }
+    let (ids, next_id) = strategy_id_table();
+    if let Some(entry) = ids.iter().find(|entry| entry.0.as_str() == band) { return entry.1; }
+    // A strategy added after the frozen table: append it after every frozen id, in sorted order among the data's
+    // unknown bands. Append it to data/strategy_ids.json (scripts/strategy_ids.py --sync) to freeze the id.
+    let mut unknown: Vec<&str> = bands.keys().map(|k| k.as_str()).filter(|k| !ids.iter().any(|entry| entry.0.as_str() == *k)).collect();
+    unknown.sort_unstable();
+    let Some(pos) = unknown.iter().position(|k| *k == band) else { return 0; };
+    let id = next_id.saturating_add(pos as i16);
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| eprintln!("tokens: strategy {} missing from data/strategy_ids.json -> appended id {}; append it to the mapping to freeze", band, id));
+    id
 }
 
 pub fn core_mask(g: &Game) -> i16 {
@@ -221,7 +257,11 @@ pub fn tile_counts(m: &MapTiles, field: &str) -> [i16; 5] {
 
 /// one decision's tokens (n = i.len() / TI) and per candidate two pointers (token index, −1 none)
 #[derive(Clone, Debug, Default)]
-pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]> }
+pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]>,
+    /// 联合模拟: the acting seat's teammates as of the last snapshot (crate::econ::team); None in solo games
+    pub tm: Option<std::sync::Arc<super::team::Team>>,
+    /// SH_POOL_FEAT=1: per token the pool-copies input (pool_feat); empty without the switch
+    pub p: Vec<f32> }
 impl Toks {
     pub fn n(&self) -> usize { self.i.len() / TI }
     fn push(&mut self) -> (usize, usize) { let t = self.n(); self.i.extend_from_slice(&[0; TI]); self.f.extend_from_slice(&[0.0; TF]); (t * TI, t * TF) }
@@ -435,6 +475,26 @@ impl<'d> Game<'d> {
                 Act::Command(crate::band::CommandTarget::Shop(i)) => [shop_tok.get(i).copied().unwrap_or(-1), -1],
                 _ => [-1, -1],
             });
+        }
+        tk.tm = super::team::current();
+        // ---- SH_POOL_FEAT: the pool copies left per unit / shop operator as the seat can infer them (pool_feat)
+        if pool_feat() {
+            let mut own = vec![0i64; n];
+            for &u in &pieces { if let Some(p) = self.piece(u) { own[d.base_chess(p.id) as usize] += p.pool_copies; } }
+            let others: &[i64] = tk.tm.as_ref().map(|t| t.held.as_slice()).unwrap_or(&[]);
+            let rem = |id: CId| -> f32 {
+                let b = d.base_chess(id);
+                let cap = self.pool.cap(b);
+                if cap <= 0 { return 0.0; }
+                let o = others.get(b as usize).copied().unwrap_or(0);
+                ((cap - o - own[b as usize]) as f64 / cap as f64).clamp(0.0, 1.0) as f32
+            };
+            let mut p = vec![0f32; tk.n()];
+            for (pc, _, _) in &units { if let Some(&(_, t)) = uid_tok.iter().find(|x| x.0 == pc.uid) { p[t as usize] = rem(pc.id); } }
+            for k in 0..self.shop.slots.len().min(8) {
+                if let Some(s) = self.shop.slots[k].as_ref() { if s.kind == Kind::Chess && !s.sold && shop_tok[k] >= 0 { p[shop_tok[k] as usize] = rem(s.id); } }
+            }
+            tk.p = p;
         }
         tk
     }

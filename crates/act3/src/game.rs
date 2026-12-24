@@ -21,6 +21,10 @@ pub fn item_w(id: &str) -> f64 {
     m.iter().find(|x| x.0 == id).map(|x| x.1.max(0.0)).unwrap_or(1.0)
 }
 pub fn item_row_only() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_ITEM_ROW").ok().as_deref() == Some("1")) }
+/// SH_OVERFLOW_STAY=1: an item in the overflow queue (past the 5-slot equipment row) stays there when the row frees a
+/// slot (player::fill_split_hand); the real game does not pull it in (winpc live 12-15). Default off: t5i1398 and older
+/// trained with the remake's refill (pieces.js _fillSplitHand)
+pub fn overflow_stay() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_OVERFLOW_STAY").ok().as_deref() == Some("1")) }
 pub const FIELD_R0: i32 = 9;
 pub const FIELD_R1: i32 = 12;
 pub const FIELD_C0: i32 = 2;
@@ -265,4 +269,10 @@ pub struct Game<'d> {
     pub jsd: i32, pub econ_d: Vec<i32>,
     /// the seat mirrors a match played elsewhere (crate::live)
     pub live: Option<crate::live::LiveView>,
+    /// 联合模拟 (unless SH_COOP_BEACON=0): the living teammates (seat, the member count of every bond) as they stand while this seat holds
+    /// the shared match state (crate::coop Coop::take), for 信标's gift; empty otherwise and in solo
+    pub mates: Vec<(usize, Vec<f64>)>,
+    /// 联合模拟 (unless SH_COOP_ITEMPOOL=0): per base item (by its index) the copies the other living seats hold, refreshed like `mates`:
+    /// they count against the one shared stock (item_held); empty otherwise and in solo
+    pub mates_items: Vec<i64>,
 }

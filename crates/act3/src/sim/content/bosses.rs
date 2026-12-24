@@ -26,6 +26,47 @@ const PIPE_STRIKE_GAP: f64 = 0.4;
 /// 铳: attack speed floor, charge hit radius (also 碎铳之簧's 追逐模式 trample); 盲信之誓 link half-width
 const ASPD_FLOOR: f64 = 20.0;
 const CHARGE_RADIUS: f64 = 0.35;
+const OP_COLLIDER_RADIUS: f64 = 0.25;
+
+// PC achunt/S1 and actrp*/MoveToHunter use a CircleCollider2D trigger.
+// Only operators have a verified character collider here. Leave tokens,
+// links and trace arrival unchanged.
+fn charge_overlap(kind: Kind, dx: f64, dy: f64, colliders: bool) -> bool {
+    let r = if colliders && kind == Kind::Op {
+        CHARGE_RADIUS + OP_COLLIDER_RADIUS
+    } else {
+        CHARGE_RADIUS
+    };
+    dx * dx + dy * dy <= r * r + 1e-9
+}
+
+fn charge_targets(b: &mut Battle, e: UId, x: f64, y: f64, colliders: bool) -> Vec<UId> {
+    if !colliders {
+        return area_allies(b, e, x, y, CHARGE_RADIUS);
+    }
+    let mut targets = b.allies_in_radius(x, y, CHARGE_RADIUS + OP_COLLIDER_RADIUS, None, false);
+    targets.retain(|&i| {
+        let u = &b.units[i];
+        charge_overlap(u.kind, u.x - x, u.y - y, colliders)
+    });
+    super::ekits::filter_area_allies(b, e, targets)
+}
+
+#[inline]
+fn gun_rule(name: &str) -> bool {
+    !cfg!(feature = "audit-switches") || std::env::var(name).as_deref() == Ok("1")
+}
+
+#[test]
+fn gun_contact_uses_both_circles_only_for_operators() {
+    assert!(charge_overlap(Kind::Op, 0.6, 0., true));
+    assert!(charge_overlap(Kind::Op, 0.4, 0.4, true));
+    assert!(!charge_overlap(Kind::Op, 0.45, 0.45, true));
+    assert!(!charge_overlap(Kind::Op, 0.4, 0., false));
+    assert!(!charge_overlap(Kind::Token, 0., 0.4, true));
+    assert!(charge_overlap(Kind::Token, 0., 0.35, true));
+}
+
 const LINK_WIDTH: f64 = 0.5;
 /// the season's 补给线 effects (tokenHits: a leader token's hits without their supplyHpMul share when they exclude it)
 const SUPPLY_EFFECTS: [&str; 2] = ["aceffect_enemy_2", "aceffect_enemy_2_2"];
@@ -63,6 +104,7 @@ fn on_spawn(b: &mut Battle, e: UId) {
     let tpl = template_of(b);
     let ab = ab_of(b, e);
     let list: Vec<Ability> = match kit.as_str() {
+        "kitLucien" | "lucienCore" => super::encounters::lucien(b, e, &ab.borrow(), kit == "kitLucien"),
         "kitPipe" => kit_pipe(b, e, &ab, &tpl),
         "kitString" => kit_string(b, e, &ab, &tpl),
         "kitEcho" => kit_echo(&ab),
@@ -85,7 +127,36 @@ fn on_spawn(b: &mut Battle, e: UId) {
         }
     }
     // mirrored leader for 2 players (boss_battle_multi_player)
-    if (b.units[e].is_boss || b.units[e].tag.as_deref() == Some("boss")) && b.players.len() >= 2 { todo!("boss mirror for two players"); }
+    if b.units[e].is_boss || b.units[e].tag.as_deref() == Some("boss") { mirror(b, e, &tpl); }
+}
+
+/// mirror(b, e, tpl): on a pair field (≥ 2 players) a leader of a template with a `boss_battle_multi_player` branch gets
+/// its mirrored copy from that branch (铳, 卢西恩) — once per leader key, on the branch's route, with the leader's mods;
+/// skipped when the field already has two of them, when versionRules.bossMirrorShare is false or opts.bossMirror false
+fn mirror(b: &mut Battle, e: UId, tpl: &Tpl) {
+    if b.data.raw.get("game").and_then(|g| g.get("versionRules")).and_then(|r| r.get("bossMirrorShare")) == Some(&Value::Bool(false)) { return; }
+    let tplv = match tpl.as_ref() { Some(t) => t.clone(), None => return };
+    let br = match tplv.get("branches").and_then(|x| x.get("boss_battle_multi_player")).and_then(|x| x.as_array()) { Some(a) if !a.is_empty() => a.clone(), _ => return };
+    let key = b.units[e].def_id.clone();
+    let done: Vec<String> = b.ext.get("bosses:mirrored").and_then(|x| x.clone().downcast::<Vec<String>>().ok()).map(|x| (*x).clone()).unwrap_or_default();
+    if done.contains(&key) || b.opts.get("bossMirror") == Some(&Value::Bool(false)) { return; }
+    if b.players.len() < 2 || b.units[e].mem.get("mirror").is_some() { return; }
+    let mut done2 = done; done2.push(key.clone()); b.ext.insert("bosses:mirrored", Rc::new(done2));
+    let mods = b.units[e].mods.clone();
+    for s in br[0].as_array().cloned().unwrap_or_default() {
+        let k = s.get("key").or_else(|| s.get("enemyKey")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if k != key { continue; }
+        let t = s.get("time").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let route = s.get("routeIndex").and_then(|x| x.as_u64()).and_then(|i| tplv.get("extraRoutes").and_then(|r| r.get(i as usize)).cloned()).filter(|r| !r.is_null()).unwrap_or(Value::Null);
+        let (k2, mods2) = (k.clone(), mods.clone());
+        let f: crate::sim::hooks::SchedFn = Rc::new(move |bt: &mut Battle, _r| {
+            let n = bt.enemies.iter().filter(|&&o| bt.units[o].alive && bt.units[o].def_id == k2 && bt.units[o].is_boss).count();
+            if n >= 2 { return; } // the match already did it
+            if let Some(u) = spawn(bt, &k2, route.clone(), None, Some("boss".into()), None, mods2.clone()) { bt.units[u].mem.insert("mirror".into(), Value::Bool(true)); }
+        });
+        let dt = crate::jsmath::max(0.0, t - b.time);
+        b.after(dt, f, Owner::None, false);
+    }
 }
 
 fn patrol_loop() -> Ability {
@@ -178,7 +249,7 @@ fn branch_spawn(b: &mut Battle, tpl: &Tpl, name: &str, phase_idx: usize, mods: &
 }
 
 /// summonMods(b, hpRatio): the round's enemy effects for a leader's mid-fight summon
-fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
+pub(super) fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
     let s = b.flags.raw.get("enemyScale").filter(|x| x.is_object());
     let s = match s { Some(s) => s, None => return match hp_ratio { Some(h) if h != 0.0 && !h.is_nan() => json!({ "hpMul": h }), _ => Value::Null } };
     // SH_REAL_FIXES=summonexcl: under SH_ENEMY_BUFFS the round's scale carries `byKey`, the real buffs with each excluded key's own
@@ -191,7 +262,9 @@ fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
     let mut m: Map<String, Value> = s.as_object().cloned().unwrap_or_default();
     m.insert("hpMul".into(), json!(hm * hr));
     if crate::realfix::on(crate::realfix::SUMMONEXCL) { m.remove("byKey"); }
-    if let Some(a) = own.and_then(|o| o.get("atkMul")).filter(|x| x.is_number()) { m.insert("atkMul".into(), a.clone()); }
+    for k in ["atkMul", "speedMul", "aspdAdd"] {
+        if let Some(a) = own.and_then(|o| o.get(k)).filter(|x| x.is_number()) { m.insert(k.into(), a.clone()); }
+    }
     Value::Object(m)
 }
 
@@ -733,13 +806,32 @@ fn kit_equip() -> Vec<Ability> {
 // ---------------------------------------------------------------------------------------------------------------
 // “萨米的意志” (boss_7)
 
-struct DeerP { low: bool, acc: f64, held_until: f64 }
+struct DeerP { low: bool, acc: f64, held_until: f64, turn: i64 }
 
 /// fairOrder(b, e, list, P): the engine priority (one player: byPriority)
-fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>) -> Vec<UId> {
+/// fairOrder(b, e, list, P): the engine's priority (blocker → taunt → latest deployed), and on a pair field the top tier taken
+/// in turns between the players' units, starting with the next player each call (`turn` = P.turn) [ASSUMED fairness rule]
+fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>, turn: &mut i64) -> Vec<UId> {
     let l = super::ekits::by_priority(b, e, l);
-    if b.players.len() >= 2 && l.len() >= 2 { todo!("fairOrder for two players"); }
-    l
+    if b.players.len() < 2 || l.len() < 2 { return l; }
+    let blocked_by = b.units[e].blocked_by;
+    let mut key = |b: &mut Battle, u: UId| -> (i32, f64) { (if blocked_by == Some(u) { 0 } else { 1 }, { let t = b.units[u].s().taunt; if t.is_nan() { 0.0 } else { t } }) };
+    let top = key(b, l[0]);
+    let (mut tier, mut rest) = (vec![], vec![]);
+    for &u in &l { if key(b, u) == top { tier.push(u); } else { rest.push(u); } }
+    let ids: Vec<Option<String>> = b.players.iter().map(|p| Some(p.player_id.clone())).collect();
+    *turn = (*turn + 1).rem_euclid(ids.len() as i64);
+    let mut queues: Vec<std::collections::VecDeque<UId>> = ids.iter().map(|pid| tier.iter().copied().filter(|&u| b.units[u].owner_id == *pid).collect()).collect();
+    let mut out: Vec<UId> = vec![];
+    let mut k = 0usize;
+    while out.len() < tier.len() && k < tier.len() * ids.len() + ids.len() {
+        let q = &mut queues[(*turn as usize + k) % ids.len()];
+        if let Some(u) = q.pop_front() { out.push(u); }
+        k += 1;
+    }
+    for &u in &tier { if !out.contains(&u) { out.push(u); } }
+    out.extend(rest);
+    out
 }
 
 fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
@@ -748,7 +840,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
     let atk_n = a0.t(&["Madness.enemy_smdeer_mad[attack].max_cnt"]).unwrap_or(1.0);
     let sk_n = a0.t(&["Madness.enemy_smdeer_mad[skill].max_target"]).unwrap_or(1.0);
     let (lasso, doom) = (sk(&a0, "Lasso"), sk(&a0, "Doom"));
-    let p = Rc::new(RefCell::new(DeerP { low: false, acc: f64::INFINITY, held_until: 0.0 }));
+    let p = Rc::new(RefCell::new(DeerP { low: false, acc: f64::INFINITY, held_until: 0.0, turn: -1 }));
     let (p1, p2) = (p.clone(), p.clone());
     let mut out = vec![Ability {
         spawn: spawn_fn(|bt, e2, _a| { bt.units[e2].eprofile.no_attack = true; }),
@@ -762,7 +854,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let iv = bt.units[e2].s().interval;
             if p1.borrow().acc < iv || bt.time < p1.borrow().held_until { return; }
             let l = all_targets(bt, e2);
-            let cands = fair_order(bt, e2, l);
+            let cands = { let mut t = p1.borrow().turn; let r = fair_order(bt, e2, l, &mut t); p1.borrow_mut().turn = t; r };
             if cands.is_empty() { return; }
             p1.borrow_mut().acc = 0.0;
             if let Some(cast) = attack_turn_skill(bt, e2, false) { p1.borrow_mut().held_until = bt.time + if cast.clip > 0.0 { cast.clip } else { 0.0 }; return; }
@@ -785,7 +877,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let dur = skb(Some(&s), "projectile_life_time", 0.0);
             let sc = skb(Some(&s), "atk_scale", 0.0);
             let l = all_targets(bt, e2);
-            let l = fair_order(bt, e2, l);
+            let l = { let mut t = p2.borrow().turn; let r = fair_order(bt, e2, l, &mut t); p2.borrow_mut().turn = t; r };
             let k = (n.max(0.0).floor() as usize).min(l.len());
             for t in l.into_iter().take(k) {
                 bt.apply_status(t, "stun", crate::sim::status::StatusOpts { duration: Some(dur), source: Some(e2), ..Default::default() });
@@ -836,6 +928,10 @@ fn spring_transfer(b: &mut Battle, e: UId, amount: f64, cancelled: bool, dmg: &c
 }
 
 fn kit_spring(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
+    let colliders = gun_rule("SH_GUN_COLLIDERS");
+    let contact = super::enemy_timing::enabled("contact");
+    let combo = super::enemy_timing::enabled("combo");
+    let contacts = RefCell::new(Vec::new());
     let a0 = ab.borrow();
     let key = b.units[e].def_id.clone();
     let kind: &'static str = if key.contains("9018") { "arts" } else if key.contains("9019") { "element" } else { "hits" };
@@ -907,16 +1003,21 @@ fn kit_spring(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let regen_now = { let q = p.borrow(); !q.up && q.down_at.map(|d| bt.time - d >= regen).unwrap_or(false) };
             if regen_now { r2(bt); }
             let ab = match ab_of_opt(bt, e2) { Some(x) => x, None => return };
-            let d = match ab.borrow().mem.get("dash").filter(|x| !x.is_null()).cloned() { Some(d) => d, None => return };
+            let d = match ab.borrow().mem.get("dash").filter(|x| !x.is_null()).cloned() { Some(d) => d, None => {
+                contacts.borrow_mut().clear();
+                return;
+            } };
             if unbalanced_now(bt, e2) { return; }
             let gun = d["gun"].as_u64().map(|x| x as UId).filter(|&g| bt.units[g].alive).or_else(|| nearest_of(bt, e, |bt, o| is_gun(bt, o)));
             if let Some(g) = gun { let sp = bt.units[e2].s().move_speed * d["mul"].as_f64().unwrap_or(1.0) * crate::sim::MOVE_SCALE * dt; let (gx, gy) = (bt.units[g].x, bt.units[g].y); step_toward(bt, e2, gx, gy, sp); }
             let (x, y) = (bt.units[e2].x, bt.units[e2].y);
-            for u in area_allies(bt, e2, x, y, CHARGE_RADIUS) {
-                let fresh = { let mut a = ab.borrow_mut(); let h = a.mem.get_mut("dash").and_then(|d| d.get_mut("hit")).and_then(|h| h.as_array_mut()).unwrap(); if h.iter().any(|v| v.as_u64() == Some(u as u64)) { false } else { h.push(json!(u)); true } };
-                if fresh { let atk = bt.units[e2].s().atk; hurt(bt, e2, u, atk, "phys"); }
+            let targets = charge_targets(bt, e2, x, y, colliders);
+            let fresh = super::enemy_timing::entries(bt, &mut contacts.borrow_mut(), targets, contact);
+            for u in fresh {
+                let atk = bt.units[e2].s().atk;
+                hurt(bt, e2, u, atk, "phys");
             }
-            if bt.time >= d["until"].as_f64().unwrap_or(f64::INFINITY) { ab.borrow_mut().mem.insert("dash".into(), Value::Null); bt.remove_buff_key(e2, "boss:dash"); bt.units[e2].route.pts = None; }
+            if bt.time >= d["until"].as_f64().unwrap_or(f64::INFINITY) { contacts.borrow_mut().clear(); ab.borrow_mut().mem.insert("dash".into(), Value::Null); bt.remove_buff_key(e2, "boss:dash"); bt.units[e2].route.pts = None; }
         }) },
         ..Default::default()
     }];
@@ -944,6 +1045,8 @@ fn kit_spring(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
                     t = kk.first().map(|x| x.0);
                     k += 1.0;
                 }
+            } else if combo {
+                super::enemy_timing::spring_combo(bt, e2, t0, sc, SPRING_COMBO_HITS);
             } else { // 十连击
                 let mut i = 0; while i < SPRING_COMBO_HITS && bt.units[t0].alive { let atk = bt.units[e2].s().atk; hurt(bt, e2, t0, atk * sc, "phys"); i += 1; }
             }
@@ -1144,9 +1247,68 @@ fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
 }
 
 /// last: None = JS null (no attack yet), Some(None) = undefined (an attack without a target)
-struct GunP { last: Option<Option<UId>>, n: f64, charge: Option<(f64, f64, f64, Vec<UId>)> }
+struct GunP { last: Option<Option<UId>>, n: f64, charge: Option<GunCharge> }
+
+struct GunCharge {
+    target: UId,
+    deployment: u64,
+    goal: (f64, f64),
+    until: f64,
+    search_at: f64,
+    hit: Vec<(UId, u64)>,
+}
+
+// Default._attackTrigger selects one DEF_DES target at attack start.
+// A change of DEF during the windup must not redirect the shot.
+pub(crate) fn lock_gun_target(b: &mut Battle, e: UId, targets: &mut Vec<UId>) {
+    if b.units[e].mem.contains_key("_gunTrace") {
+        *targets = highest_def(b, std::mem::take(targets)).into_iter().collect();
+    }
+}
+
+// Use the existing ground flow field for blocked lines. The PC component
+// permits a nearby destination. Its random offset is still uncalibrated.
+fn gun_goal(b: &Battle, e: UId, t: UId) -> Option<(f64, f64)> {
+    let tile = |x: f64| crate::jsmath::round(x) as i32;
+    let (x, y) = (b.units[e].x, b.units[e].y);
+    let (tx, ty) = (b.units[t].x, b.units[t].y);
+    let (r, c) = (tile(ty), tile(tx));
+    if b.grid.ground_passable(r, c, false) && crate::grid::straight_clear(&b.grid, x, y, tx, ty) {
+        return Some((tx, ty));
+    }
+    for (dr, dc) in [(0,0),(-1,0),(0,-1),(0,1),(1,0)] {
+        let (nr, nc) = (r + dr, c + dc);
+        if !b.grid.ground_passable(nr, nc, false) { continue; }
+        if let Some(path) = b.grid.waypoints(tile(y), tile(x), nr, nc, false) {
+            let &(row, col) = path.get(1).or_else(|| path.first())?;
+            return Some((col as f64, row as f64));
+        }
+    }
+    None
+}
+
+fn trace_gun(b: &mut Battle, e: UId, ch: &mut GunCharge, dt: f64) -> Option<(f64, f64)> {
+    // TraceEnemy rechecks the target and destination, including redeploys.
+    let t = ch.target;
+    if b.units[t].deploy_seq == ch.deployment && b.units[t].ground && b.can_target_ally(e, t, true) {
+        if let Some(goal) = gun_goal(b, e, t) { return Some(goal); }
+    }
+    if b.time + dt * 0.001 < ch.search_at { return None; }
+    ch.search_at = b.time + 0.3;
+    let valid = all_targets(b, e).into_iter()
+        .filter(|&u| b.units[u].ground && gun_goal(b, e, u).is_some()).collect();
+    ch.target = highest_def(b, valid)?;
+    ch.deployment = b.units[ch.target].deploy_seq;
+    gun_goal(b, e, ch.target)
+}
 
 fn kit_gun(_b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
+    let colliders = gun_rule("SH_GUN_COLLIDERS");
+    let contact = super::enemy_timing::enabled("contact");
+    let trace = gun_rule("SH_GUN_TRACE");
+    // achunt_s_1[speed] is attached to S1, not to the common abilities.
+    // The three spring passives really do carry BLOCK_FREE permanently.
+    let block = gun_rule("SH_GUN_BLOCK");
     let a0 = ab.borrow();
     let hidden = a0.key.ends_with("_2");
     let step = a0.t(&["2.attack_speed"]).unwrap_or(0.0); let max_n = a0.t(&["2.max_stack_cnt"]).unwrap_or(0.0);
@@ -1159,9 +1321,17 @@ fn kit_gun(_b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
     let (sa1, sa2) = (set_aspd.clone(), set_aspd.clone());
     let (p1, p2) = (p.clone(), p.clone());
     let mut list = vec![Ability {
-        spawn: spawn_fn(move |bt, e2, _a| { let mut bs = BuffSpec::new("boss:unblockable"); bs.persist = true; bs.flags = Some(Flags::of(&["unblockable"])); bt.add_buff(e2, bs); sa1(bt); }),
+        spawn: spawn_fn(move |bt, e2, _a| {
+            if !block {
+                let mut bs = BuffSpec::new("boss:unblockable");
+                bs.persist = true;
+                bs.flags = Some(Flags::of(&["unblockable"]));
+                bt.add_buff(e2, bs);
+            }
+            if trace { bt.units[e2].mem.insert("_gunTrace".into(), json!(true)); }
+            sa1(bt); }),
         // 优先攻击防御力最高的单位
-        before: ab_fn(move |c, bt, e2, _a| { let l = targets_near(bt, e2, range(bt)); if !l.is_empty() { if let Some(t) = highest_def(bt, l) { c.targets = vec![t]; } } false }),
+        before: ab_fn(move |c, bt, e2, _a| { if trace { return false; } let l = targets_near(bt, e2, range(bt)); if !l.is_empty() { if let Some(t) = highest_def(bt, l) { c.targets = vec![t]; } } false }),
         attack: ab_fn(move |c, bt, _e2, _a| {
             let t = c.targets.first().copied();
             { let mut q = p1.borrow_mut(); if Some(t) == q.last { q.n = crate::jsmath::min(max_n, q.n + 1.0); } else { q.last = Some(t); q.n = 0.0; } }
@@ -1169,18 +1339,31 @@ fn kit_gun(_b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
         }),
         dealt: ab_fn(move |c, bt, e2, _a| { if let Some(t) = c.target { let atk = bt.units[e2].s().atk; elem(bt, e2, t, "erosion", atk * ep); } false }),
         tick: tick_fn(move |bt, e2, _a, dt| {
-            let ch = match p2.borrow().charge.clone() { Some(c) => c, None => return };
-            if unbalanced_now(bt, e2) { return; }
+            if p2.borrow().charge.is_none() || unbalanced_now(bt, e2) { return; }
+            let (goal, until, target) = {
+                let mut state = p2.borrow_mut();
+                let ch = state.charge.as_mut().unwrap();
+                let goal = if trace { trace_gun(bt, e2, ch, dt) } else { Some(ch.goal) };
+                (goal, ch.until, ch.target)
+            };
             let sp = (bt.units[e2].s().move_speed + ms3) * crate::sim::MOVE_SCALE * dt;
             let (nx, ny) = (bt.units[e2].x, bt.units[e2].y);
-            let arrived = step_toward(bt, e2, ch.0, ch.1, sp);
+            let at_goal = goal.is_some_and(|(tx, ty)| step_toward(bt, e2, tx, ty, sp));
             if !bt.grid.ground_passable(crate::jsmath::round(bt.units[e2].y) as i32, crate::jsmath::round(bt.units[e2].x) as i32, false) { bt.units[e2].x = nx; bt.units[e2].y = ny; }
             let (x, y) = (bt.units[e2].x, bt.units[e2].y);
-            for u in area_allies(bt, e2, x, y, CHARGE_RADIUS) {
-                let fresh = { let mut q = p2.borrow_mut(); let h = &mut q.charge.as_mut().unwrap().3; if h.contains(&u) { false } else { h.push(u); true } };
-                if fresh { let atk = bt.units[e2].s().atk; hurt(bt, e2, u, atk * sc3, "phys"); }
+            let targets = charge_targets(bt, e2, x, y, colliders);
+            let fresh = super::enemy_timing::entries(bt, &mut p2.borrow_mut().charge.as_mut().unwrap().hit, targets, contact);
+            for u in fresh {
+                let atk = bt.units[e2].s().atk;
+                hurt(bt, e2, u, atk * sc3, "phys");
             }
-            if arrived || bt.time >= ch.2 || (bt.units[e2].x == nx && bt.units[e2].y == ny) {
+            // Arrival uses TraceEnemy's threshold, independent of the damage circle.
+            let stop = if trace {
+                goal.is_some() && crate::sim::fixed::length(x - bt.units[target].x, y - bt.units[target].y) <= 0.4
+            } else {
+                at_goal || (x == nx && y == ny)
+            };
+            if stop || bt.time >= until {
                 p2.borrow_mut().charge = None;
                 bt.remove_buff_key(e2, "boss:charge");
                 bt.units[e2].route.pts = None;
@@ -1195,8 +1378,17 @@ fn kit_gun(_b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             fire: Some(Rc::new(move |bt: &mut Battle, e2: UId, _a: &Rc<Ability>| { // 【最终之罚】 charge at the highest-DEF ground unit
                 let l = ground_targets(bt, e2);
                 let t = match highest_def(bt, l) { Some(t) => t, None => return };
-                pf.borrow_mut().charge = Some((bt.units[t].x, bt.units[t].y, bt.time + dur3, vec![]));
-                let mut bs = BuffSpec::new("boss:charge"); bs.duration = Some(dur3); bs.visible = true; bs.flags = Some(Flags::of(&["noMove", "disarm"])); bt.add_buff(e2, bs);
+                pf.borrow_mut().charge = Some(GunCharge {
+                    target: t, deployment: bt.units[t].deploy_seq,
+                    goal: (bt.units[t].x, bt.units[t].y), until: bt.time + dur3,
+                    search_at: bt.time + 0.3, hit: vec![],
+                });
+                let mut bs = BuffSpec::new("boss:charge");
+                bs.duration = Some(dur3);
+                bs.visible = true;
+                bs.flags = Some(Flags::of(&["noMove", "disarm", "unblockable"]));
+                bt.add_buff(e2, bs);
+                if block { bt.unblock(e2); }
             })), ..Default::default() });
     }
     if hidden {
@@ -1230,7 +1422,7 @@ fn kit_gun(_b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
                     let mut __li = 0usize; while __li < bt.enemies.len() { let sp = bt.enemies[__li]; __li += 1;
                         if !bt.units[sp].alive || !is_spring(bt, sp) { continue; }
                         let ab = match ab_of_opt(bt, sp) { Some(x) => x, None => continue };
-                        ab.borrow_mut().mem.insert("dash".into(), json!({ "until": bt.time + dur, "mul": mul, "gun": e2, "hit": [] }));
+                        ab.borrow_mut().mem.insert("dash".into(), json!({ "until": bt.time + dur, "mul": mul, "gun": e2 }));
                         let mut bs = BuffSpec::new("boss:dash"); bs.duration = Some(dur); bs.visible = true; bs.flags = Some(Flags::of(&["invulnerable", "noMove", "unblockable", "disarm"])); bt.add_buff(sp, bs);
                     }
                 })), ..Default::default() });

@@ -50,7 +50,9 @@ pub struct ChildOpts { pub route: Option<Value>, pub pos: Option<(f64, f64)>, pu
 pub fn spawn_children(b: &mut Battle, parent: UId, key: &str, n: f64, o: ChildOpts) -> Vec<UId> {
     let route = o.route.clone().unwrap_or_else(|| remaining_route(b, parent));
     let cnt = crate::jsmath::max(0.0, crate::jsmath::min(20.0, n.floor())) as usize;
-    let mods = mods_without_bounty(o.mods.as_ref().filter(|m| !m.is_null()).unwrap_or(&b.units[parent].mods));
+    let inherited = o.mods.as_ref().filter(|m| !m.is_null()).is_none();
+    let mut mods = mods_without_bounty(o.mods.as_ref().filter(|m| !m.is_null()).unwrap_or(&b.units[parent].mods));
+    if inherited && crate::realfix::on(crate::realfix::CHILDEXCL) { child_own_mods(b, key, &mut mods); }
     let mut out = vec![];
     for i in 0..cnt {
         let off = if cnt > 1 { (i as f64 - (cnt as f64 - 1.0) / 2.0) * 0.2 } else { 0.0 };
@@ -61,6 +63,23 @@ pub fn spawn_children(b: &mut Battle, parent: UId, key: &str, n: f64, o: ChildOp
         if let Some(c) = b.spawn_enemy(key, &p, false) { out.push(c); }
     }
     out
+}
+/// SH_REAL_FIXES=childexcl: a child's HP / ATK multipliers from the round's real effects minus those whose enemy_exclude names
+/// the child's key (teach.rs real_mul for the battle's data), in place of the parent's. supplyHpMul goes (the real product already
+/// holds 补给线 when it applies), and so does the remake's roundEnemyExcludeEffect, whose other effect — no round speed / attack
+/// speed for an excluded key — is kept by hand. Nothing changes without SH_ENEMY_BUFFS.
+fn child_own_mods(b: &Battle, key: &str, mods: &mut Value) {
+    let list = match crate::teach::real_effect_list(b.round) { Some(l) => l, None => return };
+    let Some(effs) = b.data.raw.get("game").and_then(|g| g.get("effects")) else { return };
+    let (hp, atk) = crate::sim::enemy_stats::product(effs, list, key);
+    if !mods.is_object() { *mods = json!({}); }
+    let m = mods.as_object_mut().unwrap();
+    let round_excluded = m.get("roundEnemyExcludeEffect").and_then(|x| x.as_str())
+        .and_then(|id| effs.get(id)).and_then(|r| r.get("buffs")).and_then(|x| x.get(0)).map(|bf| crate::sim::enemy_stats::excludes(bf, key)).unwrap_or(false);
+    m.remove("roundEnemyExcludeEffect"); m.remove("supplyHpMul");
+    if round_excluded { m.remove("speedMul"); m.remove("aspdAdd"); }
+    m.insert("hpMul".into(), json!(hp)); m.insert("atkMul".into(), json!(atk));
+    if let Some(mo) = crate::teach::real_motion(effs, b.mode_id.as_deref().unwrap_or(""), b.round, key) { crate::teach::set_motion(m, mo); }
 }
 /// setHits(e, n): a 频次 unit's hits (maxHp := hits, full)
 pub fn set_hits(b: &mut Battle, e: UId, n: f64) {
@@ -108,6 +127,35 @@ fn death_spawn(key: Option<String>, cnt: f64) -> Ability {
         false
     }), ..Default::default() }
 }
+// enemy_dead_spawn and enemy_dead_spawn[sfji]: SummonEnemiesFollowMyRoute.Execute draws a separate
+// delay per child. The scheduler samples the offset when the child appears.
+// Keep these out of the wave queue: they are not original assist entrants.
+fn ink_death_spawn(ab: &EnemyAb) -> Ability {
+    let key = ab.t_s.get("DeadSpawn.enemy_key").and_then(Value::as_str).map(str::to_owned);
+    let count = ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0);
+    let per_attack = ab.t(&["DeadSpawn.cnt_add"]);
+    Ability { death: ab_fn(move |c, bt, e, a| {
+        if c.reason.as_deref() != Some("killed") { return false; }
+        let Some(key) = key.as_ref().filter(|k| !k.is_empty()) else { return false };
+        // The blade variant consumes one blade per attack and always leaves at least one.
+        let cnt = per_attack.map_or(count, |add| (count + add * a.getn("used")).max(1.0));
+        let (x, y) = (bt.units[e].x, bt.units[e].y);
+        let route = Rc::new(remaining_route(bt, e));
+        for _ in 0..(cnt as usize).min(20) {
+            let delay = bt.rng.range(0.0, 0.7_f32 as f64);
+            let (key, route) = (key.clone(), route.clone());
+            bt.after(delay, Rc::new(move |b, _| {
+                let nx = x + b.rng.range(-0.5, 0.5);
+                let ny = y + b.rng.range(-0.5, 0.5);
+                let (r, c) = (crate::jsmath::round(ny) as i32, crate::jsmath::round(nx) as i32);
+                let pos = if b.grid.ground_passable(r, c, false) { (ny, nx) } else { (y, x) };
+                let opts = ChildOpts { pos: Some(pos), route: Some((*route).clone()), ..Default::default() };
+                spawn_children(b, e, &key, 1.0, opts);
+            }), crate::sim::hooks::Owner::None, true);
+        }
+        false
+    }), ..Default::default() }
+}
 /// refraction(res, hpPct): 折射 RES while not silenced (silence-aware: the tick runs under silence)
 fn refraction(res: f64, hp_pct: f64) -> Ability {
     Ability { tick: tick_fn(move |bt, e, a, _dt| {
@@ -152,6 +200,9 @@ fn aura_selectable(b: &mut Battle, a: UId) -> bool {
 }
 pub fn area_allies(b: &mut Battle, src: UId, x: f64, y: f64, r: f64) -> Vec<UId> {
     let list = b.allies_in_radius(x, y, r, None, false);
+    filter_area_allies(b, src, list)
+}
+pub(super) fn filter_area_allies(b: &mut Battle, src: UId, list: Vec<UId>) -> Vec<UId> {
     list.into_iter().filter(|&a| aura_selectable(b, a) && !(b.units[a].s().flags.has("liftoff") && b.evades_ground(Some(src), a))).collect()
 }
 /// auraBuff(b, u, key, iv, mods)
@@ -317,10 +368,15 @@ fn husk_with(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static
         bt.units[e].last_attack_at = f64::NEG_INFINITY;
         set_hits(bt, e, hits);
         hit_count(bt, e, true, false);
+        // The Prop mode starts invisible. Releasing the old form's blocker
+        // after attaching its successor would create a spurious stealthOff.
+        let release_first = super::enemy_timing::enabled("ember")
+            && matches!(bt.units[e].def_id.as_str(), "enemy_1288_duskls" | "enemy_1288_duskls_2");
+        if release_first { bt.unblock(e); }
         let mut fl = vec!["disarm"]; if stealthy { fl.push("stealth"); } if unblock { fl.push("unblockable"); }
         let mut bs = BuffSpec::new(key); bs.visible = true; bs.persist = true; bs.flags = Some(Flags::of(&fl)); bt.add_buff(e, bs);
         let mut bs = BuffSpec::new(&format!("{}:reborn", key)); bs.duration = Some(1.0); bs.flags = Some(Flags::of(&["invulnerable", "untargetable", "unblockable", "noMove", "noDisplace"])); bt.add_buff(e, bs);
-        bt.unblock(e);
+        if !release_first { bt.unblock(e); }
         bt.units[e].route.pts = None;
         set_form(bt, e, "husk");
         let a1 = a.clone();
@@ -774,8 +830,7 @@ pub fn pollution(b: &mut Battle, src: UId, x: f64, y: f64, r: f64, life: f64, lo
 }
 /// times.js kitBlades(ab): ATK while it holds its blades (one per attack); death: unspent blades → children
 fn blades(ab: &EnemyAb) -> Ability {
-    let cnt = ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0); let add = ab.t(&["DeadSpawn.cnt_add"]).unwrap_or(0.0); let atk = ab.t(&["Atkup.atk", "AtkUp.atk"]).unwrap_or(0.0);
-    let key = ab.t_s.get("DeadSpawn.enemy_key").and_then(|x| x.as_str()).map(|s| s.to_string());
+    let cnt = ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0); let atk = ab.t(&["Atkup.atk", "AtkUp.atk"]).unwrap_or(0.0);
     Ability {
         spawn: spawn_fn(move |bt, e, a| { a.set("used", 0.0.into()); if cnt > 0.0 && atk != 0.0 { let mut bs = BuffSpec::new("ab:blade"); bs.mods = Some(vec![("atkPct".into(), atk)]); bs.persist = true; bs.visible = true; bt.add_buff(e, bs); } }),
         attack: ab_fn(move |_c, bt, e, a| {
@@ -787,8 +842,7 @@ fn blades(ab: &EnemyAb) -> Ability {
             false
         }),
         tick: tick_fn(|bt, e, a, _dt| { if a.getb("clearCd") { a.set("clearCd", false.into()); bt.units[e].atk_cd = 0.0; } }),
-        death: ab_fn(move |c, bt, e, a| { if c.reason.as_deref() == Some("killed") { if let Some(k) = &key { spawn_children(bt, e, k, crate::jsmath::max(1.0, cnt + add * a.getn("used")), ChildOpts::default()); } } false }),
-        ..Default::default() }
+        ..ink_death_spawn(ab) }
 }
 /// archetypes.js kitPolluted(ab): death → 【污染秽蚀】 zone
 fn polluted(ab: &EnemyAb) -> Ability {
@@ -1036,12 +1090,18 @@ fn bdguad_dev(sk: Option<Value>) -> Option<Ability> {
                     for v in area_allies(b3, e, x, y, radius) { hurt_tagged(b3, e, v, atk, "phys", true, &["crossBomb"]); }
                 }) });
         });
+        if super::enemy_timing::enabled("cross") {
+            super::enemy_timing::cross_shots(bt, e, true, times as usize, throw_bomb);
+            return;
+        }
         throw_bomb(bt);
         let mut i = 1.0;
         while i < times { let tb = throw_bomb.clone(); bt.after(BDGUAD_GAP * i, Rc::new(move |b2: &mut Battle, _s| tb(b2)), crate::sim::hooks::Owner::Unit(e), false); i += 1.0; }
     });
     let cond: Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>) -> bool> = Rc::new(|bt: &mut Battle, e: UId, _a: &Rc<Ability>| bt.units[e].blocked_by.is_none() && aim(bt, e).is_some());
-    cd_skill(sk.as_ref(), fire, true, Some(cond))
+    let mut skill = cd_skill(sk.as_ref(), fire, true, Some(cond))?;
+    if super::enemy_timing::enabled("cross") { skill.clip = super::enemy_timing::BOMB_CLIP; }
+    Some(skill)
 }
 fn bdguad(ab: &EnemyAb) -> Vec<Ability> {
     let sk = ab.sk.get("CrossBomb").cloned();
@@ -1785,8 +1845,12 @@ fn gunsho(ab: &EnemyAb) -> Vec<Ability> {
             b2.add_projectile(crate::sim::projectiles::ProjSpec { from: e, from_xy: None, target: u, speed: GUNSHO_BOLT_SPEED, source: Some(e), hit_dead: false, visual: "enemy",
                 on_hit: Rc::new(move |b3: &mut Battle, tgt: Option<UId>, _x: f64, _y: f64| { if let Some(h) = tgt { if b3.units[h].alive { hurt_tagged(b3, e, h, atk, "phys", true, &["crossBolt"]); } } }) });
         });
-        shoot(bt);
-        for i in 1..GUNSHO_SHOTS { let s2 = shoot.clone(); bt.after(GUNSHO_GAP * i as f64, Rc::new(move |b2: &mut Battle, _s| s2(b2)), crate::sim::hooks::Owner::Unit(e), false); }
+        if super::enemy_timing::enabled("cross") {
+            super::enemy_timing::cross_shots(bt, e, false, GUNSHO_SHOTS as usize, shoot);
+        } else {
+            shoot(bt);
+            for i in 1..GUNSHO_SHOTS { let s2 = shoot.clone(); bt.after(GUNSHO_GAP * i as f64, Rc::new(move |b2: &mut Battle, _s| s2(b2)), crate::sim::hooks::Owner::Unit(e), false); }
+        }
     });
     let cond: Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>) -> bool> = Rc::new(move |bt: &mut Battle, e: UId, _a: &Rc<Ability>| (!fix || bt.units[e].blocked_by.is_none()) && target(bt, e, fix).is_some());
     let mut out = vec![];
@@ -2209,9 +2273,10 @@ fn crossbow(b: &Battle, ab: &EnemyAb) -> Vec<Ability> {
 /// helpers.js stepToward(u, tx, ty, dist)
 pub(crate) fn step_toward(b: &mut Battle, u: UId, tx: f64, ty: f64, dist: f64) -> bool {
     let (dx, dy) = (tx - b.units[u].x, ty - b.units[u].y);
-    let d = crate::detmath::hypot(dx, dy);
+    use crate::sim::fixed;
+    let d = fixed::length(dx, dy);
     if d <= dist + 1e-9 { b.units[u].x = tx; b.units[u].y = ty; return true; }
-    b.units[u].x += (dx / d) * dist; b.units[u].y += (dy / d) * dist;
+    b.units[u].x = fixed::offset(b.units[u].x, dx, d, dist); b.units[u].y = fixed::offset(b.units[u].y, dy, d, dist);
     false
 }
 /// archetypes.js blinkForward(b, e, dist): blink past the blocker along the path
@@ -2448,7 +2513,7 @@ fn shadow_blade(ab: &EnemyAb) -> Vec<Ability> {
 
 /// times.js kitTeapot(ab): death spawn + an arts splash on every attack (radius 1, no flyers, dodgeable) + a death blast
 fn teapot(ab: &EnemyAb) -> Vec<Ability> {
-    let ds = death_spawn(ab.t_s.get("DeadSpawn.enemy_key").and_then(|x| x.as_str()).map(|s| s.to_string()), ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0));
+    let ds = ink_death_spawn(ab);
     let splash = Ability {
         before: ab_fn(|_c, bt, e, a| { a.set("splash", true.into()); bt.units[e].eprofile.atk_scale = 1.0; false }),
         hit_out: ab_fn(|c, bt, e, a| {
@@ -2575,6 +2640,93 @@ pub fn dev_has_kit(key: &str) -> bool {
         _ => false,
     }
 }
+/// SH_REAL_FIXES=orchestra: enemies of the training pool with a client skill the remake has no kit for (hasKit false, no KITS
+/// entry upstream either): 残党 / 巫王乐团圆号手 and 鼓手 (特训敌人·致命 pool, so a T slot of any normal round). Off = no kit.
+pub fn real_has_kit(key: &str) -> bool {
+    if super::encounters::builder(key).is_some() { return true; }
+    match key {
+        "enemy_1373_ltnhor" | "enemy_1373_ltnhor_2" | "enemy_1376_ltndru" | "enemy_1376_ltndru_2" => crate::realfix::on(crate::realfix::ORCHESTRA),
+        _ => false,
+    }
+}
+/// orchestra: the 3-attack cycle of the 乐团 skills — client spCost 2; PRTS (圆号手 「每次普通攻击成功攻击前回复1SP」, 鼓手 「攻击回复
+/// 每次攻击回复1点技力」, max 2): the two attacks that fill the SP are normal ones, the third is the skill (it spends the SP and
+/// gains none), as nthOf (spCost + 1). Both abilities are format SILENCE: a silenced one never casts; as nth_attack_status,
+/// under SH_DEV_FIXES=silence its attacks during the silence still charge it (stopping at the trigger), else they do not count.
+/// State on the ability: `cnt` (SP), `power` (the attack under way is the skill).
+fn orch_ready(bt: &mut Battle, e: UId, a: &Ability, n: f64) -> bool { a.getn("cnt") >= n - 1.0 && !bt.units[e].s().flags.has("silence") }
+fn orch_count(bt: &mut Battle, e: UId, a: &Ability, n: f64) {
+    let cnt = a.getn("cnt");
+    let next = if a.getb("power") { 0.0 } else if bt.units[e].s().flags.has("silence") && !crate::devfix::on(crate::devfix::SILENCE) { cnt } else { crate::jsmath::min(cnt + 1.0, n - 1.0) };
+    a.set("cnt", next.into()); a.set("power", false.into());
+}
+/// SH_REAL_FIXES=orchestra: 残党乐团圆号手 / 巫王乐团圆号手 (enemy_1373_ltnhor / _2) — client ability 「攻击2次后，下一次攻击额外
+/// 攻击一个目标」 (attackTwoTarget spCost 2). PRTS 劈音: 「对目标及目标半径1.5范围内的1名其他我方单位造成攻击力100%的物理伤害」,
+/// only when an ally is in its range (it needs the attack's target). Read: the skill attack strikes its target as a normal attack
+/// and one more ally — the first, in the enemy's target order, of the targetable allies within 1.5 of that target (its own
+/// shot, ATK ×1; none there: the target alone, the SP still spent).
+/// [ASSUMED] the attackTwoTarget_enthu variant (激昂变奏: arts) never applies: 卫戍协议 has no act29side mode switch (no
+/// enthu / depressed buff in the activity's effects, waves or levels). The client spData (INCREASE_WITH_TIME, no increment)
+/// is not used: PRTS and the ability text both charge by attacks.
+fn horn(ab: &EnemyAb) -> Ability {
+    let n = nth_of(ab.sk.get("attackTwoTarget"));
+    Ability {
+        spawn: spawn_fn(|_bt, _e, a| { a.set("cnt", 0.0.into()); a.set("power", false.into()); }),
+        before: ab_fn(move |c, bt, e, a| {
+            let p = orch_ready(bt, e, a, n) && !c.targets.is_empty();
+            a.set("power", p.into());
+            if !p { return false; }
+            let t = c.targets[0];
+            let (x, y) = (bt.units[t].x, bt.units[t].y);
+            let mut near: Vec<UId> = bt.allies_in_radius(x, y, 1.5, None, false).into_iter().filter(|&u| u != t && !c.targets.contains(&u)).collect();
+            near.retain(|&u| bt.can_target_ally(e, u, true));
+            bt.sort_ally_targets(e, &mut near);
+            if let Some(&u) = near.first() { c.targets.push(u); }
+            false
+        }),
+        attack: ab_fn(move |_c, bt, e, a| { orch_count(bt, e, a, n); false }),
+        ..Default::default() }
+}
+/// SH_REAL_FIXES=orchestra: 残党乐团鼓手 / 巫王乐团鼓手 (enemy_1376_ltndru / _2) — client ability 「攻击2次后，下一次攻击对攻击
+/// 范围内所有目标造成溅射伤害」 (aoeAttack spCost 2; spData INCREASE_WHEN_ATTACK, increment 1, max 2). The client tables leave
+/// its range undefined (rangeRadius −1: the remake reads 0, a blocker-only attacker); the prefab values are PRTS's:
+/// - normal attack: 「未被阻挡时可以攻击半径1.5范围内的1名我方单位」 → range radius 1.5 (as the other ranged enemies: blocked, it
+///   strikes its blocker first);
+/// - 重奏: 「触发技能不需要目标」, all allies within radius 2.0 (以中点判定: from its own position, no collider) take ATK ×1 arts
+///   (远程 / 法术 / 普通伤害: dealt as an attack).
+/// Read: the skill takes the third attack's turn — the strike on that attack's target is replaced by the 2.0 blast (the attack
+/// cooldown restarts as after a strike). [ASSUMED] it fires at that attack's moment (an ally in its 1.5 range or its blocker),
+/// not as soon as the SP is full with nobody in range; aoeAttack_enthu (激昂变奏: radius 3.0, range 2.2) never applies.
+fn drummer(ab: &EnemyAb) -> Ability {
+    let n = nth_of(ab.sk.get("aoeAttack"));
+    const RANGE: f64 = 1.5; const BLAST: f64 = 2.0;
+    Ability {
+        spawn: spawn_fn(|bt, e, a| {
+            a.set("cnt", 0.0.into()); a.set("power", false.into());
+            if !(bt.units[e].base.range_radius > 0.0) { bt.units[e].base.range_radius = RANGE; bt.units[e].mark_dirty(); }
+        }),
+        before: ab_fn(move |c, bt, e, a| {
+            if !(orch_ready(bt, e, a, n) && !c.targets.is_empty()) { return false; }
+            // the skill replaces the strike: no normal hit, the blast instead, the attack's cooldown as after a strike
+            c.targets.clear();
+            let iv = bt.units[e].s().interval; bt.units[e].atk_cd = iv;
+            let (x, y) = (bt.units[e].x, bt.units[e].y);
+            let atk = bt.units[e].s().atk;
+            bt.units[e].last_attack_at = bt.time;
+            bt.attack_seq += 1;
+            let attack_id = bt.attack_seq;
+            for u in bt.allies_in_radius(x, y, BLAST, None, false) {
+                if !bt.units[e].alive { break; }
+                if !bt.units[u].alive || !bt.can_target_ally(e, u, true) || !(atk > 0.0) { continue; }
+                bt.deal_damage(Some(e), u, crate::sim::attack::DmgOpts { amount: atk, typ: "arts".into(), is_attack: true, attack_id, attack_type: Some("NORMAL".into()), apply_way: Some("RANGED".into()), tags: vec!["enemyAbility".into(), "aoeAttack".into()], ..Default::default() });
+            }
+            a.set("power", true.into());
+            orch_count(bt, e, a, n);
+            false
+        }),
+        attack: ab_fn(move |_c, bt, e, a| { orch_count(bt, e, a, n); false }),
+        ..Default::default() }
+}
 /// regulation.js kitAgactr 炫目刀技厨师 (enemy_10229_agactr_2, the 「悬赏·特异III」 bounty), SH_DEV_FIXES=bountyfoes (upstream
 /// 3fdb4754 / PR #1083, merged in 2a977b6a, DESIGN §37.497): PRTS 「使自身周围一定范围内地面敌人的攻击速度和法术抗性提升」 —
 /// AuraAttributeUp within `range_radius` (2.5) on every ground enemy there, itself included, ignoring targetability, one aura
@@ -2646,6 +2798,7 @@ fn tumor(ab: &EnemyAb) -> Vec<Ability> {
 }
 pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
     let ab = ab.borrow();
+    if let Some(build) = super::encounters::builder(key) { return build(&ab); }
     let ts = |k: &str| ab.t_s.get(k).and_then(|x| x.as_str()).map(|s| s.to_string());
     match key {
         "enemy_1116_liprr" | "enemy_1116_liprr_2" | "enemy_1118_lidbox_2" | "enemy_1119_vofsd" => vec![prisoner(&ab, false)],
@@ -2681,10 +2834,10 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_1196_msfyin" | "enemy_1196_msfyin_2" | "enemy_1198_msfshu" | "enemy_1198_msfshu_2" | "enemy_1200_msfjin" | "enemy_1200_msfjin_2"
         | "enemy_1202_msfzhi" | "enemy_1202_msfzhi_2" | "enemy_1208_msfji" | "enemy_1208_msfji_2" | "enemy_1210_msfden" | "enemy_1210_msfden_2" => vec![times(false), unblockable()],
         "enemy_1204_msfhu" | "enemy_1204_msfhu_2" => vec![times(true), unblockable()],
-        "enemy_1195_sfyin" | "enemy_1195_sfyin_2" | "enemy_1197_sfshu" | "enemy_1197_sfshu_2" | "enemy_1199_sfjin" => vec![death_spawn(ts("DeadSpawn.enemy_key"), ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0))],
+        "enemy_1195_sfyin" | "enemy_1195_sfyin_2" | "enemy_1197_sfshu" | "enemy_1197_sfshu_2" | "enemy_1199_sfjin" => vec![ink_death_spawn(&ab)],
         // 清明 / 堂皇: death spawn + 辉光照耀 (范围隐匿 for the talent's duration on the enemies around)
         "enemy_1209_sfden" | "enemy_1209_sfden_2" => {
-            let mut v = vec![death_spawn(ts("DeadSpawn.enemy_key"), ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0))];
+            let mut v = vec![ink_death_spawn(&ab)];
             let s = ab.sk.get("InvisibleShield").cloned();
             let dur = ab.t(&["InvisibleShield.duration"]).unwrap_or_else(|| skb(s.as_ref(), "duration", 0.0));
             let r = _b.units[_e].def.enemy().raw.get("stats").and_then(|x| x.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|x| *x != 0.0).unwrap_or(2.0);
@@ -2793,6 +2946,9 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_1439_dslntf" | "enemy_1439_dslntf_2" => vec![nucleus(&ab)],
         "enemy_1229_darmy" | "enemy_1229_darmy_2" => vec![ep("apoptosis", ab.t(&["epdamage.attack@ep_damage_ratio"]).unwrap_or(0.0))],
         "enemy_1501_demonk" | "enemy_10018_sgrobh" => vec![max_targets(2.0)],
+        // SH_REAL_FIXES=orchestra (real_has_kit gates the call: off, these arms are never reached)
+        "enemy_1373_ltnhor" | "enemy_1373_ltnhor_2" => vec![horn(&ab)],
+        "enemy_1376_ltndru" | "enemy_1376_ltndru_2" => vec![drummer(&ab)],
         "enemy_1112_emppnt" | "enemy_1112_emppnt_2" => { // fly.js kitShell: each attack's shell lands SHELL_FLIGHT s later on the target's spot
             const SHELL_FLIGHT: f64 = 3.0; const SHELL_REACH: f64 = 1.2 + crate::sim::ALLY_COLLIDER_RADIUS;
             vec![Ability {
@@ -3532,7 +3688,7 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
                 let (a, rel) = match p.borrow_mut().take() { Some(x) => x, None => return };
                 rel.borrow_mut().cancelled = true;
                 bt.units[e].pause_until = bt.time;
-                a.set("left", crate::jsmath::max(crate::sim::TICK, cd).into());
+                a.set("left", crate::jsmath::max(bt.dt, cd).into());
             }) };
             let finish = move |bt: &mut Battle, e: UId| {
                 if !bt.units[e].alive { return; }
@@ -4005,7 +4161,7 @@ fn wolf_lord(b: &Battle, ab: &EnemyAb) -> Vec<Ability> {
         Some(Rc::new(move |bt: &mut Battle, e: UId, t: f64| {
             let dur = rdur.unwrap_or(1.0);
             let mh = bt.units[e].s().max_hp;
-            bt.units[e].hp = crate::jsmath::max(1.0, mh * crate::jsmath::min(1.0, t / crate::jsmath::max(crate::sim::TICK, dur)));
+            bt.units[e].hp = crate::jsmath::max(1.0, mh * crate::jsmath::min(1.0, t / crate::jsmath::max(bt.dt, dur)));
             awe(bt, e);
         })),
         Some(Rc::new(move |bt: &mut Battle, e: UId| {
@@ -4055,6 +4211,10 @@ fn vtsk(ab: &EnemyAb) -> Vec<Ability> {
     let rng = ab.t(&["range.attack@atk_scale_range"]).unwrap_or(1.0);
     let mut out = vec![Ability {
         spawn: spawn_fn(move |bt, e, _a| {
+            if super::enemy_timing::enabled("barrage") {
+                super::enemy_timing::barrage(bt, e, n as usize);
+                return;
+            }
             bt.after(0.5, Rc::new(move |b2: &mut Battle, _s| {
                 if !b2.units[e].alive || n == 0.0 { return; }
                 let mut l = all_targets(b2, e);

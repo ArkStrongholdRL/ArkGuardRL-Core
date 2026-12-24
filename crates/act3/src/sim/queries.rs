@@ -81,12 +81,14 @@ impl Battle {
     pub fn sort_enemy_targets(&mut self, attacker: UId, cands: &mut Vec<UId>, priority: Option<&str>) {
         if cands.len() <= 1 { return; }
         let air_first = priority == Some("fly");
+        // "hatredDesc" (hatred, descending) does not put the blocked enemy first
+        let prefer_blocked = priority != Some("hatredDesc");
         let (ax, ay) = (self.units[attacker].x, self.units[attacker].y);
         let mut keyed: Vec<(UId, f64, f64, f64, f64, f64)> = vec![];
         for &e in cands.iter() {
-            let b = if self.units[e].blocked_by == Some(attacker) { 0.0 } else { 1.0 };
+            let b = if prefer_blocked && self.units[e].blocked_by == Some(attacker) { 0.0 } else { 1.0 };
             let p = match priority {
-                None => 0.0,
+                None | Some("hatredDesc") => 0.0,
                 Some("fly") => if self.units[e].is_flying() { 0.0 } else { 1.0 },
                 Some("ground") => if self.units[e].is_flying() { 1.0 } else { 0.0 },
                 Some("lowDef") => self.units[e].s().def, Some("highDef") => -self.units[e].s().def,
@@ -253,6 +255,27 @@ impl Battle {
         out
     }
     /// foesInRadius(x, y, r, centre)
+    /// queries.js allyTargetsInKeys(keys, attacker): the registered ally targets (set_ally_target) standing on one of `keys`,
+    /// alive and deployed — never for an attacker that is one itself. Empty while none is registered.
+    pub fn ally_targets_in_keys(&self, keys: &[i32], attacker: UId) -> Vec<UId> {
+        if self.ally_targets.is_empty() || self.ally_targets.contains(&attacker) { return vec![]; }
+        self.ally_targets.iter().copied().filter(|&a| { let x = &self.units[a]; x.alive && x.deployed && !x.hidden && keys.contains(&(x.tile_r * super::COLS + x.tile_c)) }).collect()
+    }
+    /// queries.js allyTargetsInRadius(x, y, r, attacker): the registered ally targets within `r` (centre distance)
+    pub fn ally_targets_in_radius(&self, x: f64, y: f64, r: f64, attacker: UId) -> Vec<UId> {
+        if self.ally_targets.is_empty() || self.ally_targets.contains(&attacker) { return vec![]; }
+        let r2 = r * r + 1e-9;
+        self.ally_targets.iter().copied().filter(|&a| { let u = &self.units[a]; u.alive && u.deployed && !u.hidden && (u.x - x) * (u.x - x) + (u.y - y) * (u.y - y) <= r2 }).collect()
+    }
+    /// queries.js setAllyTarget(unit, on): register / drop an ally target
+    pub fn set_ally_target(&mut self, unit: UId, on: bool) -> bool {
+        if self.units[unit].side != Side::Ally { return false; }
+        if on { if !self.ally_targets.contains(&unit) { self.ally_targets.push(unit); } } else { self.ally_targets.retain(|&a| a != unit); }
+        if self.ally_targets.is_empty() { self.mem_bits &= !1; } else { self.mem_bits |= 1; }
+        true
+    }
+    /// queries.js isAllyTarget(unit)
+    pub fn is_ally_target(&self, unit: UId) -> bool { self.ally_targets.contains(&unit) }
     pub fn foes_in_radius(&mut self, x: f64, y: f64, r: f64, centre: bool) -> Vec<UId> {
         let out = self.enemies_in_radius(x, y, r, centre);
         let mut res = vec![];

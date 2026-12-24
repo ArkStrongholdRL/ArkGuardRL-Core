@@ -25,6 +25,8 @@ pub struct DmgOpts {
 /// DamageInfo (makeDamageInfo)
 #[derive(Clone, Debug, Default)]
 pub struct DamageInfo {
+    /// Input before damageCalculate and target-specific flat additions.
+    pub origin_amount: f64,
     pub amount: f64, pub typ: String, pub element: Option<String>, pub atk_scale: f64, pub def_ignore_flat: f64, pub def_ignore_pct: f64,
     pub res_ignore_flat: f64, pub res_ignore_pct: f64, pub mul: f64, pub can_dodge: bool, pub apply_way: String, pub attack_type: String,
     pub is_skill: bool, pub is_splash: bool, pub is_attack: bool, pub is_projectile: bool, pub tags: Vec<String>, pub cancel: bool,
@@ -35,8 +37,9 @@ pub fn make_damage_info(d: &DmgOpts) -> DamageInfo {
     let typ = if d.typ.is_empty() { "phys".to_string() } else { d.typ.clone() };
     let apply_way = d.apply_way.clone().unwrap_or_else(|| if d.is_projectile { "RANGED" } else if d.is_attack { "MELEE" } else { "NONE" }.to_string());
     let attack_type = d.attack_type.clone().unwrap_or_else(|| if d.is_splash { "SPLASH" } else if d.tags.iter().any(|t| t == "dot" || t == "necrosis" || t == "apoptosis") { "BUFF" } else { "NORMAL" }.to_string());
+    let amount = if d.amount.is_finite() { d.amount } else { 0.0 };
     DamageInfo {
-        amount: if d.amount.is_finite() { d.amount } else { 0.0 }, can_dodge: d.can_dodge.unwrap_or(typ != "element"), sourceless: d.sourceless, typ, atk_scale: 1.0, mul: d.mul.unwrap_or(1.0),
+        origin_amount: amount, amount, can_dodge: d.can_dodge.unwrap_or(typ != "element"), sourceless: d.sourceless, typ, atk_scale: 1.0, mul: d.mul.unwrap_or(1.0),
         apply_way, attack_type, is_skill: d.is_skill, is_splash: d.is_splash, is_attack: d.is_attack, is_projectile: d.is_projectile,
         tags: d.tags.clone(), no_sp: d.no_sp, ignore_sleep: d.ignore_sleep, ignore_select: d.ignore_select, attack_id: d.attack_id, calculation: d.calculation.clone(), element: d.element.clone(), def_ignore_pct: d.def_ignore_pct, origin: d.origin.clone(), ..Default::default()
     }
@@ -48,6 +51,9 @@ pub fn elem_idx(el: &str) -> Option<usize> { ELEMENTS.iter().position(|x| *x == 
 fn clamp01(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
 /// mitigate(amount, type, stats, ign)
 pub fn mitigate(amount: f64, typ: &str, s: &Stats, dif: f64, dip: f64, rif: f64, rip: f64, elemental_res: f64) -> f64 {
+    if crate::realfix::on(crate::realfix::FPDAMAGE) {
+        if let Some(hit) = super::fixed::mitigate(amount, typ, s, dif, dip, rif, rip, elemental_res) { return hit; }
+    }
     match typ {
         "phys" => { let eff = crate::jsmath::max(0.0, s.def - dif) * (1.0 - clamp01(dip)); crate::jsmath::max(amount - eff, MIN_DAMAGE_RATIO * amount) }
         "arts" => { let eff = crate::jsmath::max(0.0, s.res - rif) * (1.0 - clamp01(rip)); crate::jsmath::max(amount * (1.0 - crate::jsmath::min(100.0, eff) / 100.0), MIN_DAMAGE_RATIO * amount) }
@@ -460,7 +466,15 @@ impl Battle {
             let f = self.units[target].s().flags;
             if f.has("hitCount") || f.has("hitCountArts") { let t = dmg.borrow().typ.clone(); hp_amount = if f.has("hitCount") || t == "arts" || t == "true" { 1.0 } else { 0.0 }; }
         }
-        let dealt = if self.units[target].boss_pool { self.pool_hp_decrease(credit, target, hp_amount) } else {
+        let dealt = if self.units[target].boss_pool {
+            // Check the final damage as well as the pre-injury estimate. Explicit HP loss
+            // (including noHitLimit) remains a separate path.
+            if is_damage && crate::realfix::on(crate::realfix::HITROUND) {
+                hp_amount = super::boss::integer_hit(hp_amount);
+                if hp_amount >= super::boss::BOSS_HIT_LIMIT { return 0.0; }
+            }
+            self.pool_hp_decrease(credit, target, hp_amount)
+        } else {
             let before = self.units[target].hp;
             self.units[target].hp -= hp_amount;
             if self.units[target].hp <= 0.0 {

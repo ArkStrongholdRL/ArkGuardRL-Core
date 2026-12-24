@@ -1,6 +1,6 @@
-//! effectsMeta.js EffectDispatcher + the ctx helpers + every prep-side handler reachable with V3_1 / band_bonus
+//! effectsMeta.js EffectDispatcher + the ctx helpers + every prep-side handler reachable with V3_1 / the ported bands (env::PORTED_BANDS)
 //! (garrisons/meta.js, builtinMeta.js items & effects & passbook, bonds/core.js 维多利亚 / 谢拉格, bonds/addon/meta.js,
-//! the 复奏 command passive, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
+//! the command passives and the band prep keys — crate::command —, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
 //! bonds (gd.bondIds) → garrisons → equipped items → persistent effects; nesting capped at MAX_DEPTH = 6.
 use crate::data::{BId, CId, IId};
 use crate::ev::{Ev, Hook};
@@ -162,10 +162,9 @@ impl<'d> Game<'d> {
                     let n = bint(r.get("params").and_then(|p| p.get("count")), 0.0);
                     if n > 0.0 { self.add_funds(n); }
                 },
-                "effect:builtin_gift" => if hook == Hook::RoundStart {
-                    // solo: no teammate → the gift is dropped (removeEffect) unless the chess record is gone too
-                    self.remove_effect(&id);
-                },
+                // 信标's gift: another seat's gain, so crate::coop delivers it right after this dispatch (Coop::deliver_gifts). Solo never
+                // has one (no teammate)
+                "effect:builtin_gift" => {}
                 "effect:builtin_next_buy_golden_item" => if hook == Hook::Buy {
                     if ev.kind == Some("item") { if let Some(p) = ev.piece.clone() { if !self.d.it(p.id).is_golden && self.upgrade_item(p.uid) { self.effect_counter_down(&id, &r); } } }
                 },
@@ -374,9 +373,17 @@ impl<'d> Game<'d> {
     /// frontPiece(ctx, p, k)
     fn front_piece(&self, me: &BView, k: i32) -> Option<BView> { let (a, b) = me.dir.vec(); self.piece_at_view(me.r + a * k, me.c + b * k) }
     /// ctx.pieceBonds(uid, fallback): the live piece's bonds (own + morph), else the source's
-    fn meta_bonds_uid(&self, uid: u32, fallback: Option<&Piece>) -> Vec<BId> {
+    pub(crate) fn meta_bonds_uid(&self, uid: u32, fallback: Option<&Piece>) -> Vec<BId> {
         if let Some(p) = self.piece(uid) { if p.kind == Kind::Chess { return crate::bonds::piece_bonds(self.d, p); } return vec![]; }
         match fallback { Some(p) if p.uid == uid && p.kind == Kind::Chess => crate::bonds::piece_bonds(self.d, p), _ => vec![] }
+    }
+    /// builtinMeta.js mostBondMate: the living teammate with the most members of `bonds` together, ties at random on the meta
+    /// stream (one draw even without a tie); None without a teammate (`mates`)
+    pub(crate) fn most_bond_mate(&mut self, bonds: &[BId]) -> Option<usize> {
+        let score = |m: &(usize, Vec<f64>)| -> f64 { bonds.iter().map(|&b| m.1[b as usize]).sum() };
+        let best = self.mates.iter().map(score).fold(f64::NEG_INFINITY, f64::max);
+        let pick: Vec<usize> = self.mates.iter().filter(|m| score(m) == best).map(|m| m.0).collect();
+        self.rng_meta.pick_idx(pick.len()).map(|k| pick[k])
     }
     fn bond_count(&self, b: BId) -> f64 { self.bonds[b as usize].map(|s| s.count).unwrap_or(0.0) }
     /// ctx.convertTempLayers(bondId, n): take up to n of the settle's temporary layers of a bond
@@ -633,7 +640,9 @@ impl<'d> Game<'d> {
             if step != 0.0 { self.inc_counter(&format!("passbook:{}", uid), step); }
         }
     }
-    /// 复奏 (band_bonus) command passive: promote_char_extra_award on onMerge; the item onPrice discount (none queued)
+    /// commandMetaHandler: the band's prep keys read from the live row (bands/meta.js: 华法琳 prep_finish_char_bond_add_layer
+    /// on onPrepEnd, crate::command), then commandPassive (复奏: promote_char_extra_award on onMerge; the item onPrice
+    /// discount, none queued)
     fn band_handler(&mut self, hook: Hook, ev: &mut Ev) {
         let _ = crate::band_c4::passive_hook(self, hook, ev);
         if crate::band_c1::passive_hook(self, hook, ev) { return; }
@@ -645,6 +654,7 @@ impl<'d> Game<'d> {
             }
         }
         match hook {
+            Hook::PrepEnd => self.band_prep_end(),
             Hook::Merge => {
                 if ev.kind == Some("chess") {
                     for (n, count) in self.command_buffs("promote_char_extra_award") {
@@ -1289,6 +1299,7 @@ impl<'d> Game<'d> {
                     let tier = self.d.chess_tier(t.id);
                     let n = 1f64.max(bint(params.get("refresh_cnt"), 2.0));
                     let picks = 1f64.max(bint(params.get("choice_cnt"), 1.0));
+                    let bonds = self.meta_bonds_uid(target, None);
                     self.destroy_piece(target);
                     let mut list: Vec<CId> = vec![];
                     let mut k = 0.0;
@@ -1299,7 +1310,13 @@ impl<'d> Game<'d> {
                         k += 1.0;
                     }
                     if !list.is_empty() { let p = (picks as i64).min(list.len() as i64); self.offer_chess(Some(list), "item", Some(tier), Some(p)); }
-                    // solo: no teammate → no gift
+                    // co-op (unless SH_COOP_BEACON=0, crate::coop): the original goes to the teammate with the most members of its bonds at the next
+                    // round start; solo has no teammate and no gift
+                    if let Some(to) = self.most_bond_mate(&bonds) {
+                        let names: Vec<&str> = bonds.iter().map(|&b| self.d.bond(b).id.as_str()).collect();
+                        let v = json!({"id": format!("gift:{}", item.uid), "key": "effect:builtin_gift", "hidden": true, "battle": false, "params": {"toPlayerId": format!("ai_{}", to), "chessId": self.d.ch(t.id).id, "bonds": names}});
+                        self.add_effect(v.as_object().unwrap().clone());
+                    }
                 }
                 "use_equip_reward_same_tier" => {
                     let tid = match self.piece(target) { Some(p) => p.id, None => continue };

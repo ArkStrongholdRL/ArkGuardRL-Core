@@ -7,7 +7,6 @@ use crate::band::{params_of, CommandTarget};
 use crate::ev::{Ev, Hook};
 use crate::game::{Game, Kind, Piece, Shop, Slot};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 
 fn number(p: &Map<String, Value>, key: &str, default: f64) -> f64 {
     match p.get(key) {
@@ -160,22 +159,7 @@ impl<'d> Game<'d> {
                     if bonus > 0.0 { ev.income += bonus; }
                 }
             }
-            ("prep_finish_char_bond_add_layer", Hook::PrepEnd) => {
-                let layer = number(&p, "layer", 0.0);
-                if layer <= 0.0 { return true; }
-                let mut tiers: BTreeMap<i64, Vec<Piece>> = BTreeMap::new();
-                for (_, piece) in &self.board.v {
-                    if piece.kind == Kind::Chess {
-                        tiers.entry(self.d.chess_tier(piece.id)).or_default().push(piece.clone());
-                    }
-                }
-                let require_active = self.d.regulation_layers();
-                for pieces in tiers.values_mut() {
-                    let Some(i) = self.rng_meta.pick_idx(pieces.len()) else { continue };
-                    let bonds = crate::bonds::piece_bonds(self.d, &pieces[i]);
-                    for bond in bonds { self.add_layers(bond, layer, require_active, "band"); }
-                }
-            }
+            // prep_finish_char_bond_add_layer: Game::band_prep_end (crate::command)
             ("gain_bond_cnt_shop_up_discount", Hook::Gain) => {
                 if ev.kind != Some("chess") { return true; }
                 let (Some(piece), Some(bond_name)) = (ev.piece.as_ref(), text(&p, "bond")) else { return true };
