@@ -626,8 +626,10 @@ console.log(JSON.stringify({ commit, cases: out }));
     /// Step-by-step economy parity with the upstream server (opt-in, as `commander_js_parity`): every strategy plays
     /// PARITY_ROUNDS (6) prep phases of PARITY_STEPS (12) random actions on PARITY_SEEDS (1) seeds from PARITY_SEED0
     /// (137); PARITY_BANDS (a comma list) narrows the strategies, PARITY_GRANT (12) is the extra gold per prep.
-    /// The JS side picks the actions; Rust replays them and the whole state is compared after each one. A case stops
-    /// at its first difference. Rust shares the environment’s phase methods (round start, prep start, prep end, an
+    /// The JS side picks the actions. Rust compares the whole state after each one, stopping on the first difference.
+    /// By default a prep-end difference confined to bonds/layers gets a separate full replay with reference layer
+    /// rules. PARITY_STRICT=1 disables that retry and fails on every difference in the original Rust trajectory.
+    /// Rust shares the environment’s phase methods (round start, prep start, prep end, an
     /// empty perfect battle) on a match without bans whose streams were reseeded: the training policy, the 机变 draft and
     /// real battles are not under test.
     #[test]
@@ -647,6 +649,11 @@ console.log(JSON.stringify({ commit, cases: out }));
             if only.as_ref().is_some_and(|o| !o.contains(&b)) { continue; }
             if crate::env::PORTED_BANDS.contains(&b.as_str()) { bands.push(b) } else { skipped.push(b) }
         }
+        let strict = std::env::var("PARITY_STRICT").is_ok_and(|v| v == "1");
+        let live_rules: Vec<_> = [
+            ("difflv", crate::livefix::DIFFLV),
+            ("toplayer", crate::livefix::TOPLAYER),
+        ].into_iter().filter_map(|(name, bit)| crate::livefix::on(bit).then_some(name)).collect();
         let (seeds, seed0) = (env_n("PARITY_SEEDS", 1), env_n("PARITY_SEED0", 137));
         let cases: Vec<Value> = bands.iter().flat_map(|b| (0..seeds).map(move |i| json!({"band": b, "seed": seed0 + i}))).collect();
         assert!(!cases.is_empty(), "no ported commander cases selected");
@@ -695,8 +702,28 @@ console.log(JSON.stringify({ commit, cases: out }));
             s
         }
 
-        let (mut diffs, mut js_fail, mut steps) = (vec![], vec![], 0usize);
-        let mut layer_replays = 0;
+        // The first four printed differences may all concern bonds even if a
+        // later field diverged too. Check all other fields before allowing a retry.
+        fn only_layer_fields(js: &Value, rs: &Value) -> bool {
+            let (Some(a), Some(b)) = (js.as_object(), rs.as_object()) else { return false };
+            let mut other = Vec::new();
+            for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
+                if matches!(key.as_str(), "bonds" | "layers") { continue; }
+                diff(&js[key], &rs[key], key, &mut other);
+                if !other.is_empty() { return false; }
+            }
+            true
+        }
+
+        fn diagnostic(trail: &[String], what: &str) -> String {
+            let n = trail.len();
+            let tail = trail[n.saturating_sub(6)..].join(" ");
+            format!("step {n}\n    {what}\n    last: {tail}")
+        }
+
+        let (mut diffs, mut js_fail) = (vec![], vec![]);
+        let (mut matched, mut steps, mut replay_steps) = (0usize, 0usize, 0usize);
+        let mut reference_only = Vec::new();
         let results = reference["cases"].as_array().expect("JS cases");
         assert_eq!(results.len(), cases.len());
         for (case, requested) in results.iter().zip(&cases) {
@@ -704,10 +731,13 @@ console.log(JSON.stringify({ commit, cases: out }));
             assert_eq!(case["seed"], requested["seed"]);
             let band = case["band"].as_str().unwrap();
             let seed = case["seed"].as_u64().unwrap() as u32;
-            if let Some(f) = case["fail"].as_str() { js_fail.push(format!("{band} seed={seed}: {}", f.lines().next().unwrap_or(""))); }
+            if let Some(f) = case["fail"].as_str() {
+                js_fail.push(format!("{band} seed={seed}: {}", f.lines().next().unwrap_or("")));
+                continue; // A truncated JS trajectory cannot establish parity.
+            }
             let evs = case["evs"].as_array().unwrap();
             assert!(!evs.is_empty(), "{band} seed={seed}: no events, JS error {}", case["fail"]);
-            let replay = |trail: &mut Vec<String>, steps: &mut usize| -> Option<String> {
+            let replay = |trail: &mut Vec<String>, steps: &mut usize, allow_retry: bool| -> Option<(String, bool)> {
                 let mut g = Game::new(&d, seed);
                 g.bond_choice = None;
                 g.disabled_bonds.clear();
@@ -769,44 +799,65 @@ console.log(JSON.stringify({ commit, cases: out }));
                     *steps += 1;
                     let mut out = vec![];
                     if let Some(ok) = ok { if e["ok"] != json!(ok) { out.push(format!("ok: JS {} ({}) Rust {ok}", e["ok"], e["err"])); } }
-                    diff(&e["st"], &state(&mut g), "", &mut out);
-                    if !out.is_empty() { return Some(out.join("\n    ")); }
+                    let rs = state(&mut g);
+                    diff(&e["st"], &rs, "", &mut out);
+                    if !out.is_empty() {
+                        let retry = allow_retry && e["ev"] == "end" && only_layer_fields(&e["st"], &rs);
+                        return Some((out.join("\n    "), retry));
+                    }
                 }
                 None
             };
-            let mut trail = Vec::new();
-            let mut run = |trail: &mut Vec<String>| {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(trail, &mut steps))) {
+            let run = |trail: &mut Vec<String>, count: &mut usize, allow_retry| {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(trail, count, allow_retry))) {
                     Ok(x) => x,
-                    Err(p) => Some(format!("Rust panicked: {}", p.downcast_ref::<String>().cloned()
-                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())),
+                    Err(p) => {
+                        let msg = p.downcast_ref::<String>().cloned()
+                            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        Some((format!("Rust panicked: {msg}"), false))
+                    }
                 }
             };
-            let mut first = run(&mut trail);
-            // Never mask fields. A prep-end layer difference is expected only
-            // when replaying the entire JS trajectory without the two real-game
-            // corrections matches every field through the final settlement.
-            if trail.last().is_some_and(|e| e == "end")
-                && first.as_deref().is_some_and(|msg| msg.starts_with(".bonds") || msg.starts_with(".layers"))
-            {
+
+            let mut trail = Vec::new();
+            let Some((first, retry)) = run(&mut trail, &mut steps, !strict && !live_rules.is_empty()) else {
+                matched += 1;
+                continue;
+            };
+            let mut failure = format!("{band} seed={seed} {}", diagnostic(&trail, &first));
+            if retry {
+                // Start from the seed. Every state, including the triggering
+                // prep end and all subsequent rounds, must now match JS.
+                let step = trail.len();
                 trail.clear();
-                first = crate::livefix::with_reference_layers(|| run(&mut trail));
-                if let Some(msg) = &mut first {
-                    msg.insert_str(0, "reference layers: ");
+                let second = crate::livefix::with_reference_layers(|| run(&mut trail, &mut replay_steps, false));
+                if let Some((msg, _)) = second {
+                    failure.push_str(&format!("\n  reference layers: {}", diagnostic(&trail, &msg)));
                 } else {
-                    layer_replays += 1;
+                    let round = &evs[step - 1]["r"];
+                    let field: String = first.lines().next().unwrap_or_default().chars().take(100).collect();
+                    reference_only.push(format!("{band} seed={seed} R{round} step {step} {field}"));
+                    continue;
                 }
             }
-            if let Some(what) = first {
-                let n = trail.len();
-                let tail = trail[n.saturating_sub(6)..].join(" ");
-                diffs.push(format!("{band} seed={seed} step {n}\n    {what}\n    last: {tail}"));
-            }
+            diffs.push(failure);
         }
-        eprintln!("upstream {}: {} cases, {} compared states, {} diverged, {} stopped by a JS error; not ported: {:?}",
-            reference["commit"], cases.len(), steps, diffs.len(), js_fail.len(), skipped);
-        eprintln!("{layer_replays} cases matched only on full replay with reference layer rules (livefix: difflv, toplayer)");
-        assert!(js_fail.is_empty(), "JS walk failed:\n{}", js_fail.join("\n"));
-        assert!(diffs.is_empty(), "{} / {} cases diverged:\n{}", diffs.len(), cases.len(), diffs.join("\n"));
+        eprintln!(
+            "upstream {}: {} cases, {matched} original matches, {} reference-only matches, {} diverged, {} JS errors; not ported: {:?}",
+            reference["commit"], cases.len(), reference_only.len(), diffs.len(), js_fail.len(), skipped
+        );
+        eprintln!(
+            "compared states: {steps} original, {replay_steps} reference replay; live layer rules: {live_rules:?}; PARITY_STRICT={}",
+            u8::from(strict)
+        );
+        for case in reference_only.iter().take(12) {
+            eprintln!("  reference-only: {case}");
+        }
+        if reference_only.len() > 12 {
+            eprintln!("  ... {} more (PARITY_STRICT=1 reports all original differences)", reference_only.len() - 12);
+        }
+        assert!(js_fail.is_empty() && diffs.is_empty(),
+            "{} JS errors, {} divergent cases:\n{}", js_fail.len(), diffs.len(),
+            js_fail.iter().chain(&diffs).cloned().collect::<Vec<_>>().join("\n"));
     }
 }
