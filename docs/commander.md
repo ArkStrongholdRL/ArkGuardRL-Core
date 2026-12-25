@@ -24,9 +24,12 @@ cargo test --locked -p stronghold_rs --lib
 
 ```sh
 python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
+cargo test --locked -p stronghold_rs --lib garrison_audit -- --nocapture
 ```
 
 先看 `[CHECK]`（退出码 1），再看 `[NEW]` 和 `[CHANGED]` 的新增键和参数名变化。指挥官扫描与引擎共用 [rules.json](../crates/act3/src/band/rules.json)。其他领域主要靠源码字符串匹配，触发时机和数值仍需对拍。
+
+第二条命令只读 `SH_DATA_DIR` 下的 `garrisons.json`，可直接指向候选版本。经济侧特质按引擎的时点映射和[参数表](../crates/act3/src/garrison_audit/rules.rs)检查。未知键、无法分发的时点、未支持的参数或枚举值会使测试失败。输出中的 `desc` 标出依赖描述文本的记录，更新文案时需复核。测试不检查战斗特质、动态 ID 的有效性或实际结算结果。
 
 - 新指挥官复用已支持的效果时，由 [support.rs](../crates/act3/src/band/support.rs) 按模式和整条技能链判定可用性。数值、目标和升级关系由游戏数据提供。
 - 新效果键在 `buffs` 中映射到主动指令、被动或战斗处理器。标记引用的效果放在 `marks`，技能字段取值放在 `fields`，暂未支持的键在 `unsupported` 注明原因。新增行为还需扩展 [registry.rs](../crates/act3/src/band/registry.rs) 的枚举和对应 Rust 分支。注册表编译进引擎，改后需重新构建。

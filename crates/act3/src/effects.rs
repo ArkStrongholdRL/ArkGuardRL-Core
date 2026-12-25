@@ -1341,3 +1341,7 @@ fn text_cap(desc: &str) -> Option<f64> {
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() { None } else { digits.parse().ok() }
 }
+
+#[cfg(test)]
+#[path = "garrison_audit/mod.rs"]
+mod garrison_audit;
