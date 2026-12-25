@@ -166,16 +166,32 @@ impl<'d> Game<'d> {
         g.bonds = g.compute_bonds();
         g
     }
-    /// syncCommand: generic 规程 command state machine (see band.rs).
-    pub fn sync_command(&mut self) { self.sync_command_full(); }
-    /// beginCommandPrep
-    pub fn begin_command_prep(&mut self) {
-        self.sync_command();
-        let r = self.round;
-        if let Some(c) = self.command.as_mut() { for st in c.records.iter_mut() { if st.round != r { st.round = r; st.used = 0; } } }
-        let r2 = self.round;
-        self.command_marks.retain(|m| crate::jsv::truthy(m.get("persistent")) || m.get("round").and_then(|x| x.as_i64()) == Some(r2));
+    /// One policy decision, shared by solo and interleaved co-op. A command
+    /// choice takes priority even when the action budget has just run out.
+    pub(crate) fn prep_candidates(&mut self, sh: &Shared, ctx: &crate::econ::cands::Ctx,
+        extra: &EnumExtra, refused: &[crate::band::CommandTarget]) -> (&'static str, Vec<Cand>) {
+        if !self.command_drafts.is_empty() {
+            let cards = self.command_draft_cards();
+            let available: Vec<_> = (0..cards.len()).collect();
+            let choices = self.enumerate_cards(&sh.tabs, &cards, &available, &|_, _| 0.0);
+            assert!(!choices.is_empty(), "empty command draft");
+            return ("card", choices);
+        }
+        if !self.offers.is_empty() && !(crate::econ::cands::offer_wait() && self.offer_blocked()) {
+            return ("offer", self.enumerate_offer(&sh.tabs, ctx));
+        }
+        let mut cands = self.enumerate_econ(&sh.tabs, &sh.gains, ctx, extra);
+        if !refused.is_empty() {
+            cands.retain(|c| !matches!(&c.act, Act::Command(t) if refused.contains(t)));
+        }
+        ("econ", cands)
     }
+
+    pub(crate) fn settle_draft(&mut self, act: &Act) {
+        let Act::Card(i) = act else { unreachable!("expected a command choice") };
+        assert!(self.pick_command_draft(*i), "invalid enumerated command choice");
+    }
+
     /// PlayerState.startRound(r)
     pub(crate) fn ps_start_round(&mut self, r: i64) {
         self.rc = Default::default();
@@ -627,28 +643,36 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         if cfg.trace { tr.push(json!({"ev": "prep", "r": r, "st": g.state_json(&sh.tabs)}).to_string()); }
         let mut steps_n = 0; let mut fails = 0; let mut froze = false;
         let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
-        while steps_n < 160 {
+        // a rejected command costs nothing: not offered again until something else changes the state
+        let mut refused: Vec<crate::band::CommandTarget> = vec![];
+        while steps_n < 160 || !g.command_drafts.is_empty() {
             // SH_DETAIL (2026-12-18): every operator the shop showed in this prep (each shop state the seat decided on)
             if detail_on() && real {
                 for s in g.shop.slots.iter().flatten() { if s.kind == Kind::Chess { det_seen.insert(s.id); } }
                 for o in g.offers.iter() { for s in o.slots.iter() { if s.kind == Kind::Chess { det_oseen.insert(s.id); } } }
             }
-            // ECON_OFFER_WAIT: an offer with no room for any slot waits while the seat makes room (econ decisions)
-            let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
             let ctx = g.cctx(&sh.tabs);
-            let cands = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze, fielded: &fielded, benched: &benched, linked: &linked }) };
-            let k = decide(&mut g, sh, cfg, &ctx, phase, &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, &mut seat);
+            let (phase, cands) = g.prep_candidates(sh, &ctx,
+                &EnumExtra { froze, fielded: &fielded, benched: &benched, linked: &linked }, &refused);
+            let k = if phase == "card" && cands.len() == 1 { 0 } else { decide(&mut g, sh, cfg, &ctx, phase, &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, &mut seat) };
             let act = cands[k].act.clone();
+            if phase == "card" {
+                g.settle_draft(&act);
+                refused.clear();
+                if detail_on() { det_acts.push(json!(["skill", g.command.as_ref().and_then(|c| c.current_effect_id.as_deref())])); }
+                continue;
+            }
             steps_n += 1; st.steps += 1;
             if act == Act::End { break; }
             let ad = if detail_on() { act_detail(&g, &act) } else { None };
             let ok = g.apply_cand(&act);
             if ok { if let Some(a) = ad { det_acts.push(a); } }
             if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
+            if ok { refused.clear(); } else if let Act::Command(t) = &act { refused.push(*t); }
             if ok {
                 match act { Act::Freeze => froze = true, Act::Field(u) => fielded.push(u), Act::Bench(u) => benched.push(u), Act::Link(s, _) => linked.push(s),
                     Act::Refresh => st.refreshes += 1, Act::Buy(_) => st.buys += 1, Act::Sell(_) => st.sells += 1, _ => {} }
-                if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g))); }
+                if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::Command(_)) { last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g))); }
             } else { fails += 1; if fails > 12 { break; } }
             if cfg.trace { tr.push(json!({"ev": "act", "r": r, "ok": ok, "kind": act.kind()}).to_string()); }
         }
@@ -784,7 +808,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         }
         if cfg.trace { tr.push(json!({"ev": "score", "r": r, "sc": {"total": sc.total, "dmg": sc.dmg, "surv": sc.surv, "pen": sc.pen}, "per": sc.per.iter().map(|p| json!([p.0, p.1, p.2, p.3])).collect::<Vec<_>>(), "st": g.state_json(&sh.tabs)}).to_string()); }
         if cfg.teach.is_none() && !real && r >= d.boss_round() { break; }
-        let _ = g.set_ready(true);
+        if let Err(e) = g.set_ready(true) { err = Some(format!("R{r} ready: {e:?}")); break; }
         // ---- endPrep (0.4.1 match/prep.js: every live player's due temp pieces resolve before onPrepEnd)
         g.resolve_stash();
         // layercap's live collection: the bond layers before / after the prep end (traits that trigger there)

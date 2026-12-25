@@ -242,6 +242,7 @@ impl Battle {
             ext: Default::default(), buff_scratch: vec![], eb_used: vec![], eb: vec![vec![]; (ROWS * COLS) as usize], et: vec![vec![]; (ROWS * COLS) as usize], projectiles: vec![], proj_seq: 0, shared_boss, leader_tally: vec![],
         };
         for p in b.opts.get("players").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if p.is_object() { b.add_player(&p); } }
+        crate::band::battle::prepare_wave(&mut b);
         for s in b.opts.get("spawns").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if s.is_object() { b.queue_spawn(&s, true); } }
         b.pending.sort_by(|a, c| a.time.partial_cmp(&c.time).unwrap().then(a.seq.cmp(&c.seq)));
         content::install_content(&mut b);

@@ -726,3 +726,19 @@ pub fn choices_install(b: &mut Battle) {
         }), 0.0, Owner::None, false);
     }
 }
+
+#[cfg(test)]
+mod medic_tests {
+    use super::amedic_chars_for;
+    #[test]
+    fn medic_variant_boundaries() {
+        let variants = vec![
+            ("condition_golden_chess_le".into(), 1.0, vec!["reserve".into()]),
+            ("condition_golden_chess_ge".into(), 2.0, vec!["touch".into()]),
+        ];
+        assert_eq!(amedic_chars_for(0.0, &variants), vec!["reserve".to_string()]);
+        assert_eq!(amedic_chars_for(1.0, &variants), vec!["reserve".to_string()]);
+        assert_eq!(amedic_chars_for(2.0, &variants), vec!["touch".to_string()]);
+    }
+
+}
