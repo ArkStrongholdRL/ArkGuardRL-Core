@@ -51,16 +51,25 @@ impl Data {
         self.commanders.get_or_init(|| Catalog::build(self))
     }
 
-    /// An available commander must work from the opening through every
-    /// possible command upgrade. Report the first unsupported dependency.
-    pub fn validate_band(&self, id: &str) -> Result<(), String> {
-        let Some(result) = self.catalog().bands.get(id) else {
+    /// Live observations need a real, mode-legal identity even when Core
+    /// cannot simulate every future upgrade of this commander.
+    pub(crate) fn validate_band_identity(&self, id: &str) -> Result<(), String> {
+        if self.rec("bands", id).is_none() {
             return Err(format!("unknown band {id}"));
-        };
+        }
         if !self.band_allowed(id) {
             return Err(format!("{id} is disabled in {}", self.mode_id));
         }
-        result
+        Ok(())
+    }
+
+    /// Simulation must support the entire chain before opening a game.
+    pub fn validate_band(&self, id: &str) -> Result<(), String> {
+        self.validate_band_identity(id)?;
+        self.catalog()
+            .bands
+            .get(id)
+            .ok_or_else(|| format!("unknown band {id}"))?
             .as_ref()
             .map(|_| ())
             .map_err(|message| format!("{id}: {message}"))

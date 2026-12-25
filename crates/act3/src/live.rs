@@ -300,7 +300,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     // ---- seat
     bring(&mut g, sh, own.get("diy").unwrap_or(&null))?;
     if let Some(band) = text(own, "bandId").filter(|s| !s.is_empty()) {
-        d.validate_band(band).map_err(|why| format!("self.bandId: {why}"))?;
+        d.validate_band_identity(band).map_err(|why| format!("self.bandId: {why}"))?;
         g.band_id = Some(band.to_owned());
     }
     g.lp = num(own, "lp").unwrap_or(0.0);
@@ -645,4 +645,31 @@ pub fn squad(sh: &Shared, req: &Value) -> Res<Value> {
     let st = g.diy.as_ref().map(|s| s.roster.clone()).unwrap_or_default();
     if st.len() != req.as_object().map_or(0, |o| o.len()) { return Err("a 自选 pick is not in the table".into()); }
     Ok(Value::Object(st.iter().flat_map(|p| [p.base, p.golden]).map(|c| (g.d.ch_raw(c).id.clone(), g.d.ch(c).raw.clone())).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiplayer_snapshot_can_read_protect_before_its_unsupported_upgrade() {
+        let sh = Shared::load_mode(None, "mode_multi_abyss");
+        assert!(sh.d.validate_band("band_protect").unwrap_err().contains("skill_drop_hp_to_low_gain_coin"));
+        let mut req = json!({
+            "phase": "econ",
+            "state": {
+                "match": {"round": 1, "stageId": "act3autochess_m02"},
+                "self": {
+                    "bandId": "band_protect", "lp": 10, "funds": 3,
+                    "command": {"effectId": "aceffect_band_93"},
+                    "shop": {"level": 1, "slots": []}, "hand": [], "board": []
+                }
+            }
+        });
+        assert!(!decision(&sh, &req).unwrap().cands.is_empty());
+        assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
+
+        req["state"]["self"]["bandId"] = json!("missing_band");
+        assert!(weakest(&sh, &req).unwrap_err().contains("unknown band"));
+    }
 }
