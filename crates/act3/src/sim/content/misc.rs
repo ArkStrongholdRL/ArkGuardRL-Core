@@ -520,7 +520,11 @@ fn install_chest(b: &mut Battle, pi: usize, mark: &Value) {
         if let Some(a) = list.as_array_mut() { a.push(json!({ "id": id, "alive": standing || !spawned })); }
         if !standing { return; }
         let n = coin.trunc();
-        if n > 0.0 { bt.add_coins(Some(&pid), n); }
+        if n > 0.0 {
+            bt.add_coins(Some(&pid), n);
+            // JS shares the live per-player object. Rust copied it before battleEnd.
+            pp.insert("coins".into(), json!(bt.per_player[pi].coins));
+        }
     }), 0.0, Owner::None, false);
 }
 
@@ -725,6 +729,39 @@ pub fn choices_install(b: &mut Battle) {
             }
         }), 0.0, Owner::None, false);
     }
+}
+
+#[test]
+fn treasure_chest_collision_records_each_mark_and_pays_only_the_survivor() {
+    // The hound walks left from column 5 through the first chest. The other
+    // chest is one tile behind its starting point and should stay untouched.
+    let route = json!({"motion":"WALK", "start":[9,5], "end":[9,2], "checkpoints":[]});
+    let chest = |id, col, coin| json!({
+        "id": id, "row": 9, "col": col, "coin": coin, "enemyId": CHEST_ENEMY, "persistent": true
+    });
+    let spec = json!({
+        "kind": "normal", "stageId": "act3autochess_m02", "round": 1, "timeLimit": 10,
+        "waveTemplate": {"routes": [route]}, "routes": [route],
+        "players": [{
+            "playerId": "owner", "bandId": "band_treasure", "coords": "field",
+            "units": [], "bonds": {}, "commandMarks": [chest(31, 4, 7), chest(45, 6, 3)]
+        }],
+        "spawns": [{"enemyKey": "enemy_1165_duhond", "time": 0, "count": 1, "routeIndex": 0}]
+    });
+    let mut battle = Battle::new(crate::sim::defs::test_data(), &spec, 1, "test");
+    battle.add_coins(Some("owner"), 2.0);
+    for _ in 0..(30.0 / battle.dt).ceil() as usize {
+        if battle.finished { break; }
+        battle.step();
+    }
+    assert!(battle.finished, "chest fixture did not settle");
+    assert_eq!(battle.error_count, 0);
+    let pp = &battle.result.as_ref().unwrap()["perPlayer"]["owner"];
+    assert_eq!(pp["commandChests"], json!([
+        {"id": 31, "alive": false}, {"id": 45, "alive": true}
+    ]));
+    assert_eq!(battle.per_player[0].coins, 5.0);
+    assert_eq!(pp["coins"].as_f64(), Some(5.0));
 }
 
 #[cfg(test)]
