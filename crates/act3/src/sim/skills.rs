@@ -193,6 +193,7 @@ impl Battle {
         }
         if cost <= 0.0 { return 0.0; }
         // crate::layercap: SP per unit and reason (the casts a fight allowed), when a log is attached
+        #[cfg(feature = "legacy-tools")]
         if let Some(l) = self.ext.get("layercap:log").cloned() { crate::layercap::note_sp(&l, u, reason, amt); }
         let s = sk(self, u);
         s.sp += amt;
@@ -408,11 +409,13 @@ impl Battle {
         if let Some(g) = sk(self, u).activate_guard.clone() { if !g(self, u) { return false; } }
         { let s = sk(self, u); if s.no_skill || s.kind == "passive" { return false; } if !free && !s.ready() { return false; } if (s.active && s.is_timed()) || s.cast.is_some() { return false; } }
         if !self.units[u].alive || !self.units[u].deployed { return false; }
+        #[cfg(feature = "legacy-tools")]
         if !free { if let Some(l) = self.ext.get("layercap:log").cloned() { let c = self.skill_sp_cost(u); crate::layercap::note_cost(&l, u, c); } }
         let t = self.time;
         { let s = sk(self, u);
           if !free { let was_full = s.charges >= s.max_charges; s.charges -= 1.0; if s.max_charges == 1.0 || was_full { s.sp = 0.0; } }
           s.activations += 1; s.last_start = t; if s.manual { s.op_ready_at = t + AUTO_OP_COOLDOWN; } }
+        #[cfg(feature = "legacy-tools")]
         if free { if let Some(l) = self.ext.get("layercap:log").cloned() { crate::layercap::note_sp(&l, u, "@free", 1.0); } }
         if crate::realfix::on(crate::realfix::SKILLINTRO) && sk(self, u).is_timed() {
             let frames = intro_frames(&sk(self, u).id);
@@ -547,6 +550,7 @@ impl Battle {
     /// addCharge(n)
     pub fn skill_add_charge(&mut self, u: UId, n: f64) {
         if !n.is_finite() { return; }
+        #[cfg(feature = "legacy-tools")]
         if n > 0.0 { if let Some(l) = self.ext.get("layercap:log").cloned() { crate::layercap::note_sp(&l, u, "@charge", n); } }
         let cost = self.skill_sp_cost(u);
         let s = sk(self, u);

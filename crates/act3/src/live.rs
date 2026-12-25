@@ -10,6 +10,7 @@ use crate::data::Data;
 use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
+use crate::ev::{Ev, Hook};
 use crate::game::*;
 pub use crate::game::LiveView;
 use crate::jsv;
@@ -581,6 +582,17 @@ fn field(g: &mut Game, plan: &Value) -> Vec<Value> {
     summons(g).into_iter().filter(|x| !before.contains(x)).filter_map(|(u, k, dir)| g.piece(u).map(|p| json!([g.d.token_ids[p.id as usize], p.owner_uid, key_str(k), dir.as_str()]))).collect()
 }
 
+/// Apply prep-end traits after placement so positional effects reach the preview.
+/// Omit the offer, shop and funds bookkeeping that cannot affect this fight.
+pub fn prep_end(g: &mut Game) {
+    let _ = g.set_ready(true);
+    g.resolve_stash();
+    let mut ev = Ev { round: Some(g.round), ..Default::default() };
+    g.dispatch(Hook::PrepEnd, &mut ev);
+    g.resolve_stash();
+    g.recompute();
+}
+
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
 /// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir, [equipment id]]]}. The board is completed as in
 /// `layout`.
@@ -600,7 +612,7 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     fill(&mut g, own);
     let plan = generated(&mut g, place, own)?;
     field(&mut g, &plan["plan"]);
-    crate::fachain::prep_end(&mut g);
+    prep_end(&mut g);
     let wave = full_wave(&g);
     let board: Plan = g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();
     let fought = teach::Teacher::new(teach::TeachCfg::from_env(), false).eval_normal(&mut g, &crate::env::sim_ctx(), &wave, &board, &[1]);

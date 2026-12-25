@@ -16,6 +16,10 @@ python -m pip install .
 
 默认构建包含 `native-placement`。只编译不含原生布阵推理的扩展可用 `cargo build --locked -p arkguard-act3-python --no-default-features`。这条命令只编译，安装后的能力可用 `load(data).HAS_NATIVE_PLACEMENT` 查看。
 
+默认构建由调用方提供经济动作。冻结布阵策略可以通过 `register_placement` 注册，由调用方在每局开始时指定模型。关闭原生布阵后仍可使用内置规则、外部布阵和已记录方案。
+
+旧版经济策略网络、联机策略、推理服务和分析工具放在 `stronghold_rs` 的可选特性 `legacy-tools` 中。需要复现旧实验时运行 `cargo build --locked -p stronghold_rs --features legacy-tools --bin sh_env`。使用 Rust 接口直接加载经济权重、调用 `run_game` 或 `run_game_cap` 也需要启用该特性。
+
 ## 使用
 
 ```python

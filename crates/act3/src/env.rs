@@ -4,7 +4,13 @@ use crate::data::Data;
 use crate::econ::cands::{Act, Cand, EnumExtra};
 use crate::econ::encode::{EncCache, St};
 use crate::econ::gains::Gains;
-use crate::econ::policy::{self, Fwd, Policy};
+use crate::econ::Fwd;
+#[cfg(feature = "legacy-tools")]
+use crate::econ::policy::Policy;
+#[cfg(feature = "legacy-tools")]
+mod legacy;
+#[cfg(feature = "legacy-tools")]
+pub use legacy::{net_override, set_net_override, rand_eps, set_rand_eps};
 use crate::econ::score::{Score, ScoreOut};
 use crate::econ::tabs::Tabs;
 use crate::ev::{Ev, Hook};
@@ -12,7 +18,10 @@ use crate::game::*;
 use crate::rng::{derive_seed, DoubleLcg, ImulLcg, Rng};
 use serde_json::{json, Value};
 
-pub struct Shared { pub d: Data, pub tabs: Tabs, pub score: Score, pub gains: Gains, pub policy: Option<Policy>,
+pub struct Shared { pub d: Data, pub tabs: Tabs, pub score: Score, pub gains: Gains,
+    #[cfg(feature = "legacy-tools")]
+    pub policy: Option<Policy>,
+    #[cfg(feature = "legacy-tools")]
     /// the attention net (stronghold-rl econ/full/attn; a net whose spec says "kind": "attn") in place of `policy`
     pub attn: Option<crate::econ::attn::AttnNet>,
     /// ECON_DIY=1: the 选择自编 candidate table and the composed 自选 records of this data version (crate::diy)
@@ -27,13 +36,21 @@ impl Shared {
         let tabs = Tabs::load(&d);
         let score = Score::load(&tabs);
         let gains = Gains::load(&d);
-        let is_attn = net.map(crate::econ::attn::AttnNet::is_attn).unwrap_or(false);
-        let attn = if is_attn { net.map(crate::econ::attn::AttnNet::load) } else { None };
-        if let Some(a) = &attn { if a.dyn_w != crate::econ::cands::dyn_w() { panic!("{}: the attention net reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", net.unwrap(), a.dyn_w, crate::econ::cands::dyn_w()); } }
-        // ECON_INFER_SOCK: the forward goes to the GPU server (crate::econ::remote); the CPU copy stays for the core-group values
-        if let Some(a) = &attn { crate::econ::remote::init(net.unwrap(), a.dyn_w); }
-        let policy = if is_attn { None } else { net.map(|p| Policy::load(p, &tabs.vocab)) };
-        Shared { d, tabs, score, gains, policy, attn, diy }
+        #[cfg(not(feature = "legacy-tools"))]
+        {
+            assert!(net.is_none(), "loading an economy net requires legacy-tools");
+            Shared { d, tabs, score, gains, diy }
+        }
+        #[cfg(feature = "legacy-tools")]
+        {
+            let is_attn = net.map(crate::econ::attn::AttnNet::is_attn).unwrap_or(false);
+            let attn = if is_attn { net.map(crate::econ::attn::AttnNet::load) } else { None };
+            if let Some(a) = &attn { if a.dyn_w != crate::econ::cands::dyn_w() { panic!("{}: the attention net reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", net.unwrap(), a.dyn_w, crate::econ::cands::dyn_w()); } }
+            // ECON_INFER_SOCK: the forward goes to the GPU server (crate::econ::remote); the CPU copy stays for the core-group values
+            if let Some(a) = &attn { crate::econ::remote::init(net.unwrap(), a.dyn_w); }
+            let policy = if is_attn { None } else { net.map(|p| Policy::load(p, &tabs.vocab)) };
+            Shared { d, tabs, score, gains, policy, attn, diy }
+        }
     }
 }
 
@@ -131,22 +148,6 @@ thread_local! {
     /// the battle data of this thread (SH_SIMDATA, default scratch/simdata.json): the sim's defs are not Send
     static SIM: std::cell::RefCell<Option<std::rc::Rc<crate::teach::SimCtx>>> = const { std::cell::RefCell::new(None) };
 }
-thread_local! {
-    /// 联合模拟 ECON_COOP_NETS (crate::coop): the acting seat's own net, in place of `Shared::attn` for its decisions
-    static NET_OV: std::cell::RefCell<Option<std::sync::Arc<crate::econ::attn::AttnNet>>> = const { std::cell::RefCell::new(None) };
-}
-/// the net `decide` uses on this thread in place of `Shared::attn` (None: Shared's own); crate::coop sets it around a seat's
-/// decisions. With one set, the forward stays on the CPU (no ECON_INFER_SOCK batcher: it serves the main net only).
-pub fn set_net_override(n: Option<std::sync::Arc<crate::econ::attn::AttnNet>>) { NET_OV.with(|c| *c.borrow_mut() = n); }
-pub fn net_override() -> Option<std::sync::Arc<crate::econ::attn::AttnNet>> { NET_OV.with(|c| c.borrow().clone()) }
-thread_local! {
-    /// 联合模拟 ECON_COOP_POOL_EPS (crate::coop): the acting seat's probability of a uniformly random candidate in place of its net's
-    static RAND_EPS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
-}
-/// the probability with which `decide` on this thread replaces the net's choice by a uniformly random candidate (0: never); crate::coop
-/// sets it around a seat's decisions (a pool seat: ECON_COOP_POOL_EPS, every other seat 0)
-pub fn set_rand_eps(e: f64) { RAND_EPS.with(|c| c.set(e)); }
-pub fn rand_eps() -> f64 { RAND_EPS.with(|c| c.get()) }
 pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
     SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into())))).clone())
 }
@@ -347,7 +348,9 @@ pub type CaptureFn<'a, 'd> = &'a mut dyn FnMut(&Game<'d>, &crate::teach::WaveJs,
 /// SH_NO_AUTOSELL=1 (2026-12-13): no automatic sale of the weakest 整备区 piece at the prep end when the 整备区 is full (the
 /// real game keeps it full); off = env_full's rule
 pub(crate) fn no_autosell() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_NO_AUTOSELL").map(|v| v == "1").unwrap_or(false)) }
+#[cfg(feature = "legacy-tools")]
 pub fn run_game(sh: &Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>) -> GameOut { run_game_cap(sh, cfg, seed, replay, None) }
+#[cfg(feature = "legacy-tools")]
 /// run_game with a state capture (the teacher must be on: cfg.teach; its pn / boss_low_lp drive the sampling)
 pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>, capture: Option<CaptureFn<'_, 'd>>) -> GameOut { run_game_seat(sh, cfg, seed, replay, capture, None, None) }
 /// run_game_cap with the decisions made by `seat` (crate::seat), optionally from a kept round start (played with its own
@@ -507,16 +510,22 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
     if let Some((groups, None)) = g.bond_choice.clone() {
         // SH_CORE_GROUP=<bondId>[,<bondId>…] (the official briefing lets the player switch groups): keep the group holding the
         // first listed core (else group 0, the bot default)
-        let mut pick = cfg.core.as_ref().map(std::slice::from_ref).unwrap_or(core_group_pref()).iter().find_map(|id| groups.iter().position(|gr| gr.iter().any(|b| d.bond(*b).id == *id))).unwrap_or(0);
-        // SH_CORE_CHOICE: probe = group 0 still, the net's value of each group recorded (training: the forced
-        // group is a random half, so every game teaches the value what a core set is worth); model = the group the net values more
-        let mode = core_choice_cfg();
-        if mode != CoreChoice::Off {
-            let v = core_group_values(&g, sh, cfg, &groups).unwrap_or_else(|| panic!("SH_CORE_CHOICE needs the attention net and ECON_DIY=1 (the value is read at the 选择自编 step)"));
-            if mode == CoreChoice::Model { pick = if v[1] > v[0] { 1 } else { 0 }; }
-            core_rec = Some(json!({ "pick": pick, "v": [crate::teach::jn(v[0] as f64), crate::teach::jn(v[1] as f64)],
-                "groups": [groups[0].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>(), groups[1].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>()] }));
-        }
+        let pick = cfg.core.as_ref().map(std::slice::from_ref).unwrap_or(core_group_pref()).iter().find_map(|id| groups.iter().position(|gr| gr.iter().any(|b| d.bond(*b).id == *id))).unwrap_or(0);
+        #[cfg(feature = "legacy-tools")]
+        let pick = {
+            use legacy::{core_choice_cfg, core_group_values, CoreChoice};
+            let mut pick = pick;
+            // SH_CORE_CHOICE: probe = group 0 still, the net's value of each group recorded (training: the forced
+            // group is a random half, so every game teaches the value what a core set is worth); model = the group the net values more
+            let mode = core_choice_cfg();
+            if mode != CoreChoice::Off {
+                let v = core_group_values(&g, sh, cfg, &groups).unwrap_or_else(|| panic!("SH_CORE_CHOICE needs the attention net and ECON_DIY=1 (the value is read at the 选择自编 step)"));
+                if mode == CoreChoice::Model { pick = if v[1] > v[0] { 1 } else { 0 }; }
+                core_rec = Some(json!({ "pick": pick, "v": [crate::teach::jn(v[0] as f64), crate::teach::jn(v[1] as f64)],
+                    "groups": [groups[0].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>(), groups[1].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>()] }));
+            }
+            pick
+        };
         let mut drawn = g.disabled_bonds.clone(); drawn.extend(groups[1 - pick].iter().copied());
         drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
         g.banned_chess = crate::pool::banned_chess_for_bonds(d, &drawn, &g.static_inactive_bonds);
@@ -532,16 +541,22 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
     g.lp = d.start_lp(&cfg.band) as f64;
     g.phase = Phase::CustomCheck;
     g.phase = Phase::BattleCheck;
-    let pol = sh.policy.as_ref();
     let mut fwd = Fwd::new();
     let mut ec: EncCache = g.enc_cache();
     let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs); let ban = Game::ban_size(&sh.tabs);
-    // the match's bans when the net's input has room for them; a widened net (rl/widen_diy.py) has the 选择自编 block after
-    // them (zeros without ECON_DIY)
-    // the attention net reads tokens; the flat observation is still written, with bans and the 选择自编 block under ECON_DIY
-    let diy_obs = pol.map(|p| p.in_dim == base + ext + ban + crate::diy::DIY_OBS).unwrap_or(sh.attn.is_some() && cfg.diy);
-    let bans_on = pol.map(|p| p.in_dim == base + ext + ban || diy_obs).unwrap_or(sh.attn.is_some());
-    if cfg.diy && pol.is_some() && !diy_obs { panic!("ECON_DIY=1: the net's input is {} wide, not {} (bans + 选择自编 block): widen it with rl/widen_diy.py", pol.unwrap().in_dim, base + ext + ban + crate::diy::DIY_OBS); }
+    #[cfg(not(feature = "legacy-tools"))]
+    let (diy_obs, bans_on) = (false, false);
+    #[cfg(feature = "legacy-tools")]
+    let (diy_obs, bans_on) = {
+        let pol = sh.policy.as_ref();
+        // the match's bans when the net's input has room for them; a widened net (rl/widen_diy.py) has the 选择自编 block after
+        // them (zeros without ECON_DIY)
+        // the attention net reads tokens; the flat observation is still written, with bans and the 选择自编 block under ECON_DIY
+        let diy_obs = pol.map(|p| p.in_dim == base + ext + ban + crate::diy::DIY_OBS).unwrap_or(sh.attn.is_some() && cfg.diy);
+        let bans_on = pol.map(|p| p.in_dim == base + ext + ban || diy_obs).unwrap_or(sh.attn.is_some());
+        if cfg.diy && pol.is_some() && !diy_obs { panic!("ECON_DIY=1: the net's input is {} wide, not {} (bans + 选择自编 block): widen it with rl/widen_diy.py", pol.unwrap().in_dim, base + ext + ban + crate::diy::DIY_OBS); }
+        (diy_obs, bans_on)
+    };
     let obs_dim = base + ext + if bans_on { ban } else { 0 } + if diy_obs { crate::diy::DIY_OBS } else { 0 };
     let mut steps: Vec<Step> = vec![];
     let mut scores: Vec<(i64, f64, f64, f64, f64)> = vec![];
@@ -589,9 +604,15 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
     // game's). GameOut keeps the game's own outcome.
     // ECON_STAKE=1 (crate::stake, with ECON_REAL=1): no battle in rounds 1–14 (the theoretical-optimum layout and its predicted
     // layers, estimated bounty coins), round 15 a fight against a training dummy
+    #[cfg(feature = "legacy-tools")]
     let stake = real && crate::stake::on() && cfg.teach.is_none() && replay.is_none() && seat.is_none();
+    #[cfg(not(feature = "legacy-tools"))]
+    let stake = false;
+    #[cfg(feature = "legacy-tools")]
     let mut stake_tally = crate::stake::Tally::default();
+    #[cfg(feature = "legacy-tools")]
     let mut stake_out: Option<crate::stake::StakeOut> = None;
+    #[cfg(feature = "legacy-tools")]
     let mut stake_gain: crate::stake::Gains = None;
     let br_cfg = if real && !stake && cfg.teach.is_none() && replay.is_none() && seat.is_none() { hc_branch_cfg().as_ref() } else { None };
     let mut snap: Option<RoundState> = None;
@@ -785,6 +806,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         }
         // ECON_STAKE: the battles before the hidden round are skipped; the layout is the theoretical optimum of the predicted layers
         let stake_skip = stake && Some(r) != d.hidden_round();
+        #[cfg(feature = "legacy-tools")]
         if stake_skip { stake_gain = crate::stake::optimise(&mut g, &mut stake_tally); }
         if real && !keep && !stake_skip {
             let t0 = std::time::Instant::now();
@@ -874,6 +896,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         // ---- endPrep (0.4.1 match/prep.js: every live player's due temp pieces resolve before onPrepEnd)
         g.resolve_stash();
         // layercap's live collection: the bond layers before / after the prep end (traits that trigger there)
+        #[cfg(feature = "legacy-tools")]
         let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
         let offers_pre = g.finish_prep(detail_on() && real);
         if detail_on() && real {
@@ -892,6 +915,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             }
             det.push(v);
         }
+        #[cfg(feature = "legacy-tools")]
         if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "prepEnd", "round": r, "before": pre, "after": crate::layercap::layers_of(&g) })); }
         // ECON_LINEUP14=1: real.lp's sixth column, the active bonds' layers the round's fight starts with (after onPrepEnd;
         // at the Final Assault the start of hidSum, which then adds the fight's layer gains (teach::finish_final); at the
@@ -900,6 +924,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             let lay: f64 = g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum();
             last.push(crate::teach::jn(lay));
         } } }
+        #[cfg(feature = "legacy-tools")]
         if stake_skip {
             // ---- ECON_STAKE: the skipped battle (normal round or Final Assault)
             if r == d.boss_round() { fa_lp = Some(g.lp); team_lp = crate::jsmath::max(0.0, g.lp); }
@@ -907,6 +932,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             if r == d.boss_round() { g.hidden_layer_sum = g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum(); share_fa = Some((1.0, team_lp)); }
             continue;
         }
+        #[cfg(feature = "legacy-tools")]
         if stake && Some(r) == d.hidden_round() {
             // ---- ECON_STAKE: the hidden round's fight is the dummy's
             g.phase = Phase::HiddenCore;
@@ -924,10 +950,15 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
                 team_lp = crate::jsmath::max(0.0, g.lp);
             }
             g.phase = if hidden { Phase::HiddenCore } else { Phase::FinalAssault };
+            #[cfg(feature = "legacy-tools")]
             let tp = crate::tprof::start();
+            #[cfg(feature = "legacy-tools")]
             crate::layercap::live_arm();
             let out = crate::teach::run_final(&mut g, sim, hidden, &mut team_lp);
-            crate::tprof::stop(tp, crate::tprof::FINAL); crate::tprof::battle(crate::tprof::FINAL, out.ticks);
+            #[cfg(feature = "legacy-tools")]
+            crate::tprof::stop(tp, crate::tprof::FINAL);
+            #[cfg(feature = "legacy-tools")]
+            crate::tprof::battle(crate::tprof::FINAL, out.ticks);
             if cfg.teach_battles { if let Some(t) = teacher.as_mut() { t.battles.push(crate::teach::TeachBattle { r, kind: if hidden { "liveHidden" } else { "liveBoss" }, seed: out.spec["seed"].as_u64().unwrap() as u32, spec: out.spec.clone(), ticks: out.ticks, reason: out.reason.clone(), per_player: out.pp.clone() }); } }
             if real {
                 // env_full's _finishFinal wrapper: the share of the leader pool depleted (and the team LP) when the field ends
@@ -963,13 +994,17 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             // ---- COMBAT: the round's own normal field, then SETTLE (settle.js); an emptied LP ends the match
             g.phase = Phase::Combat;
             let sim = sim.as_ref().unwrap();
+            #[cfg(feature = "legacy-tools")]
             let tp = crate::tprof::start();
+            #[cfg(feature = "legacy-tools")]
             crate::layercap::live_arm();
             let pp = crate::teach::run_normal_live(&mut g, sim);
+            #[cfg(feature = "legacy-tools")]
             crate::tprof::stop(tp, crate::tprof::FINAL);
             g.phase = Phase::Settle;
             // layercap's live collection: the layers before / after the settle (the battle gains committed under
             // BOND_LAYER_CAP's room, onBattleResult)
+            #[cfg(feature = "legacy-tools")]
             let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
             crate::teach::settle_normal(&mut g, &pp);
             if detail_on() { if let Some(o) = det.last_mut().and_then(|v| v.as_object_mut()) { if o.get("r") == Some(&json!(r)) {
@@ -981,6 +1016,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
                 o.insert("fight".into(), json!({ "leaked": leaked, "killed": pp.get("killed").cloned().unwrap_or(Value::Null),
                     "total": pp.get("total").cloned().unwrap_or(Value::Null), "deaths": pp.get("deaths").cloned().unwrap_or(Value::Null) }));
             } } }
+            #[cfg(feature = "legacy-tools")]
             if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "settle", "round": r, "before": pre, "after": crate::layercap::layers_of(&g), "battle": pp.get("layerGains").cloned().unwrap_or(Value::Null) })); }
             if !g.alive { outcome = Some((false, false, false)); break; }
             continue;
@@ -1026,6 +1062,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             o.insert("bans".into(), json!(g.disabled_bonds.iter().map(|b| g.d.bond(*b).id.clone()).collect::<Vec<_>>()));
         }
         if let Some(c) = core_rec.as_ref() { o.insert("core".into(), c.clone()); }
+        #[cfg(feature = "legacy-tools")]
         if let Some(so) = stake_out.as_ref() { o.insert("stake".into(), crate::stake::json_of(so, &stake_tally)); }
         if !probes.is_empty() { o.insert("probe".into(), Value::Array(probes)); o.insert("probeMs".into(), json!(probe_ms.round() as i64)); }
         if cfg.real_tb {
@@ -1112,6 +1149,7 @@ fn builtin_layout(g: &mut Game, sh: &Shared, replay: Option<&Replay>, layout_n: 
 
 pub(crate) fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }
 
+#[cfg_attr(not(feature = "legacy-tools"), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide<'d>(g: &mut Game<'d>, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
           fwd: &mut Fwd, rs: &mut DoubleLcg, steps: &mut Vec<Step>, phi: f64, tr: &mut Vec<String>, dec_n: &mut usize, replay: Option<&Replay>, seat: &mut Option<&mut dyn crate::seat::Seat<'d>>) -> usize {
@@ -1121,64 +1159,11 @@ pub(crate) fn decide<'d>(g: &mut Game<'d>, sh: &Shared, cfg: &Cfg, ctx: &crate::
         let tok = g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands);
         return s.choose(g, phase, tok, cands);
     }
-    let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs);
-    let mut obs = vec![0f32; obs_dim];
-    g.encode_gf(ec, st, &mut obs[..base]);
-    g.encode_extra(&sh.tabs, ctx, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), &mut obs[base..base + ext]);
-    let ban = Game::ban_size(&sh.tabs);
-    if bans_on { if ec.ban.is_none() { ec.ban = Some(g.encode_bans(&sh.tabs)); } obs[base + ext..base + ext + ban].copy_from_slice(ec.ban.as_ref().unwrap()); }
-    if diy_obs { g.encode_diy(bring, &mut obs[base + ext + ban..base + ext + ban + crate::diy::DIY_OBS]); }
-    // tokens: for the attention net's forward and SH_TOK's output
-    let ov = net_override();
-    let attn = ov.as_deref().or(sh.attn.as_ref());
-    let tok = if attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
-    let (a, logp, value, logits) = if cands.len() == 1 { (0usize, 0.0f64, 0.0f32, None) } else {
-        let tp = crate::tprof::start();
-        let (logits, value) = match attn {
-            // the GPU batcher serves the main net, and only without the teammate input (its server has no team pathway)
-            Some(an) => match crate::econ::remote::get().filter(|_| ov.is_none() && !(an.has_team() && tok.as_ref().map(|t| t.tm.is_some()).unwrap_or(false))) {
-                Some(r) => r.forward(tok.as_ref().unwrap(), cands),
-                None => crate::econ::attn::forward_toks(an, &mut fwd.attn, tok.as_ref().unwrap(), cands),
-            },
-            None => policy::forward(sh.policy.as_ref().expect("policy"), fwd, &obs, cands),
-        };
-        let mut logits = logits;
-        if let Some((bid, bias)) = core_bias(g) {
-            for (k, c) in cands.iter().enumerate() {
-                let (cid, w): (Option<u16>, f32) = match c.act {
-                    crate::econ::cands::Act::Buy(i) => (g.shop.slots.get(i).and_then(|s| s.as_ref()).filter(|s| matches!(s.kind, crate::game::Kind::Chess)).map(|s| s.id), 1.0),
-                    crate::econ::cands::Act::Offer(i) => (g.offers.first().and_then(|o| o.slots.get(i)).filter(|s| matches!(s.kind, crate::game::Kind::Chess)).map(|s| s.id), 1.0),
-                    crate::econ::cands::Act::Field(u) => (g.piece(u).filter(|p| matches!(p.kind, crate::game::Kind::Chess)).map(|p| p.id), 0.5),
-                    crate::econ::cands::Act::Sell(u) => (g.piece(u).filter(|p| matches!(p.kind, crate::game::Kind::Chess)).map(|p| p.id), -1.0),
-                    _ => (None, 0.0),
-                };
-                if let Some(cid) = cid { if g.d.chess.get(cid as usize).map(|ch| ch.bonds.contains(&bid)).unwrap_or(false) { logits[k] += bias * w; } }
-            }
-        }
-        crate::tprof::stop(tp, crate::tprof::FWD);
-        let mut rnd = || rs.next();
-        let (mut a, logp) = policy::sample(&logits, &mut rnd, cfg.greedy);
-        // ECON_COOP_POOL_EPS: a pool seat (a weaker teammate) takes a uniformly random candidate with that probability; the seat's own
-        // stream draws it, so seats without it (eps 0) play exactly as before. Its steps are frozen (out of every update): logp stays the net's.
-        let eps = rand_eps();
-        if eps > 0.0 && rnd() < eps { a = ((rnd() * cands.len() as f64) as usize).min(cands.len() - 1); }
-        if let Some(rp) = replay { if rp.use_actions { if let Some(&ja) = rp.actions.get(*dec_n) { if ja < cands.len() { a = ja; } } } }
-        // Test-only hook for the command vertical slice: always take the first available command.
-        if std::env::var("SH_FORCE_COMMAND").as_deref() == Ok("1") {
-            if let Some(i) = cands.iter().position(|c| matches!(c.act, crate::econ::cands::Act::Command(_))) { a = i; }
-        }
-        (a, logp, value, Some(logits))
-    };
-    if cfg.trace {
-        let nz: Vec<Value> = obs.iter().enumerate().filter(|(_, v)| **v != 0.0).map(|(i, v)| json!([i, *v as f64])).collect();
-        tr.push(json!({"ev": "dec", "r": g.round, "step": *dec_n, "k": cands.len(),
-            "cands": cands.iter().map(|c| { let mut v = vec![json!(c.t), json!(c.a), json!(c.b), json!(c.i), json!(c.y)]; v.extend(c.dyv().iter().map(|x| json!(*x as f64))); v.push(json!(c.act.json())); Value::Array(v) }).collect::<Vec<_>>(),
-            "obs": nz, "a": a, "logp": logp, "value": value as f64, "logits": logits.as_ref().map(|l| l.iter().map(|x| *x as f64).collect::<Vec<_>>()), "st": g.state_json(&sh.tabs)}).to_string());
-    }
-    *dec_n += 1;
-    let (tok, lg) = if crate::econ::tokens::on() { (tok.map(Box::new), logits.unwrap_or_else(|| vec![0.0; cands.len()])) } else { (None, vec![]) };
-    steps.push(Step { obs, cands: cands.to_vec(), a: a as i16, logp: logp as f32, value, round: g.round as i16, phi: phi as f32, tok, lg });
-    a
+    #[cfg(feature = "legacy-tools")]
+    return legacy::decide(g, sh, cfg, ctx, phase, cands, ec, st, last, bans_on, diy_obs,
+                          bring, obs_dim, fwd, rs, steps, phi, tr, dec_n, replay);
+    #[cfg(not(feature = "legacy-tools"))]
+    panic!("economy decisions require a seat or the legacy-tools feature");
 }
 
 /// ECON_LINEUP14's compact lineup (env_full l14 / lend): the bonds dump keeps (active or with layers) as [count, tier, layers]
@@ -1292,43 +1277,6 @@ fn layout14_on() -> bool {
     *C.get_or_init(|| std::env::var("ECON_LAYOUT14").map(|v| v == "1").unwrap_or(false))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum CoreChoice { Off, Probe, Model }
-/// SH_CORE_CHOICE: unset / 0 = group 0 (the bot default), probe = group 0 with both groups' values recorded, model = the net's pick
-fn core_choice_cfg() -> CoreChoice {
-    static C: std::sync::OnceLock<CoreChoice> = std::sync::OnceLock::new();
-    *C.get_or_init(|| match std::env::var("SH_CORE_CHOICE").unwrap_or_default().trim() {
-        "" | "0" | "off" => CoreChoice::Off, "probe" => CoreChoice::Probe, "model" | "1" => CoreChoice::Model,
-        o => panic!("SH_CORE_CHOICE={}: expected off, probe or model", o),
-    })
-}
-/// The net's value of the match with each core group kept, read where the match's first decision is read: the 选择自编 step
-/// (round 0, its first tier; the value does not depend on the candidates). On copies; the game itself is untouched.
-fn core_group_values<'d>(g: &Game<'d>, sh: &'d Shared, cfg: &Cfg, groups: &[Vec<crate::data::BId>; 2]) -> Option<[f32; 2]> {
-    let an = sh.attn.as_ref()?;
-    let tab = if cfg.diy { sh.diy? } else { return None };
-    let d = g.d;
-    let mut out = [0f32; 2];
-    for pick in 0..2 {
-        let mut gc = g.clone();
-        let mut drawn = gc.disabled_bonds.clone(); drawn.extend(groups[1 - pick].iter().copied());
-        drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-        gc.banned_chess = crate::pool::banned_chess_for_bonds(d, &drawn, &gc.static_inactive_bonds);
-        gc.pool = crate::pool::SharedPool::new(d, &gc.banned_chess);
-        gc.disabled_bonds = drawn;
-        gc.bond_choice = Some((groups.clone(), Some(pick)));
-        gc.band_id = Some(cfg.band.clone());
-        gc.lp = d.start_lp(&cfg.band) as f64;
-        gc.phase = Phase::BattleCheck;
-        let bst = crate::diy::BringSt { tier: crate::diy::DIY_TIERS[0], picks: vec![], used_owned: vec![], off: gc.diy_off(), tab };
-        let cands = gc.diy_candidates(&sh.tabs, &bst);
-        let ctx = gc.cctx(&sh.tabs);
-        let tok = gc.tokens(&sh.tabs, &ctx, &St::default(), "diy", None, &cands);
-        let mut w = crate::econ::attn::AttnWork::default();
-        out[pick] = crate::econ::attn::forward_toks(an, &mut w, &tok, &cands).1;
-    }
-    Some(out)
-}
 /// SH_CORE_BAN_W: (bondId, weight) of the weighted core split, or None
 fn core_ban_w_cfg() -> &'static Option<Vec<(String, f64)>> {
     static C: std::sync::OnceLock<Option<Vec<(String, f64)>>> = std::sync::OnceLock::new();
@@ -1381,14 +1329,6 @@ fn ban_w_cfg() -> &'static Option<Vec<(String, f64)>> {
 fn core_group_pref() -> &'static Vec<String> {
     static C: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     C.get_or_init(|| std::env::var("SH_CORE_GROUP").map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default())
-}
-
-/// SH_CORE_BIAS=<bondId>:<bias> (diagnostic, ceiling test U3): (bond index, bias) or None
-fn core_bias(g: &Game) -> Option<(crate::data::BId, f32)> {
-    static CFG: std::sync::OnceLock<Option<(String, f32)>> = std::sync::OnceLock::new();
-    let c = CFG.get_or_init(|| std::env::var("SH_CORE_BIAS").ok().and_then(|v| { let (b, x) = v.split_once(':')?; Some((b.trim().to_string(), x.trim().parse().ok()?)) }));
-    let (b, x) = c.as_ref()?;
-    Some((g.d.bid(b)?, *x))
 }
 
 /// ECON_DYNBAN=<p> + ECON_DYNBAN_FILE=<json {bondId: weight}> or None.

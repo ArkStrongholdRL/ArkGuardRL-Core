@@ -1,5 +1,5 @@
-//! Rust port of the battle-free 规程 economy environment (stronghold-rl/econ/full/env_full.mjs, policy mode).
-//! Everything here must reproduce the JS reference bit for bit; see DESIGN.md.
+//! Act3 economy, placement and battle simulation. Callers supply economy actions through a seat.
+//! The native placement provider and historical policy tools are independently selectable.
 pub mod jsmath;
 pub mod rng;
 pub mod jsv;
@@ -25,20 +25,30 @@ pub mod env;
 pub mod seat;
 pub mod placement;
 pub mod live;
-pub mod coop;
-pub mod genobj;
 pub mod trace;
 pub mod econ;
 pub mod diy;
 pub mod teach;
-pub mod serve;
-pub mod tprof;
 pub mod gen;
 pub mod lpfeat;
-pub mod fachain;
-pub mod layercap;
 pub mod devfix;
 pub mod realfix;
 pub mod livefix;
+
+// Historical sh_env commands and diagnostics.
+#[cfg(feature = "legacy-tools")]
+pub mod coop;
+#[cfg(feature = "legacy-tools")]
+pub mod fachain;
+#[cfg(feature = "legacy-tools")]
+pub mod genobj;
+#[cfg(feature = "legacy-tools")]
+pub mod layercap;
+#[cfg(feature = "legacy-tools")]
+pub mod serve;
+#[cfg(feature = "legacy-tools")]
 pub mod stake;
+#[cfg(feature = "legacy-tools")]
 pub mod theory;
+#[cfg(feature = "legacy-tools")]
+pub mod tprof;

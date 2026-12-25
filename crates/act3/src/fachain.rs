@@ -32,7 +32,7 @@
 use crate::env::{run_game_cap, Cfg, Shared};
 use crate::game::*;
 use crate::data::BId;
-use crate::ev::{Ev, Hook};
+pub use crate::live::prep_end;
 use crate::teach::{self, Plan, TeachCfg, Teacher, WaveJs};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -94,17 +94,6 @@ fn map_json(m: &[(String, f64)]) -> Value { Value::Object(m.iter().map(|(k, v)| 
 fn row_json(r: &[f64; 5]) -> Value { Value::Array(r.iter().map(|x| teach::jn(*x)).collect()) }
 fn seed_mix(seed: u32, salt: u32, i: u32) -> u32 { seed.wrapping_mul(7919) ^ salt.wrapping_mul(31337) ^ i.wrapping_add(1).wrapping_mul(104729) ^ 0xFAC4_A1E5 }
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
-/// env.rs's steps between the capture and the fight: set_ready, resolve_stash, onPrepEnd (the 休整期结束时 traits — some
-/// positional, so after the layout — add layers here), resolve_stash again (PlayerState.endPrep; its offers / shop / funds
-/// bookkeeping does not reach the battle), recompute
-pub fn prep_end(g: &mut Game) {
-    let _ = g.set_ready(true);
-    g.resolve_stash();
-    let mut ev = Ev { round: Some(g.round), ..Default::default() };
-    g.dispatch(Hook::PrepEnd, &mut ev);
-    g.resolve_stash();
-    g.recompute();
-}
 
 struct Cand { plan: Plan, src: &'static str, rows: Vec<[f64; 5]>, gains: Vec<Vec<(String, f64)>>, temp: Vec<Vec<(String, f64)>>,
     hc: Vec<Option<Vec<[f64; 5]>>>, entered: Vec<bool> }

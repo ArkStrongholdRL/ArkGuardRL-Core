@@ -642,6 +642,7 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
     let seed = spec["seed"].as_u64().unwrap() as u32;
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
     // layercap's live collection (sh_env layercap): the round's own field with a log (the log moves nothing)
+    #[cfg(feature = "legacy-tools")]
     let lc = crate::layercap::live_attach(&mut b);
     let cap = (3700.0 / b.dt).ceil() as usize;
     // SH_DUMP_BATTLES=<file>: append each live normal battle (spec, seed, fieldId) for tools/synth_ref.mjs → sim_check
@@ -654,8 +655,10 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
     let mut t = 0usize;
     while !b.finished && t < cap { b.step(); t += 1; }
     if !b.finished { b.force_end("timeout"); }
+    #[cfg(feature = "legacy-tools")]
     crate::tprof::battle(crate::tprof::FINAL, t);
     let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().filter(|x| !x.is_null()).unwrap_or_else(empty_per_player);
+    #[cfg(feature = "legacy-tools")]
     if let Some(l) = lc { crate::layercap::live_fight(&mut b, &l, t, g, "normal", &pp, &json!({ "leaked": pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0), "killed": pp.get("killed") })); }
     reconcile_command_chests(g, &pp);
     pp
@@ -840,8 +843,10 @@ impl Teacher {
 
     /// evalNormal(m, ps, gd, pieces, plan, seeds)
     pub fn eval_normal(&mut self, g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, seeds: &[u32]) -> Eval {
+        #[cfg(feature = "legacy-tools")]
         let tp = crate::tprof::start();
         let e = self.eval_normal_run(g, sim, wave, plan, seeds);
+        #[cfg(feature = "legacy-tools")]
         crate::tprof::stop(tp, crate::tprof::NORMAL);
         e
     }
@@ -863,6 +868,7 @@ impl Teacher {
             let mut t = 0;
             while t < cap && !b.finished { b.step(); t += 1; }
             if !b.finished { b.force_end("timeout"); }
+            #[cfg(feature = "legacy-tools")]
             crate::tprof::battle(crate::tprof::NORMAL, t);
             let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
             let lk: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
@@ -882,8 +888,10 @@ impl Teacher {
 
     /// evalBoss(m, ps, gd, pieces, plan, seeds): the whole leader fight with the LP clock; objective pool share + faster kill
     pub fn eval_boss(&mut self, g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, seeds: &[u32], hidden: bool) -> Option<Eval> {
+        #[cfg(feature = "legacy-tools")]
         let tp = crate::tprof::start();
         let e = self.eval_boss_run(g, sim, wave, plan, seeds, hidden);
+        #[cfg(feature = "legacy-tools")]
         crate::tprof::stop(tp, crate::tprof::BOSS);
         e
     }
@@ -909,6 +917,7 @@ impl Teacher {
             { let l = lost.clone(); b.on("lpLoss", Rc::new(move |_bt: &mut crate::sim::Battle, c: &mut crate::sim::hooks::Ctx| { if c.amount > 0.0 { l.set(l.get() + c.amount); } }), -1000.0, crate::sim::hooks::Owner::Tag("pdata".into()), false); }
             let hp = |b: &crate::sim::Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
             let t = step_leader_candidate(&mut b, |sec| lp0 - lost.get() - due(sec));
+            #[cfg(feature = "legacy-tools")]
             crate::tprof::battle(crate::tprof::BOSS, t);
             let result = match &b.result { Some(r) => r.clone(), None => b.build_result() };
             let pp = result.get("perPlayer").and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
@@ -1314,6 +1323,7 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
         }
     }
     let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, seed, "b1", Some(crate::sim::boss::BossPool::credit(max_hp, max_hp)));
+    #[cfg(feature = "legacy-tools")]
     let lc = crate::layercap::live_attach(&mut b);
     let team = Rc::new(std::cell::Cell::new(*team_lp));
     let loss = { let team = team.clone(); Rc::new(move |n: f64| { if team.get().is_nan() || !n.is_finite() || !(n > 0.0) { return; } team.set(crate::jsmath::max(0.0, team.get() - n)); }) };
@@ -1365,6 +1375,7 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
     *team_lp = team.get();
     let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
     let pool = (pool_hp(&b), b.shared_boss.as_ref().map(|p| p.max_hp()).unwrap_or(max_hp));
+    #[cfg(feature = "legacy-tools")]
     if let Some(l) = lc { let ph = pool_hp(&b); crate::layercap::live_fight(&mut b, &l, steps, g, if hidden { "hidden" } else { "final" }, &pp, &json!({ "victory": ph <= 0.0, "share": jn(if pool.1 > 0.0 { 1.0 - ph / pool.1 } else { 0.0 }) })); }
     let mut tl = b.leader_tally.clone(); tl.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let tally: Vec<Value> = tl.iter().map(|x| json!([b.units[x.0].name.clone(), jn(x.1.round()), x.2, x.5])).collect();

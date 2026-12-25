@@ -181,6 +181,7 @@ pub struct Battle {
     /// 铁钳号·原型机 (set_ally_target)
     pub ally_targets: Vec<UId>,
     /// a layercap log is attached (crate::layercap::attach): hooks::emit counts the trigger events (kills, statuses, …)
+    #[cfg(feature = "legacy-tools")]
     pub lc_on: bool,
     /// per-battle state of content modules (the JS WeakMap<battle, state> pattern)
     pub ext: std::collections::HashMap<&'static str, Rc<dyn std::any::Any>, hooks::FxBuild>,
@@ -239,7 +240,10 @@ impl Battle {
             evq_len: 0, occ: vec![None; (ROWS * COLS) as usize], id_seq: 0, attack_seq: 0, deploy_seq: 0, spawn_seq: 0, buff_seq: 0,
             hook_seq: 0, sched_seq: 0, enemies_dirty: false, killed: 0.0, total: 0.0, leaked_count: 0.0, killed_in_total: 0.0, leaked_in_total: 0.0,
             error_count: 0, errors: vec![], err_keys: Default::default(), result: None, players: vec![], per_player: vec![], pending: vec![], content_mode: "full".into(),
-            stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, ally_targets: vec![], lc_on: false, opts,
+            stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, ally_targets: vec![],
+            #[cfg(feature = "legacy-tools")]
+            lc_on: false,
+            opts,
             ext: Default::default(), buff_scratch: vec![], eb_used: vec![], eb: vec![vec![]; (ROWS * COLS) as usize], et: vec![vec![]; (ROWS * COLS) as usize], projectiles: vec![], proj_seq: 0, shared_boss, leader_tally: vec![],
         };
         for p in b.opts.get("players").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if p.is_object() { b.add_player(&p); } }
