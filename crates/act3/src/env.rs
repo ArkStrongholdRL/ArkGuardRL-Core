@@ -1,7 +1,7 @@
 //! One episode of env_full.mjs (policy mode): the match flow of the remake for one bot seat (Match.js / phases.js /
 //! spDraft.js / prep.js / combat.js / settle.js) with the env's strategy (policy decisions, legacy layout, score).
 use crate::data::Data;
-use crate::econ::cands::{Act, Cand, EnumExtra};
+use crate::econ::cands::{Act, Cand};
 use crate::econ::encode::{EncCache, St};
 use crate::econ::gains::Gains;
 use crate::econ::Fwd;
@@ -10,6 +10,8 @@ use crate::econ::policy::Policy;
 #[cfg(feature = "legacy-tools")]
 mod legacy;
 mod setup;
+pub(crate) mod prep;
+use prep::{builtin_layout, Prep, PrepResult};
 #[cfg(feature = "legacy-tools")]
 pub use legacy::{net_override, set_net_override, rand_eps, set_rand_eps};
 use crate::econ::score::{Score, ScoreOut};
@@ -181,32 +183,6 @@ impl<'d> Game<'d> {
         g.bonds = g.compute_bonds();
         g
     }
-    /// One policy decision, shared by solo and interleaved co-op. A command
-    /// choice takes priority even when the action budget has just run out.
-    pub(crate) fn prep_candidates(&mut self, sh: &Shared, ctx: &crate::econ::cands::Ctx,
-        extra: &EnumExtra, refused: &[crate::band::CommandTarget]) -> (&'static str, Vec<Cand>) {
-        if !self.command_drafts.is_empty() {
-            let cards = self.command_draft_cards();
-            let available: Vec<_> = (0..cards.len()).collect();
-            let choices = self.enumerate_cards(&sh.tabs, &cards, &available, &|_, _| 0.0);
-            assert!(!choices.is_empty(), "empty command draft");
-            return ("card", choices);
-        }
-        if !self.offers.is_empty() && !(crate::econ::cands::offer_wait() && self.offer_blocked()) {
-            return ("offer", self.enumerate_offer(&sh.tabs, ctx));
-        }
-        let mut cands = self.enumerate_econ(&sh.tabs, &sh.gains, ctx, extra);
-        if !refused.is_empty() {
-            cands.retain(|c| !matches!(&c.act, Act::Command(t) if refused.contains(t)));
-        }
-        ("econ", cands)
-    }
-
-    pub(crate) fn settle_draft(&mut self, act: &Act) {
-        let Act::Card(i) = act else { unreachable!("expected a command choice") };
-        assert!(self.pick_command_draft(*i), "invalid enumerated command choice");
-    }
-
     /// PlayerState.startRound(r)
     pub(crate) fn ps_start_round(&mut self, r: i64) {
         self.rc = Default::default();
@@ -595,40 +571,30 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         if real && g.alive { lp_real.push(vec![json!(r), crate::teach::jn(g.lp)]); }
         last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g)));
         if cfg.trace { tr.push(json!({"ev": "prep", "r": r, "st": g.state_json(&sh.tabs)}).to_string()); }
-        let mut steps_n = 0; let mut fails = 0; let mut froze = false;
-        let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
-        // a rejected command costs nothing: not offered again until something else changes the state
-        let mut refused: Vec<crate::band::CommandTarget> = vec![];
-        while steps_n < 160 || !g.command_drafts.is_empty() {
+        let mut prep = Prep::default();
+        while !prep.done(&g) {
             // SH_DETAIL (2026-12-18): every operator the shop showed in this prep (each shop state the seat decided on)
             if detail_on() && real {
                 for s in g.shop.slots.iter().flatten() { if s.kind == Kind::Chess { det_seen.insert(s.id); } }
                 for o in g.offers.iter() { for s in o.slots.iter() { if s.kind == Kind::Chess { det_oseen.insert(s.id); } } }
             }
             let ctx = g.cctx(&sh.tabs);
-            let (phase, cands) = g.prep_candidates(sh, &ctx,
-                &EnumExtra { froze, fielded: &fielded, benched: &benched, linked: &linked }, &refused);
+            let (phase, cands) = prep.candidates(&mut g, sh, &ctx);
             let k = if phase == "card" && cands.len() == 1 { 0 } else { decide(&mut g, sh, cfg, &ctx, phase, &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, &mut seat) };
-            let act = cands[k].act.clone();
-            if phase == "card" {
-                g.settle_draft(&act);
-                refused.clear();
-                if detail_on() { det_acts.push(json!(["skill", g.command.as_ref().and_then(|c| c.current_effect_id.as_deref())])); }
-                continue;
+            let act = &cands[k].act;
+            let detail = if detail_on() && phase != "card" && *act != Act::End {
+                act_detail(&g, act)
+            } else { None };
+            match prep.apply(&mut g, sh, &mut st, &mut last_score, phase, act) {
+                PrepResult::Draft => if detail_on() {
+                    det_acts.push(json!(["skill", g.command.as_ref().and_then(|c| c.current_effect_id.as_deref())]));
+                },
+                PrepResult::End => break,
+                PrepResult::Applied(ok) => {
+                    if ok { det_acts.extend(detail); }
+                    if cfg.trace { tr.push(json!({"ev": "act", "r": r, "ok": ok, "kind": act.kind()}).to_string()); }
+                }
             }
-            steps_n += 1; st.steps += 1;
-            if act == Act::End { break; }
-            let ad = if detail_on() { act_detail(&g, &act) } else { None };
-            let ok = g.apply_cand(&act);
-            if ok { if let Some(a) = ad { det_acts.push(a); } }
-            if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
-            if ok { refused.clear(); } else if let Act::Command(t) = &act { refused.push(*t); }
-            if ok {
-                match act { Act::Freeze => froze = true, Act::Field(u) => fielded.push(u), Act::Bench(u) => benched.push(u), Act::Link(s, _) => linked.push(s),
-                    Act::Refresh => st.refreshes += 1, Act::Buy(_) => st.buys += 1, Act::Sell(_) => st.sells += 1, _ => {} }
-                if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::Command(_)) { last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g))); }
-            } else { fails += 1; if fails > 12 { break; } }
-            if cfg.trace { tr.push(json!({"ev": "act", "r": r, "ok": ok, "kind": act.kind()}).to_string()); }
         }
         // start.keep: the recorded layout fights this round as it stands
         let keep = matches!(entry, RoundEntry::ImportedPrep { keep_layout: true });
@@ -972,35 +938,6 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         Value::Object(o)
     });
     GameOut { seed, hard_ban, rounds: g.round, scores, err, bounty: g.econ_bounty, steps, trace: tr, obs_dim, pdata, lp_track, teach, fin: fin_json, score_cut, real: real_json, r_real, diy, band: g.band_id.clone().unwrap_or_default(), branches, detail: det }
-}
-
-/// The initial layout and links precede prep-end inventory changes and the optional placement policy.
-fn builtin_layout(g: &mut Game, sh: &Shared, replay: Option<&Replay>, layout_n: &mut usize,
-                  keep: bool, trace: bool, tr: &mut Vec<String>) {
-    let r = g.round;
-    let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
-    if keep { g.auto_links(&sh.gains); }
-    if !chosen.is_empty() && !keep {
-        let plan = match replay { Some(rp) if rp.use_layouts => rp.layouts.get(*layout_n).cloned().unwrap_or_default(), _ => g.plan_layout(&chosen) };
-        *layout_n += 1;
-        let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
-        for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
-        for _pass in 0..3 {
-            let mut moved = false;
-            for p in &chosen {
-                let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
-                let loc = match g.find(p.uid) { Some(l) => l, None => continue };
-                let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
-                if loc == Loc::Board(k) && cur_dir == dir { continue; }
-                if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
-            }
-            if !moved { break; }
-        }
-        for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
-        g.auto_links(&sh.gains);
-        g.place_links(&sh.gains);
-        if trace { tr.push(json!({"ev": "layout", "r": r, "plan": plan.iter().map(|x| json!([x.0, key_str(x.1)])).collect::<Vec<_>>(), "dirs": plan.iter().map(|x| json!([x.0, x.2.as_str()])).collect::<Vec<_>>(), "st": g.state_json(&sh.tabs)}).to_string()); }
-    }
 }
 
 pub(crate) fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }

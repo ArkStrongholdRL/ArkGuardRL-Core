@@ -20,11 +20,12 @@
 //! (each seat's own field, seed n:<round>:<seat>) → 联防 (helpers fight the leakers' counted leaks) → SETTLE; R14 / R15:
 //! the boss fields of the round's pairs share one leader pool and the team LP, then the Hidden Core when eligible.
 use crate::data::Data;
-use crate::econ::cands::{Act, Cand, EnumExtra};
+use crate::econ::cands::Act;
 use crate::econ::encode::{EncCache, St};
 use crate::econ::policy::Fwd;
 use crate::econ::score::ScoreOut;
 use crate::econ::team::{self, SeatSnap};
+use crate::env::prep::{builtin_layout, Prep, PrepResult};
 use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, PORTED_BANDS};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
@@ -747,11 +748,6 @@ fn sync_team_lp(c: &mut Coop, team_lp: f64, at: &[f64; SEATS]) {
 
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
 
-/// one seat's state through an interleaved prep (env.rs run_game_cap's PREP loop locals)
-#[derive(Default)]
-struct PrepSt { refused: Vec<crate::band::CommandTarget>, steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, benched: Vec<u32>, linked: Vec<u32>, done: bool }
-
-/// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
 fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
 /// a rule between teammates (co-op only): on unless its variable is 0 or empty (the default since 2026-12-21; off before)
 fn team_rule(k: &str) -> bool { std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(true) }
@@ -765,6 +761,7 @@ pub fn beacon_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::On
 /// (pool.js SharedItemPool counts what every living player holds; Game::item_held, mates_items), and a fallen seat leaves after every
 /// seat has settled. =0: each seat counts its own items only, the engine as it was before the switch
 pub fn item_pool_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_ITEMPOOL")) }
+/// Record the order in which the seats made their prep decisions.
 fn prep_seq_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_PREPSEQ").map(|v| v == "1").unwrap_or(false)) }
 
 /// the interleaved prep (2026-12-16): cycles in which every seat not yet finished makes one decision, the seats' order shuffled
@@ -790,56 +787,44 @@ fn prep_begin(g: &mut Game, sh: &Shared, sr: &mut SeatRun, r: i64) {
     if g.alive { sr.lp_real.push(vec![json!(r), jn(g.lp)]); }
 }
 
-/// one decision of a seat's prep (one candidate chosen and applied); sets ps.done at End, at 160 decisions or after 13 failures
-fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut PrepSt, bans_on: bool, diy_obs: bool, obs_dim: usize) {
-    if ps.done || (ps.steps_n >= 160 && g.command_drafts.is_empty()) { ps.done = true; return; }
-    let ctx = g.cctx(&sh.tabs);
-    let (phase, cands) = g.prep_candidates(sh, &ctx,
-        &EnumExtra { froze: ps.froze, fielded: &ps.fielded, benched: &ps.benched, linked: &ps.linked }, &ps.refused);
-    let k = if phase == "card" && cands.len() == 1 { 0 } else { decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None) };
-    let act = cands[k].act.clone();
-    if phase == "card" {
-        g.settle_draft(&act);
-        ps.refused.clear();
-        return;
+/// Return true when this seat should leave the interleaved prep rotation.
+fn prep_step(
+    g: &mut Game,
+    sh: &Shared,
+    cfg: &Cfg,
+    sr: &mut SeatRun,
+    prep: &mut Prep,
+    bans_on: bool,
+    diy_obs: bool,
+    obs_dim: usize,
+) -> bool {
+    if prep.done(g) {
+        return true;
     }
-    ps.steps_n += 1; sr.st.steps += 1;
-    if act == Act::End { ps.done = true; return; }
-    let ok = g.apply_cand(&act);
-    if ok { ps.refused.clear(); } else if let Act::Command(t) = &act { ps.refused.push(*t); }
-    if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
-    if ok {
-        match act { Act::Freeze => ps.froze = true, Act::Field(u) => ps.fielded.push(u), Act::Bench(u) => ps.benched.push(u), Act::Link(s, _) => ps.linked.push(s),
-            Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
-        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::Command(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
-    } else { ps.fails += 1; if ps.fails > 12 { ps.done = true; return; } }
-    if ps.steps_n >= 160 && g.command_drafts.is_empty() { ps.done = true; }
+    let ctx = g.cctx(&sh.tabs);
+    let (phase, cands) = prep.candidates(g, sh, &ctx);
+    let k = if phase == "card" && cands.len() == 1 {
+        0
+    } else {
+        decide(
+            g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(),
+            bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps,
+            sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None,
+        )
+    };
+    match prep.apply(g, sh, &mut sr.st, &mut sr.last, phase, &cands[k].act) {
+        // At the step limit, a seat that just picked a draft leaves on its next
+        // turn. Removing it now would change the next shuffle for other seats.
+        PrepResult::Draft => false,
+        PrepResult::End => true,
+        PrepResult::Applied(_) => prep.done(g),
+    }
 }
 
 /// the end of a seat's prep after its decisions: layoutOnly (the built-in layout), the layout tools, the temp row, autosell, the
 /// round's records (env.rs run_game_cap)
 fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
-    // layoutOnly (the built-in layout)
-    let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
-    if !chosen.is_empty() {
-        let plan = g.plan_layout(&chosen);
-        let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
-        for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
-        for _pass in 0..3 {
-            let mut moved = false;
-            for p in &chosen {
-                let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
-                let loc = match g.find(p.uid) { Some(l) => l, None => continue };
-                let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
-                if loc == Loc::Board(k) && cur_dir == dir { continue; }
-                if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
-            }
-            if !moved { break; }
-        }
-        for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
-        g.auto_links(&sh.gains);
-        g.place_links(&sh.gains);
-    }
+    builtin_layout(g, sh, None, &mut 0, false, false, &mut sr.tr);
     if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
     g.bot_resolve_temp();
     // the layout tools of the solo env, per seat: the scorer picker (ECON_PICK) or the placement generator (ECON_GEN / ECON_GEN_RS),
@@ -1024,12 +1009,11 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         // the seats' decisions interleaved one at a time (interleave_prep); the shared state, the seat's net and its teammates (the
         // round-start snapshot: the others' moves in this prep are not in it) are handed over before every single decision
         for &i in &alive { let g = c.take(i); prep_begin(g, sh, &mut runs[i], r); }
-        let mut pst: Vec<PrepSt> = (0..SEATS).map(|_| PrepSt::default()).collect();
+        let mut preps: [Prep; SEATS] = std::array::from_fn(|_| Prep::default());
         let seq = interleave_prep(&alive, seed, r, |i| {
             c.take(i);
             let _act = Acting::new(i, &nets, &snaps, &eps);
-            prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut pst[i], bans_on, diy_obs, obs_dim);
-            pst[i].done
+            prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut preps[i], bans_on, diy_obs, obs_dim)
         });
         if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
         for &i in &alive { c.take(i); prep_finish(&mut c.seats[i], sh, cfg, &mut runs[i], r); }
