@@ -1,0 +1,61 @@
+# 指挥官规则维护与对拍
+
+以下命令从 Core 根目录运行，只用 CPU。按[安装说明](../README.md#安装)准备同版数据。JS 对拍还需要 Node.js 和独立的 Stronghold Protocol 检出目录。
+
+## 固定参考服
+
+参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。[对拍代码](../crates/act3/src/command.rs)检查提交、数据树及参考代码和数据的工作区状态。升级时一并审查提交号、数据树和 [SHA-256 清单](reference/act3autochess-v3_1_1.sha256)。
+
+```sh
+export SP_REPO=/path/to/Stronghold-Protocol
+export DATA=/path/to/act3-data
+git -C "$SP_REPO" switch --detach 8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4
+export ECON_VERSION=act3autochess@V3_1_1
+export SH_DATA_DIR="$SP_REPO/data/versions/act3autochess-v3_1_1"
+export SH_TABLES="$DATA/engine/tables_v3_1_1.json"
+export SH_LOADOUT="$DATA/data/loadout_v3_1_1.json"
+export SH_ECON_DIR="$DATA/training/econ"
+export SH_SIMDATA="$DATA/data/simdata_v3_1_1_diy_p1.json"
+export SH_LOADOUT_ID=0
+cargo test --locked -p stronghold_rs --lib
+```
+
+## 数据更新
+
+```sh
+python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
+```
+
+先看 `[CHECK]`（退出码 1），再看 `[NEW]` 和 `[CHANGED]` 的新增键和参数名变化。指挥官扫描与引擎共用 [rules.json](../crates/act3/src/band/rules.json)。其他领域主要靠源码字符串匹配，触发时机和数值仍需对拍。
+
+- 新指挥官复用已支持的效果时，由 [support.rs](../crates/act3/src/band/support.rs) 按模式和整条技能链判定可用性。数值、目标和升级关系由游戏数据提供。
+- 新效果键在 `buffs` 中映射到主动指令、被动或战斗处理器。标记引用的效果放在 `marks`，技能字段取值放在 `fields`，暂未支持的键在 `unsupported` 注明原因。新增行为还需扩展 [registry.rs](../crates/act3/src/band/registry.rs) 的枚举和对应 Rust 分支。注册表编译进引擎，改后需重新构建。
+- Python 用 `env.pool.bands` 读取当前数据可用的指挥官。`load(data).BANDS` 和 Rust 的 `PORTED_BANDS` 保留 V3_1_1 兼容快照。模型 token 编号由 [strategy_ids.json](../crates/act3/data/strategy_ids.json) 固定。新 ID 暂按名称排序追加，正式固化时只追加并保留旧编号。
+
+开局选人按当前模式过滤。追随者和骰子的技能池按上游顺序遍历所有可执行的技能链。单人局禁用的 `band_protect` 仍可从第 4 回合起抽到「献身护卫」，使用时没有其他玩家可选，会在扣费和扣次数前失败。多人模式下该效果仍未实现。
+
+## JS 逐步对拍
+
+```sh
+unset PARITY_ANY_REF PARITY_STRICT
+cargo test --locked -p stronghold_rs --lib js_parity -- --ignored --nocapture
+PARITY_STRICT=1 cargo test --locked -p stronghold_rs --lib econ_walk_js_parity -- --ignored --nocapture
+```
+
+第一条运行定向案例和经济阶段逐步对拍。JS 选择动作，Rust 重放，每例报告首个差异。可用 `PARITY_BANDS=band_equipment,band_bonus` 缩小范围，或用 `PARITY_SEEDS` 增加种子数。
+
+`original matches` 统计原轨迹完全一致的用例。准备结束时若仅盟约或层数不同，默认从原种子按[参考层数规则](../crates/act3/src/livefix.rs)重跑，全程一致才计入 `reference-only matches`。两类状态比较次数也分开统计。严格模式关闭重跑，原轨迹有差异即失败。逐步对拍关闭禁用盟约，使用空战斗完美结算，未覆盖机变选取、实际战斗和完整环境循环。
+
+## 两次构建的整局回归
+
+在两个独立 Python 环境分别安装基线版和候选版，保持架构、Python 版本和数据一致。基线文件使用新路径。
+
+```sh
+mkdir -p .local
+BEFORE=/path/to/baseline/bin/python
+AFTER=/path/to/candidate/bin/python
+"$BEFORE" tools/episode_parity.py record .local/before.json.gz --data "$DATA" --leaders
+"$AFTER" tools/episode_parity.py check .local/before.json.gz --data "$DATA"
+```
+
+脚本用内置布阵和真实战斗，按记录的动作索引比较决策输入、局面、布阵、逐回合详情和结局，忽略耗时。部分用例还检查读档和布阵回放。`--leaders` 追加两局从第 14 回合打到第 15 回合的用例，分别保留和重排导入阵型。整局回归仅检查两次构建在这些轨迹上的一致性，不加载神经网络权重。

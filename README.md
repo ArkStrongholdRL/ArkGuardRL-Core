@@ -174,6 +174,12 @@ engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex":
 
 列定义见 [`tokens.rs`](crates/act3/src/econ/tokens.rs) 和 [`cands.rs`](crates/act3/src/econ/cands.rs)。
 
+## 规则维护与对拍
+
+`env.pool.bands` 返回当前数据和模式可用的指挥官。新增指挥官可复用已有规则，开局时会检查技能链、目标和引用的效果。旧接口 `BANDS` 保留 V3_1_1 的兼容列表。
+
+[维护说明](tools/README.md)包含参考服版本、效果覆盖扫描、JS 逐步对拍和两次构建之间的整局回归。
+
 ## 许可
 
 代码 GPL-3.0-or-later，引擎来自 AlphaArk 与 alpha-ark-cond，规则移植自 Stronghold Protocol，见 [NOTICE](NOTICE.md)。非官方项目，与游戏运营方无关。旧的 0.3.3 绝境模式运行时在提交 [`6746e7c`](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/tree/6746e7c) 及之前。
