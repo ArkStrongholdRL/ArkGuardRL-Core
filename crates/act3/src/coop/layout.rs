@@ -67,6 +67,7 @@ impl<'cfg, 'p> SeatPlacement<'cfg, 'p> {
         // Historical search and scorer use their own seeds, pass count and
         // diagnostic format. They operate on one seat before mirroring.
         let failure = |e: &str| json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()]);
+        let mut scorer_error = None;
         if legacy {
             if let Some(pc) = self.cfg.pick.as_ref().filter(|pc| pc.all || boss) {
                 match teach::pick_noeval(g, trnd, pc) {
@@ -76,7 +77,10 @@ impl<'cfg, 'p> SeatPlacement<'cfg, 'p> {
                         picks.push(json!([r, u8::from(p.changed), u8::from(applied)]));
                     }
                     Ok(None) => {}
-                    Err(e) => picks.push(failure(&e)),
+                    Err(e) => {
+                        picks.push(failure(&e));
+                        scorer_error = Some(e);
+                    }
                 }
             }
         }
@@ -86,7 +90,16 @@ impl<'cfg, 'p> SeatPlacement<'cfg, 'p> {
             };
             teach::gen_pick_or_search(g, gc)
         } else {
-            placement::decide(g, self)
+            let result = placement::decide(g, self);
+            // The scorer and generator share one accepted plan per round.
+            // Keep a generator failure if both failed; picks retains both errors.
+            let last = self.rows.as_mut().and_then(|rows| rows.last_mut());
+            if let (Some(error), Some(row)) = (scorer_error, last) {
+                if row["round"] == r && row["fallback"].is_null() {
+                    row["fallback"] = Value::String(error);
+                }
+            }
+            result
         };
         match result {
             Ok(Some(rec)) => picks.push(rec),
@@ -226,6 +239,78 @@ mod tests {
             assert_eq!(teach::board_plan(g), initial);
         }
         assert!(external.rejected);
+    }
+
+    #[test]
+    fn provider_sees_the_assigned_boss_template_and_side() {
+        #[derive(Default)]
+        struct Capture(Value);
+        impl PlacementProvider for Capture {
+            fn propose(&mut self, request: Request<'_>) -> Result<Proposal, String> {
+                assert!(request.boss);
+                self.0 = request.state;
+                Ok(Proposal::new(request.current.clone(), "echo"))
+            }
+        }
+
+        let _view = crate::diy::ViewGuard::new();
+        let d = Data::load(&version_dir(), "mode_multi_abyss");
+        let mut c = Coop::new(&d, 137);
+        let cfg = Cfg::for_seat();
+        let round = d.boss_round();
+        // Pair order, not seat number, determines the right side.
+        super::super::assign_boss_fields(&mut c, &[vec![2, 0], vec![1]], round, "boss_1");
+        for (seat, id, routes, side, offset) in [
+            (2, "act3autochess_h07_01", 23, "L", 0),
+            (0, "act3autochess_h07_01", 23, "R", 8),
+            (1, "act3autochess_h07_01_s", 11, "L", 0),
+        ] {
+            let g = c.take(seat);
+            g.round = round;
+            g.phase = Phase::Prep;
+            g.boss_id = Some("boss_1".into());
+            let piece = g.new_piece(Kind::Chess, d.cid("chess_char_4_03_a").unwrap());
+            g.board.set((9, 2), piece);
+            let mut capture = Capture::default();
+            let mut layout = SeatPlacement::new(&cfg, CoopPlacement::Provider(&mut capture));
+            layout.place(g, &mut teach::TeachRng::new(137), &mut vec![]).unwrap();
+            let state = capture.0;
+            assert_eq!(state["wave"]["id"], id);
+            assert_eq!(state["wave"]["routes"].as_array().unwrap().len(), routes);
+            assert_eq!(state["side"], side);
+            assert_eq!(state["colOffset"], offset);
+        }
+    }
+
+    #[test]
+    fn scorer_failure_counts_once_and_replay_keeps_the_accepted_plan() {
+        let _view = crate::diy::ViewGuard::new();
+        let d = Data::load(&version_dir(), "mode_multi_abyss");
+        let mut cfg = Cfg::for_seat();
+        cfg.pick = Some(teach::PickCfg {
+            ports: vec![0], // Reserved destination port: the scorer connection fails.
+            gate: 0.5,
+            all: true,
+        });
+        let mut g = Game::new(&d, 137);
+        setup(&mut g);
+        let initial = teach::board_plan(&g);
+        let mut trnd = teach::TeachRng::new(137);
+        let mut layout = SeatPlacement::new(&cfg, CoopPlacement::Legacy);
+        let mut result = json!({});
+        layout.place(&mut g, &mut trnd, &mut vec![]).unwrap();
+        layout.finish(&mut result).unwrap();
+        assert_eq!(result["placement_fallbacks"], 1);
+        let rows = result["placements"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["plan"], teach::plan_out(&initial));
+        assert!(rows[0]["fallback"].as_str().unwrap().starts_with("scorer"));
+
+        let mut replay = SeatPlacement::new(&cfg, CoopPlacement::recorded(rows).unwrap());
+        replay.place(&mut g, &mut trnd, &mut vec![]).unwrap();
+        replay.finish(&mut result).unwrap();
+        assert_eq!(result["placement_fallbacks"], 0);
+        assert_eq!(teach::board_plan(&g), initial);
     }
 
     #[test]

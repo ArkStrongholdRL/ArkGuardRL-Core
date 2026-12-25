@@ -727,6 +727,17 @@ struct BossOut { victory: bool, share: f64,
     /// and the share of the countdown (levelTime[round], else overtimeAfterReal) still left then, 0 past it; None without a kill
     kill: Option<(f64, f64)> }
 
+fn assign_boss_fields(c: &mut Coop, pairs: &[Vec<usize>], round: i64, bid: &str) {
+    for pair in pairs {
+        let first = &c.seats[pair[0]];
+        let wave = crate::waves::build_boss_wave(first.d, &first.setup, round, bid, pair.len() == 1);
+        for (slot, &i) in pair.iter().enumerate() {
+            c.seats[i].boss_wave = Some(wave.clone());
+            c.seats[i].coop_boss_side = Some(if slot == 0 { ("L", 0) } else { ("R", 8) });
+        }
+    }
+}
+
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
 /// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
 /// in lockstep (FieldRunner) → _finishFinal for every seat → _syncTeamLp
@@ -749,16 +760,22 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     let loss = { let team = team.clone(); Rc::new(move |n: f64| { if team.get().is_nan() || !n.is_finite() || !(n > 0.0) { return; } team.set(crate::jsmath::max(0.0, team.get() - n)); }) };
     for (fi, g) in pairs.iter().enumerate() {
         let solo = g.len() == 1;
-        let wave = crate::teach::boss_wave_solo(d, &c.seats[g[0]].setup, round, &bid, solo);
+        let wave = crate::teach::selected_boss_wave(&c.seats[g[0]]);
         let mut spawns: Vec<Value> = if solo { crate::teach::boss_field_spawns(d, round, &wave, &c.seats[g[0]].bounties, &pid(g[0])) } else { wave.spawns.clone() };
-        if !solo { for (j, &i) in g.iter().enumerate() { spawns.extend(crate::teach::bounty_spawns(d, round, &wave, &c.seats[i].bounties, &pid(i), Some(if j == 0 { "L" } else { "R" }))); } }
+        if !solo {
+            for &i in g {
+                let (side, _) = c.seats[i].coop_boss_side.expect("assigned boss field");
+                spawns.extend(crate::teach::bounty_spawns(d, round, &wave, &c.seats[i].bounties, &pid(i), Some(side)));
+            }
+        }
         let mut inputs = vec![];
-        for (j, &i) in g.iter().enumerate() {
+        for &i in g {
             c.take(i);
             let gm = &mut c.seats[i];
             gm.deploy_map_now();
             if gm.legality_stale { gm.recompute(); }
-            let mut input = seat_input(gm, sim, i, if j == 0 { "L" } else { "R" }, if j == 0 { 0 } else { 8 }, None);
+            let (side, offset) = gm.coop_boss_side.expect("assigned boss field");
+            let mut input = seat_input(gm, sim, i, side, offset, None);
             input.as_object_mut().unwrap().insert("lpForBoss".into(), jn(*team_lp));
             let mut ev = Ev { round: Some(round), battle_kind: Some(kind), ..Default::default() };
             gm.dispatch(Hook::BattleStart, &mut ev);
@@ -1038,7 +1055,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         if alive.is_empty() { outcome = Some((false, false, false)); break; }
         // ---- ROUND_START: the round's wave (boss rounds: the pairs and their templates), every seat's startRound, then every
         // seat's onRoundStart, then recompute
-        c.set_all(|g| { g.phase = Phase::RoundStart; g.round = r; g.wave = None; g.boss_wave = None; });
+        c.set_all(|g| { g.phase = Phase::RoundStart; g.round = r; g.wave = None; g.boss_wave = None; g.coop_boss_side = None; });
         let boss_round = r == d.boss_round() || Some(r) == d.hidden_round();
         let mut pairs: Vec<Vec<usize>> = vec![];
         if boss_round {
@@ -1047,7 +1064,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             pairs = pair_seats(&alive, seed, &salt);
             pairs_log.push(json!([r, pairs]));
             let bid = if hidden { c.seats[0].setup.hidden_boss_id.clone() } else { c.seats[0].boss_id.clone() }.unwrap_or_default();
-            for gr in &pairs { for &i in gr { let w = crate::waves::build_boss_wave(d, &c.seats[i].setup, r, &bid, gr.len() == 1); c.seats[i].boss_wave = Some(w); } }
+            assign_boss_fields(&mut c, &pairs, r, &bid);
         } else {
             for &i in &alive { let w = crate::waves::build_normal_wave(d, &c.seats[i].setup, r); c.seats[i].wave = Some(w); }
         }

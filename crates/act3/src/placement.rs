@@ -142,9 +142,7 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
         return Ok(None);
     }
     let wave = if boss {
-        let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
-        let bid = if hidden { &g.setup.hidden_boss_id } else { &g.boss_id };
-        teach::boss_wave(g.d, &g.setup, g.round, bid.as_deref().unwrap_or_default())
+        teach::selected_boss_wave(g)
     } else {
         teach::normal_wave(g.d, &g.setup, g.round)
     };
