@@ -347,8 +347,11 @@ def main():
         # Different releases of the loader may select different rules even
         # with the same model and data. Only log non-path options.
         settings = {k: os.environ.get(k) for k in (
-            'SH_REAL_FIXES', 'SH_DEV_FIXES', 'SH_LIVE_LAYERS', 'SH_SOLO_MOVE', 'SH_EQUIP_BAN',
+            'SH_REAL_FIXES', 'SH_LIVE_LAYERS', 'SH_SOLO_MOVE', 'SH_EQUIP_BAN',
             'ECON_GEN_MODE', 'ECON_REAL_PICK', 'ECON_CMD_CAND')}
+        # The retired upstream fixes are unconditional. Keep the old baseline
+        # spelling for this engine without rewriting the recorded rules.
+        settings['SH_DEV_FIXES'] = 'all'
         if recording:
             header['settings'] = settings
         elif 'settings' in header:
