@@ -33,6 +33,11 @@ impl Audit {
         if let Some(reason) = rule.desc {
             self.notes.push(format!("{label}: desc ({reason})"));
         }
+        if let Some(name) = rule.required_string {
+            if row["bbStr"].get(name).is_none() {
+                self.errors.push(format!("{label}: missing bbStr.{name}"));
+            }
+        }
         for field in ["bb", "bbStr"] {
             let Some(params) = row[field].as_object() else {
                 self.errors
@@ -98,6 +103,7 @@ fn rejects_schema_drift() {
         ("effectKey", json!("SERVER_CHESS_PRICE"), "expected Price"),
         ("bb", json!({"extra": 1}), "bb.extra"),
         ("bbStr", json!({"extra":"value"}), "bbStr.extra"),
+        ("bbStr", json!({"bond":"new_bond"}), "missing bbStr.add_method"),
         ("bbStr", json!({"add_method":"new"}), "bbStr.add_method"),
     ] {
         let mut changed = row.clone();

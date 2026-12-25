@@ -15,6 +15,7 @@ pub(super) struct Rule {
     #[cfg(test)] pub(super) strings: &'static [&'static str],
     pub(super) desc: Option<&'static str>,
     pub(super) ignored: Option<&'static str>,
+    #[cfg(test)] pub(super) required_string: Option<&'static str>,
     #[cfg(test)] pub(super) enums: &'static [Check],
 }
 
@@ -46,6 +47,10 @@ impl Rule {
         self
     }
 
+    const fn requires_string(self, _name: &'static str) -> Self {
+        Self { #[cfg(test)] required_string: Some(_name), ..self }
+    }
+
     const fn layers(mut self, decode: Decode) -> Self {
         self.decode = Some(decode);
         self
@@ -59,7 +64,7 @@ const fn rule(
     strings: &'static [&'static str],
     enums: &'static [Check],
 ) -> Rule {
-    Rule { key, timing: Timing::Event, decode: None, desc: None, ignored: None, #[cfg(test)] bb, #[cfg(test)] strings, #[cfg(test)] enums }
+    Rule { key, timing: Timing::Event, decode: None, desc: None, ignored: None, #[cfg(test)] bb, #[cfg(test)] strings, #[cfg(test)] required_string: None, #[cfg(test)] enums }
 }
 
 impl Garrison {
@@ -100,7 +105,7 @@ pub(super) static RULES: &[Rule] = &[
         .layers(|bb, _| Layer::Own(bnum(bb.get("count"), 0.))),
     rule("SERVER_ADD_BOND", &["count", "check_count"], &["bond"], &[SAME_ROW]).reads_desc("require_active_of + sibling description equality")
         .layers(|bb, s| Layer::Listed { bonds: ids(s.get("bond")), count: bnum(bb.get("count"), 0.) }),
-    rule("SERVER_ADD_BOND_METHOD", &["multi", "max"], &["bond"], &[METHOD]).reads_desc("require_active_of")
+    rule("SERVER_ADD_BOND_METHOD", &["multi", "max"], &["bond"], &[METHOD]).requires_string("add_method").reads_desc("require_active_of")
         .layers(|bb, s| Layer::Scaled {
             bonds: ids(s.get("bond")),
             method: Method::parse(s["add_method"].as_str().unwrap_or("")),

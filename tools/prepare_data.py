@@ -58,6 +58,26 @@ def copy(src, dst):
     shutil.copyfile(src, dst)
 
 
+def checked_loadout(repo, chess, loadout):
+    # Both exporters can hash a rejected input while using default skills.
+    script = """
+        import { readFileSync } from 'node:fs';
+        import { checkLoadout } from './shared/protocol.js';
+        const [chess, entries] = process.argv.slice(1).map(p => JSON.parse(readFileSync(p, 'utf8')));
+        const result = checkLoadout(entries, id => chess[id]);
+        if (!result.ok) {
+            console.error(result.detail);
+            process.exit(1);
+        }
+        console.log(JSON.stringify(result.loadout));
+    """
+    result = subprocess.run(['node', '--input-type=module', '-e', script,
+                             chess.resolve(), loadout.resolve()], cwd=repo, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f'Loadout validation failed: {result.stderr.strip()}')
+    return json.loads(result.stdout)
+
+
 def build(source, alpha, repo, out):
     def git(*args):
         return subprocess.check_output(['git', '-C', repo, *args]).strip().decode()
@@ -70,7 +90,8 @@ def build(source, alpha, repo, out):
         copy(repo / rel / name, out / GAME / name)
     for name in INPUTS:
         copy(source / name, out / name)
-    copy(source / LOADOUT, out / ECON / 'loadout.json')
+    expected = checked_loadout(repo, out / GAME / 'chess.json', out / LOADOUT)
+    copy(out / LOADOUT, out / ECON / 'loadout.json')
     for model in (source / 'models').glob('*.genrs'):
         copy(model, out / 'models' / model.name)
     if (source / 'NOTICE.md').is_file():
@@ -95,8 +116,11 @@ def build(source, alpha, repo, out):
         (out / name).unlink()
     (out / 'engine/tools').rmdir()
     for name in (TABLES, SIM):
-        if json.loads((out / name).read_bytes())['loadoutSha'] != digest(out / LOADOUT):
+        export = json.loads((out / name).read_bytes())
+        if export['loadoutSha'] != digest(out / LOADOUT):
             raise ValueError(f'Loadout mismatch in {name}')
+        if name == TABLES and export.get('loadout') != expected:
+            raise ValueError(f'Applied loadout mismatch in {name}')
     (out / 'reference.json').write_text(json.dumps(fingerprint(out), indent=2) + '\n')
 
 
