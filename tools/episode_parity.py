@@ -17,6 +17,7 @@ import argparse
 from collections import Counter
 import gzip
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -131,10 +132,13 @@ def require(expected, actual, label):
         raise ValueError(difference(expected, actual, label))
 
 
-def play(env, case, expected):
+def play(env, case, expected, *, placements, baseline_placements):
     rng = random.Random(f"{case['band']}-{case['seed']}")
     args = {k: case[k] for k in ('band', 'seed', 'core', 'start')}
-    obs, game = env.reset(**args, placement='builtin')
+    # Before the placement API, clearing ECON_GEN_RS before pool creation
+    # selected the same initial layout. Don't catch reset errors as API probes.
+    policy = {'placement': 'builtin'} if placements else {}
+    obs, game = env.reset(**args, **policy)
     steps, used, saved = [], Counter(), None
     rd = None
     while obs is not None:
@@ -167,8 +171,10 @@ def play(env, case, expected):
             require(expected['steps'][i], step, label)
         steps.append(step)
         obs, game = env.step(index)
-    if not game['rounds'] or not game['placements'] or not game['result']:
-        raise ValueError('missing round details, placements or final result')
+    if not game['rounds'] or not game['result']:
+        raise ValueError('missing round details or final result')
+    if placements and not game.get('placements'):
+        raise ValueError('missing placements')
     if case.get('leader'):
         require([14, 15], [r['r'] for r in game['rounds']], 'leader rounds')
         require(15, game['result']['round'], 'final round')
@@ -177,23 +183,26 @@ def play(env, case, expected):
     run = dict(steps=steps, game=game)
     if expected is not None:
         require(len(expected['steps']), len(steps), 'decision count')
-        require(expected['game'], game, 'game')
+        # Only omit the new field when the recorder explicitly lacked this API.
+        common = game if baseline_placements else {k: v for k, v in game.items() if k != 'placements'}
+        require(expected['game'], common, 'game')
     if case['restore']:
         if saved is None:
             raise ValueError('missing mid-prep checkpoint')
         pos, checkpoint = saved
         replay(env, env.load(checkpoint), steps[pos:], game, 'load')
-        start = env.reset(**args, placement='recorded', layouts=game['placements'])
-        run['recorded_picks'] = replay(env, start, steps, game, 'recorded')
-        if expected is not None:
-            require(expected['recorded_picks'], run['recorded_picks'], 'recorded picks')
+        if placements:
+            start = env.reset(**args, placement='recorded', layouts=game['placements'])
+            run['recorded_picks'] = replay(env, start, steps, game, 'recorded')
+            if expected is not None and baseline_placements:
+                require(expected['recorded_picks'], run['recorded_picks'], 'recorded picks')
     return run
 
 
 def strip_timing(game):
     for field in ('pickMs', 'probeMs'):
         game['result'].pop(field, None)
-    for layout in game['placements']:
+    for layout in game.get('placements', ()):
         layout.pop('ms', None)
 
 
@@ -299,8 +308,16 @@ def main():
             matrix = header.get('cases')
         if not isinstance(matrix, list) or not matrix:
             raise ValueError('baseline requires a nonempty list of cases')
+        placements = 'placement' in inspect.signature(env.reset).parameters
         if recording:
-            stream.write(json.dumps(dict(version=2, data_sha256=digests, cases=matrix)) + '\n')
+            header = dict(version=2, data_sha256=digests, cases=matrix, placements=placements)
+            stream.write(json.dumps(header) + '\n')
+        # Original v1 and v2 files always contained placements.
+        baseline_placements = header.get('placements', True)
+        if not isinstance(baseline_placements, bool):
+            raise ValueError('baseline placements must be a boolean')
+        if baseline_placements and not placements:
+            raise ValueError('baseline requires a candidate with placement replay support')
         for i, case in enumerate(matrix, 1):
             expected = None if recording else read_row(stream, f'game {i} of {len(matrix)}')
             # The pool captures the lineup flag at creation. Enable it only for the
@@ -309,7 +326,8 @@ def main():
                 os.environ.update(ECON_LINEUP14='1', ECON_LAYOUT14='1')
                 leader_env = Act3Env(args.data)
             try:
-                run = play(leader_env if case.get('leader') else env, case, expected)
+                run = play(leader_env if case.get('leader') else env, case, expected,
+                           placements=placements, baseline_placements=baseline_placements)
             except Exception as error:
                 print(f"{case['band']} seed={case['seed']} start={case['start']}: {error}", file=sys.stderr)
                 if recording:
@@ -320,7 +338,8 @@ def main():
                 stream.write(json.dumps(run, separators=(',', ':'), allow_nan=False) + '\n')
             counts['games'] += 1
             counts['rounds'] += len(run['game']['rounds'])
-            counts['restore_and_replay'] += case['restore']
+            counts['restores'] += case['restore']
+            counts['recorded_replays'] += 'recorded_picks' in run
             counts['decisions'] += len(run['steps'])
             actions.update(step['action'][0] for step in run['steps'])
         if not recording and stream.read(1):
