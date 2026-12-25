@@ -1,20 +1,8 @@
 //! Check a version's raw records before loading the rest of the simulation.
 //! Use the dispatcher's own keys and hook resolution, including timing overrides.
-use super::{
-    bnum, garrison_hooks_override, garrison_named_hook, has_garrison_handler, GARRISON_KEYS,
-};
+use super::{bnum, layers::Method, rules::RULES};
 use crate::ev::Hook;
 use serde_json::{json, Value};
-
-mod rules;
-use rules::RULES;
-
-struct Rule {
-    key: &'static str,
-    bb: &'static [&'static str],
-    strings: &'static [&'static str],
-    enums: &'static [(&'static str, &'static [&'static str])],
-}
 
 fn text_dependency(key: &str) -> Option<&'static str> {
     match key {
@@ -44,31 +32,21 @@ impl Audit {
     fn check(&mut self, id: &str, row: &Value) {
         let key = row["effectKey"].as_str().unwrap_or("");
         let event = row["eventType"].as_str().unwrap_or("");
-        if event == "IN_BATTLE" && !has_garrison_handler(key) {
-            return;
-        }
+        let rule = RULES.iter().find(|r| r.key == key);
+        if event == "IN_BATTLE" && rule.is_none() { return; }
         self.economy += 1;
         let label = format!("{id} {key}");
-        match Hook::of_garrison_event(event) {
-            None => self
-                .errors
-                .push(format!("{label}: unknown eventType {}", row["eventType"])),
-            Some(raw) => {
-                let actual = garrison_hooks_override(key).unwrap_or(raw);
-                if let Some(expected) = garrison_named_hook(key) {
-                    if expected != actual {
-                        self.errors.push(format!(
-                            "{label}: {event} dispatches to {actual:?}, expected {expected:?}"
-                        ));
-                    }
-                }
-            }
+        let hook = Hook::of_garrison_event(event);
+        if hook.is_none() {
+            self.errors.push(format!("{label}: unknown eventType {}", row["eventType"]));
         }
-        let Some(rule) = RULES.iter().find(|r| r.key == key) else {
-            self.errors
-                .push(format!("{id}: unknown effectKey {}", row["effectKey"]));
+        let Some(rule) = rule else {
+            self.errors.push(format!("{id}: unknown effectKey {}", row["effectKey"]));
             return;
         };
+        if let Err(expected) = rule.hook(hook) {
+            self.errors.push(format!("{label}: {event}, expected {expected:?}"));
+        }
         if let Some(reason) = text_dependency(key) {
             self.notes.push(format!("{label}: desc ({reason})"));
         }
@@ -93,7 +71,8 @@ impl Audit {
                     rule.bb.contains(&name) && bnum(Some(value), f64::NAN).is_finite()
                 } else if let Some(s) = value.as_str() {
                     (name == "conditionkey" && s == "character_target_inboard")
-                        || rule.strings.contains(&name)
+                        || (rule.strings.contains(&name)
+                            && (name != "add_method" || !matches!(Method::parse(s), Method::Unknown)))
                         || rule
                             .enums
                             .iter()
@@ -113,10 +92,8 @@ impl Audit {
 #[test]
 fn economy_garrisons() {
     let mut keys: Vec<_> = RULES.iter().map(|r| r.key).collect();
-    let mut handlers = GARRISON_KEYS.to_vec();
     keys.sort_unstable();
-    handlers.sort_unstable();
-    assert_eq!(keys, handlers, "audit and runtime handler sets differ");
+    assert!(keys.windows(2).all(|w| w[0] != w[1]), "duplicate handler key");
 
     let path = std::path::Path::new(&crate::data::version_dir()).join("garrisons.json");
     let table: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

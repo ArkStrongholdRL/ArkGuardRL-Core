@@ -113,6 +113,13 @@ pub struct Garrison {
     pub effect_key: String,
     pub desc: String,
     pub bb: Value,
+    pub(crate) source_event: Option<crate::ev::Hook>,
+    pub(crate) hook: Option<crate::ev::Hook>,
+    pub(crate) board_only: bool,
+    pub(crate) same_row: Option<f64>,
+    pub(crate) require_active: bool,
+    pub(crate) multiple_bonds: Vec<String>,
+    pub(crate) layer: Option<crate::effects::layers::Layer>,
 }
 
 pub struct Data {
@@ -217,7 +224,7 @@ impl Data {
         for (k, v) in jsv::js_entries(&gar_obj) {
             if !v.is_object() { continue; }
             garrison_ix.insert(k.to_string(), garrisons.len() as u16);
-            garrisons.push(Garrison { id: k.to_string(), raw: v.clone(), effect_key: jsv::str_(jsv::get(v, "effectKey")).unwrap_or("").to_string(), desc: jsv::str_(jsv::get(v, "desc")).unwrap_or("").to_string(), bb: jsv::get(v, "bb").cloned().unwrap_or(Value::Null) });
+            garrisons.push(Garrison::load(k, v));
         }
         let tok_obj = raw.get("tokens").and_then(|v| v.as_object()).cloned().unwrap_or_default();
         let token_ids: Vec<String> = jsv::js_keys(&tok_obj).into_iter().map(|s| s.to_string()).collect();
