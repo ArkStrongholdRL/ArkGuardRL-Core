@@ -322,14 +322,10 @@ pub(super) fn barrage(b: &mut Battle, e: UId, times: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::defs::SimData;
+    use crate::sim::defs::test_data;
     use serde_json::json;
 
     fn probe() -> (Battle, UId, Vec<UId>) {
-        thread_local! {
-            static DATA: Rc<SimData> = Rc::new(SimData::load(concat!(
-                env!("CARGO_MANIFEST_DIR"),"/../data/simdata_v3_1_1_diy_p1.json")));
-        }
         let units = (0..3)
             .map(|i| {
                 json!({"uid":i+1, "row":9, "col":3+i,
@@ -341,7 +337,7 @@ mod tests {
             "waveTemplate":{"routes":[route]}, "routes":[route],
             "players":[{"playerId":"test","coords":"field","units":units,"bonds":{}}],
             "spawns":[{"enemyKey":"enemy_1165_duhond","time":0,"count":1,"routeIndex":0}]});
-        let mut b = Battle::new(DATA.with(Rc::clone), &spec, 1, "test");
+        let mut b = Battle::new(test_data(), &spec, 1, "test");
         b.start();
         b.process_spawns();
         let e = b.enemies[0];

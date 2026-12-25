@@ -416,14 +416,10 @@ fn in_sleep_stun_range(b: &Battle, it: &It, target: UId) -> bool {
 #[cfg(test)]
 mod layer_tests {
     use super::*;
-    use crate::sim::{defs::SimData, status::StatusOpts, COLS};
+    use crate::sim::{defs::test_data, status::StatusOpts, COLS};
     use serde_json::json;
 
     fn scene() -> (Battle, UId, UId) {
-        thread_local! {
-            static DATA: Rc<SimData> = Rc::new(SimData::load(concat!(
-                env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
-        }
         let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
         let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
             "waveTemplate":{"routes":[route]}, "routes":[route],
@@ -431,7 +427,7 @@ mod layer_tests {
                 {"uid":1,"row":9,"col":2,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1}
             ]}],
             "spawns":[{"enemyKey":"enemy_1165_duhond","time":0,"count":1,"routeIndex":0}]});
-        let mut b = Battle::new(DATA.with(Rc::clone), &spec, 1, "test");
+        let mut b = Battle::new(test_data(), &spec, 1, "test");
         b.start();
         b.process_spawns();
         let (u, e) = (b.players[0].units[0], b.enemies[0]);

@@ -260,6 +260,20 @@ pub struct SimData {
     /// the whole simdata.json (shared by the process's threads)
     pub raw: Json,
 }
+
+/// Shared battle fixture for simulation tests. Typed defs use Rc and stay on the test thread.
+#[cfg(test)]
+pub(super) fn test_data() -> Rc<SimData> {
+    thread_local! {
+        static DATA: Rc<SimData> = {
+            let path = std::env::var("SH_SIMDATA").ok().filter(|p| !p.is_empty())
+                .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json").into());
+            Rc::new(SimData::load(&path))
+        };
+    }
+    DATA.with(Rc::clone)
+}
+
 /// a pick / loadout field in a DataSource cache key (`${v ?? ''}`)
 fn key_part(v: Option<&Value>) -> String {
     match v { None | Some(Value::Null) => String::new(), Some(Value::String(s)) => s.clone(), Some(Value::Number(n)) => n.as_i64().map(|i| i.to_string()).unwrap_or_else(|| crate::jsmath::num_to_string(n.as_f64().unwrap_or(f64::NAN))), Some(Value::Bool(b)) => b.to_string(), Some(o) => o.to_string() }
