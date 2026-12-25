@@ -157,7 +157,8 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
         if let Some(c) = d.cid(id).or_else(own) { return Ok((Kind::Chess, c, d.ch(c).price.unwrap_or(0.0))); }
         d.iid(id).map(|i| (Kind::Item, i, d.it(i).price.unwrap_or(0.0))).ok_or_else(|| format!("start: unknown piece {}", x))
     };
-    if let Some(recorded) = v.get("shop").and_then(|sh| sh.get("slots")).and_then(Value::as_array) {
+    let recorded_slots = v.get("shop").and_then(|sh| sh.get("slots")).and_then(Value::as_array);
+    if let Some(recorded) = recorded_slots {
         let (chess, items) = d.shop_slots(g.shop.level);
         g.shop.layout = Some((chess as usize, items as usize));
         let mut slots = vec![];
@@ -175,6 +176,11 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
     }
     if let Some(sh) = v.get("shop") {
         g.shop.frozen = sh.get("frozen").and_then(|x| x.as_bool()).unwrap_or(false);
+        if recorded_slots.is_none() {
+            for slot in g.shop.slots.iter_mut().flatten() {
+                if !slot.sold { slot.frozen = g.shop.frozen; }
+            }
+        }
         g.shop.free_refreshes = sh.get("freeRefreshes").and_then(|x| x.as_i64()).unwrap_or(0);
         if let Some(x) = num(sh, "upgradePrice") { g.shop.upgrade_price = x; }
     }
@@ -268,6 +274,7 @@ mod tests {
         for seed in [1, 2] {
             let (origin, mut first) = play(seed, None, json!({
                 "round": 4, "mid": true, "keep": true, "level": 4, "disabled": ["yanShip"],
+                "shop": {"frozen": true},
                 "pieces": [{"id": "chess_char_4_03_a", "at": "field"}], "st": {"refreshes": 3}
             }));
             assert_eq!(core_mask(&first), 0b11_1111_1110);
@@ -279,6 +286,8 @@ mod tests {
             let (_, mut loaded) = play(seed, Some(origin), json!({"seed": 7}));
             reseed(&mut first, 7);
             assert_eq!(loaded.state_json(&sh.tabs), first.state_json(&sh.tabs));
+            first.ps_end_prep();
+            assert_eq!(first.shop.slots.iter().flatten().count(), 6);
         }
     }
 }
