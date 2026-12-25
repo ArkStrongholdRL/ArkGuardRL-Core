@@ -66,19 +66,16 @@ impl<'cfg, 'p> SeatPlacement<'cfg, 'p> {
         let r = g.round;
         // Historical search and scorer use their own seeds, pass count and
         // diagnostic format. They operate on one seat before mirroring.
-        let failure = |e: &str| json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()]);
         let mut scorer_error = None;
         if legacy {
             if let Some(pc) = self.cfg.pick.as_ref().filter(|pc| pc.all || boss) {
-                match teach::pick_noeval(g, trnd, pc) {
-                    Ok(Some(p)) => {
-                        let applied =
-                            p.changed && teach::apply_plan(g, &teach::plan_out(&p.pick), 4);
-                        picks.push(json!([r, u8::from(p.changed), u8::from(applied)]));
+                match placement::scorer_pick(g, trnd, pc) {
+                    Ok(Some((changed, applied, _))) => {
+                        picks.push(json!([r, u8::from(changed), u8::from(applied)]));
                     }
                     Ok(None) => {}
                     Err(e) => {
-                        picks.push(failure(&e));
+                        picks.push(placement::pick_failure(r, &e));
                         scorer_error = Some(e);
                     }
                 }
@@ -104,7 +101,7 @@ impl<'cfg, 'p> SeatPlacement<'cfg, 'p> {
         match result {
             Ok(Some(rec)) => picks.push(rec),
             Ok(None) => {}
-            Err(e) if legacy => picks.push(failure(&e)),
+            Err(e) if legacy => picks.push(placement::pick_failure(r, &e)),
             Err(e) => return Err(format!("round {r}: {e}")),
         }
         if matches!(self.policy, CoopPlacement::Recorded(_)) {

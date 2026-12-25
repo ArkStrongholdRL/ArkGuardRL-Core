@@ -16,6 +16,18 @@ pub fn is_leader(g: &Game) -> bool {
     round_kind(g) == Some(true)
 }
 
+pub(crate) fn scorer_pick(
+    g: &mut Game, rng: &mut teach::TeachRng, cfg: &teach::PickCfg,
+) -> Result<Option<(bool, bool, f64)>, String> {
+    let Some(p) = teach::pick_noeval(g, rng, cfg)? else { return Ok(None) };
+    let applied = p.changed && teach::apply_plan(g, &teach::plan_out(&p.pick), 4);
+    Ok(Some((p.changed, applied, p.v_pick - p.v_start)))
+}
+
+pub(crate) fn pick_failure(round: i64, error: &str) -> Value {
+    json!([round, -1, 0, 0, error.chars().take(200).collect::<String>()])
+}
+
 pub fn recorded_plans(rows: &[Value]) -> Result<BTreeMap<i64, Plan>, String> {
     let mut plans = BTreeMap::new();
     for row in rows {
