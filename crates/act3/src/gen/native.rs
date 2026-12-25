@@ -73,6 +73,61 @@ pub struct Lin { pub w: Packed, pub b: Vec<f32> }
 impl Lin { fn i(&self) -> usize { self.w.k } }
 struct Ln { g: Vec<f32>, b: Vec<f32> }
 struct Layer { ln1: Ln, qkv: Lin, out: Lin, ln2: Ln, ff1: Lin, ff2: Lin }
+
+fn read_weights(bytes: &[u8], source: &str, path: &str) -> Result<(Value, Vec<f32>), String> {
+    let hl = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+    let head = serde_json::from_slice(&bytes[16..16 + hl]).map_err(|e| format!("{} {}: header: {}", source, path, e))?;
+    let floats = bytes[16 + hl..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    Ok((head, floats))
+}
+
+/// Both bundle formats store named tensors at float offsets in a little-endian blob.
+struct Weights { source: &'static str, tensors: HashMap<String, (Vec<usize>, usize)>, floats: Vec<f32> }
+impl Weights {
+    fn new(source: &'static str, head: &Value, floats: Vec<f32>) -> Self {
+        let mut tensors = HashMap::new();
+        for t in head["tensors"].as_array().unwrap() {
+            let a = t.as_array().unwrap();
+            let name = a[0].as_str().unwrap().to_string();
+            let shape = a[1].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+            tensors.insert(name, (shape, a[2].as_u64().unwrap() as usize));
+        }
+        Self { source, tensors, floats }
+    }
+    fn get(&self, name: &str, shape: &[usize]) -> Vec<f32> {
+        let (s, off) = self.tensors.get(name).unwrap_or_else(|| panic!("{}: no tensor {}", self.source, name));
+        assert_eq!(s.as_slice(), shape, "{}: {} shape", self.source, name);
+        let n: usize = s.iter().product();
+        self.floats[*off..*off + n].to_vec()
+    }
+    fn lin(&self, name: &str, i: usize, o: usize) -> Lin {
+        Lin { w: Packed::from_oxk(&self.get(&format!("{}.weight", name), &[o, i]), o, i), b: self.get(&format!("{}.bias", name), &[o]) }
+    }
+    fn ln(&self, name: &str, n: usize) -> Ln {
+        Ln { g: self.get(&format!("{}.weight", name), &[n]), b: self.get(&format!("{}.bias", name), &[n]) }
+    }
+    fn layers(&self, nl: usize, d: usize) -> Vec<Layer> {
+        (0..nl).map(|l| {
+            let p = format!("enc.layers.{}", l);
+            Layer {
+                ln1: self.ln(&format!("{}.norm1", p), d),
+                qkv: Lin {
+                    w: Packed::from_oxk(&self.get(&format!("{}.self_attn.in_proj_weight", p), &[3 * d, d]), 3 * d, d),
+                    b: self.get(&format!("{}.self_attn.in_proj_bias", p), &[3 * d]),
+                },
+                out: self.lin(&format!("{}.self_attn.out_proj", p), d, d),
+                ln2: self.ln(&format!("{}.norm2", p), d),
+                ff1: self.lin(&format!("{}.linear1", p), d, 4 * d), ff2: self.lin(&format!("{}.linear2", p), 4 * d, d),
+            }
+        }).collect()
+    }
+    fn terrain(&self, d: usize) -> Option<Vec<f32>> {
+        let (s, _) = self.tensors.get("teremb.weight")?;
+        assert!(s.len() == 2 && s[1] == d, "{}: teremb.weight shape {:?}", self.source, s);
+        Some(self.get("teremb.weight", s))
+    }
+}
+
 struct Net {
     d: usize, heads: usize, dh: usize, fs: usize, fg: usize, fe: usize, nb: usize,
     idemb: Vec<f32>, kemb: Vec<f32>, remb: Vec<f32>, cemb: Vec<f32>, demb: Vec<f32>, clsemb: Vec<f32>, pclsemb: Vec<f32>, semb: Vec<f32>, bemb: Vec<f32>, typ: Vec<f32>,
@@ -95,47 +150,28 @@ impl GenRs {
         // SHGENRS2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it);
         // SHGENRS3: with the layer-potential input
         if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2" && &bytes[..8] != b"SHGENRS3" && &bytes[..8] != b"SHGENRS4") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
-        let hl = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-        let head: Value = serde_json::from_slice(&bytes[16..16 + hl]).map_err(|e| format!("ECON_GEN_RS {}: header: {}", path, e))?;
-        let blob = &bytes[16 + hl..];
-        let floats: Vec<f32> = blob.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let (head, floats) = read_weights(&bytes, "ECON_GEN_RS", path)?;
         let cfg = &head["cfg"];
         let u = |k: &str| cfg[k].as_u64().unwrap_or_else(|| panic!("ECON_GEN_RS: cfg.{}", k)) as usize;
         let (d, heads, dh, fs, fg, fe, nb, nl) = (u("d"), u("heads"), u("dh"), u("FS"), u("FG"), u("FE"), u("NB"), u("L"));
         if cfg["cond_start"].as_u64().unwrap_or(0) != 0 { return Err("ECON_GEN_RS: cond_start generators are not ported".into()); }
-        let mut tens: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
-        for t in head["tensors"].as_array().unwrap() {
-            let a = t.as_array().unwrap();
-            tens.insert(a[0].as_str().unwrap().to_string(), (a[1].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect(), a[2].as_u64().unwrap() as usize));
-        }
-        let get = |name: &str, shape: &[usize]| -> Vec<f32> {
-            let (s, off) = tens.get(name).unwrap_or_else(|| panic!("ECON_GEN_RS: no tensor {}", name));
-            assert_eq!(s.as_slice(), shape, "ECON_GEN_RS: {} shape", name);
-            let n: usize = s.iter().product();
-            floats[*off..*off + n].to_vec()
-        };
-        let lin = |name: &str, i: usize, o: usize| Lin { w: Packed::from_oxk(&get(&format!("{}.weight", name), &[o, i]), o, i), b: get(&format!("{}.bias", name), &[o]) };
-        let ln = |name: &str, n: usize| Ln { g: get(&format!("{}.weight", name), &[n]), b: get(&format!("{}.bias", name), &[n]) };
-        let layers = (0..nl).map(|l| {
-            let p = format!("enc.layers.{}", l);
-            Layer { ln1: ln(&format!("{}.norm1", p), d), qkv: Lin { w: Packed::from_oxk(&get(&format!("{}.self_attn.in_proj_weight", p), &[3 * d, d]), 3 * d, d), b: get(&format!("{}.self_attn.in_proj_bias", p), &[3 * d]) },
-                out: lin(&format!("{}.self_attn.out_proj", p), d, d), ln2: ln(&format!("{}.norm2", p), d), ff1: lin(&format!("{}.linear1", p), d, 4 * d), ff2: lin(&format!("{}.linear2", p), 4 * d, d) }
-        }).collect();
+        let w = Weights::new("ECON_GEN_RS", &head, floats);
+        let layers = w.layers(nl, d);
         let pin = 32 + fs + 8 + 8 + 1 + 16 + 16 + 8 + GEO;
         let net = Net { d, heads, dh, fs, fg, fe, nb,
-            idemb: get("idemb.weight", &[nb, 32]), kemb: get("kemb.weight", &[4, 8]), remb: get("remb.weight", &[NR as usize + 1, 16]), cemb: get("cemb.weight", &[NC as usize + 1, 16]),
-            demb: get("demb.weight", &[5, 8]), clsemb: get("clsemb.weight", &[3, 8]), pclsemb: get("pclsemb.weight", &[3, 8]), semb: get("semb.weight", &[16, 16]), bemb: get("bemb.weight", &[20, 16]),
-            typ: get("typ.weight", &[3, d]),
-            piece_in: (lin("piece_in.0", pin, d), lin("piece_in.2", d, d)), tile_in: (lin("tile_in.0", 46, d), lin("tile_in.2", d, d)),
-            glob_in: (lin("glob_in.0", fg + fe + 16 + 16 + 2, d), lin("glob_in.2", d, d)), layers, norm: ln("norm", d),
-            piece_head: (lin("piece_head.0", 2 * d, d), lin("piece_head.2", d, 1)),
-            pu: lin("pu", d, dh), tv: lin("tv", d, dh), gg: lin("gg", GEO + 2, dh), dd: get("dd.weight", &[4, dh]), fr: lin("fr", d, dh), bh: lin("bh", d, dh), gc: lin("gc", d, dh),
-            ph_ln: ln("place_head.0", dh), ph2: lin("place_head.2", dh, dh), ph4: lin("place_head.4", dh, 1),
-            teremb: tens.get("teremb.weight").map(|(s, _)| s.clone()).map(|s| { assert!(s.len() == 2 && s[1] == d, "ECON_GEN_RS: teremb.weight shape {:?}", s); get("teremb.weight", &s) }),
-            lpg: if tens.contains_key("lpg.weight") { Some(Packed::from_oxk(&get("lpg.weight", &[dh, 2]), dh, 2)) } else { None },
-            lpp: if tens.contains_key("lpp.weight") { Some(Packed::from_oxk(&get("lpp.weight", &[d, 4]), d, 4)) } else { None },
-            sumemb: if tens.contains_key("sumemb.weight") { Some(get("sumemb.weight", &[SUMMON_ROWS, d])) } else { None },
-            gate: if tens.contains_key("gate.weight") { Some(lin("gate", 2 * d, 1)) } else { None } };
+            idemb: w.get("idemb.weight", &[nb, 32]), kemb: w.get("kemb.weight", &[4, 8]), remb: w.get("remb.weight", &[NR as usize + 1, 16]), cemb: w.get("cemb.weight", &[NC as usize + 1, 16]),
+            demb: w.get("demb.weight", &[5, 8]), clsemb: w.get("clsemb.weight", &[3, 8]), pclsemb: w.get("pclsemb.weight", &[3, 8]), semb: w.get("semb.weight", &[16, 16]), bemb: w.get("bemb.weight", &[20, 16]),
+            typ: w.get("typ.weight", &[3, d]),
+            piece_in: (w.lin("piece_in.0", pin, d), w.lin("piece_in.2", d, d)), tile_in: (w.lin("tile_in.0", 46, d), w.lin("tile_in.2", d, d)),
+            glob_in: (w.lin("glob_in.0", fg + fe + 16 + 16 + 2, d), w.lin("glob_in.2", d, d)), layers, norm: w.ln("norm", d),
+            piece_head: (w.lin("piece_head.0", 2 * d, d), w.lin("piece_head.2", d, 1)),
+            pu: w.lin("pu", d, dh), tv: w.lin("tv", d, dh), gg: w.lin("gg", GEO + 2, dh), dd: w.get("dd.weight", &[4, dh]), fr: w.lin("fr", d, dh), bh: w.lin("bh", d, dh), gc: w.lin("gc", d, dh),
+            ph_ln: w.ln("place_head.0", dh), ph2: w.lin("place_head.2", dh, dh), ph4: w.lin("place_head.4", dh, 1),
+            teremb: w.terrain(d),
+            lpg: if w.tensors.contains_key("lpg.weight") { Some(Packed::from_oxk(&w.get("lpg.weight", &[dh, 2]), dh, 2)) } else { None },
+            lpp: if w.tensors.contains_key("lpp.weight") { Some(Packed::from_oxk(&w.get("lpp.weight", &[d, 4]), d, 4)) } else { None },
+            sumemb: if w.tensors.contains_key("sumemb.weight") { Some(w.get("sumemb.weight", &[SUMMON_ROWS, d])) } else { None },
+            gate: if w.tensors.contains_key("gate.weight") { Some(w.lin("gate", 2 * d, 1)) } else { None } };
         if net.sumemb.is_some() != net.gate.is_some() { return Err(format!("ECON_GEN_RS {}: sumemb.weight and gate go together", path)); }
         if net.lpg.is_some() != net.lpp.is_some() { return Err(format!("ECON_GEN_RS {}: lpg.weight and lpp.weight go together", path)); }
         let t = &head["tab"];
@@ -548,6 +584,46 @@ unsafe fn log_norm<I: Isa>(xs: &[f32]) -> (f32, f32) {
     (m, ((s as f32) as f64).ln() as f32)
 }
 
+/// Both networks use the same pre-norm attention and ReLU blocks.
+/// Only the generator normalizes their final output.
+#[inline(always)]
+unsafe fn encode_layers<I: Isa>(x: &mut [f32], nn: usize, d: usize, nh: usize, layers: &[Layer]) {
+    let hd = d / nh;
+    let inv = (1.0f64 / (hd as f32).sqrt() as f64) as f32;
+    let mut a = vec![0f32; nn * d];
+    let mut qkv = vec![0f32; nn * 3 * d];
+    let mut ctxv = vec![0f32; nn * d];
+    let mut o = vec![0f32; nn * d];
+    let mut ff = vec![0f32; nn * 4 * d];
+    let (mut qh, mut kt, mut vh, mut sc, mut ch) = (vec![0f32; nn * hd], vec![0f32; hd * nn], vec![0f32; nn * hd], vec![0f32; nn * nn], vec![0f32; nn * hd]);
+    for l in layers {
+        layer_norm(x, nn, &l.ln1, &mut a);
+        I::gemm(&a, nn, &l.qkv.w, Some(&l.qkv.b), &mut qkv);
+        for h in 0..nh {
+            for t in 0..nn {
+                for e in 0..hd {
+                    qh[t * hd + e] = qkv[t * 3 * d + h * hd + e] * inv;
+                    kt[e * nn + t] = qkv[t * 3 * d + d + h * hd + e];
+                    vh[t * hd + e] = qkv[t * 3 * d + 2 * d + h * hd + e];
+                }
+            }
+            let kp = Packed::from_kxo(&kt, hd, nn);
+            I::gemm(&qh, nn, &kp, None, &mut sc);
+            for t in 0..nn { softmax_row::<I>(&mut sc[t * nn..(t + 1) * nn]); }
+            let vp = Packed::from_kxo(&vh, nn, hd);
+            I::gemm(&sc, nn, &vp, None, &mut ch);
+            for t in 0..nn { ctxv[t * d + h * hd..t * d + (h + 1) * hd].copy_from_slice(&ch[t * hd..(t + 1) * hd]); }
+        }
+        I::gemm(&ctxv, nn, &l.out.w, Some(&l.out.b), &mut o);
+        for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
+        layer_norm(x, nn, &l.ln2, &mut a);
+        I::gemm(&a, nn, &l.ff1.w, Some(&l.ff1.b), &mut ff);
+        for v in ff.iter_mut() { if *v < 0.0 { *v = 0.0; } }
+        I::gemm(&ff, nn, &l.ff2.w, Some(&l.ff2.b), &mut o);
+        for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // the model (model.Generator.forward + policy.step_dists), one decoding sequence
 
@@ -739,41 +815,7 @@ impl GenRs {
             let ty = if t == 0 { 0 } else if t <= sn { 1 } else { 2 };
             for (v, w) in x[t * d..(t + 1) * d].iter_mut().zip(&n.typ[ty * d..(ty + 1) * d]) { *v += *w; }
         }
-        // encoder (pre-norm layers, ReLU feed-forward), then the final norm
-        let (hd, nh) = (d / n.heads, n.heads);
-        let inv = (1.0f64 / (hd as f32).sqrt() as f64) as f32;
-        let mut a = vec![0f32; nn * d];
-        let mut qkv = vec![0f32; nn * 3 * d];
-        let mut ctxv = vec![0f32; nn * d];
-        let mut o = vec![0f32; nn * d];
-        let mut ff = vec![0f32; nn * 4 * d];
-        let (mut qh, mut kt, mut vh, mut sc, mut ch) = (vec![0f32; nn * hd], vec![0f32; hd * nn], vec![0f32; nn * hd], vec![0f32; nn * nn], vec![0f32; nn * hd]);
-        for l in &n.layers {
-            layer_norm(&x, nn, &l.ln1, &mut a);
-            I::gemm(&a, nn, &l.qkv.w, Some(&l.qkv.b), &mut qkv);
-            for h in 0..nh {
-                for t in 0..nn {
-                    for e in 0..hd {
-                        qh[t * hd + e] = qkv[t * 3 * d + h * hd + e] * inv;
-                        kt[e * nn + t] = qkv[t * 3 * d + d + h * hd + e];
-                        vh[t * hd + e] = qkv[t * 3 * d + 2 * d + h * hd + e];
-                    }
-                }
-                let kp = Packed::from_kxo(&kt, hd, nn);
-                I::gemm(&qh, nn, &kp, None, &mut sc);
-                for t in 0..nn { softmax_row::<I>(&mut sc[t * nn..(t + 1) * nn]); }
-                let vp = Packed::from_kxo(&vh, nn, hd);
-                I::gemm(&sc, nn, &vp, None, &mut ch);
-                for t in 0..nn { ctxv[t * d + h * hd..t * d + (h + 1) * hd].copy_from_slice(&ch[t * hd..(t + 1) * hd]); }
-            }
-            I::gemm(&ctxv, nn, &l.out.w, Some(&l.out.b), &mut o);
-            for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
-            layer_norm(&x, nn, &l.ln2, &mut a);
-            I::gemm(&a, nn, &l.ff1.w, Some(&l.ff1.b), &mut ff);
-            for v in ff.iter_mut() { if *v < 0.0 { *v = 0.0; } }
-            I::gemm(&ff, nn, &l.ff2.w, Some(&l.ff2.b), &mut o);
-            for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
-        }
+        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers);
         let mut h = vec![0f32; nn * d];
         layer_norm(&x, nn, &n.norm, &mut h);
         let hg = &h[..d];
@@ -1156,39 +1198,21 @@ impl ScorerRs {
         let bytes = std::fs::read(path).map_err(|e| format!("ECON_GEN_SCORER {}: {}", path, e))?;
         // SHSCORE2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it)
         if bytes.len() < 16 || (&bytes[..8] != b"SHSCORE1" && &bytes[..8] != b"SHSCORE2") { return Err(format!("ECON_GEN_SCORER {}: not an export_scorer_rs.py bundle", path)); }
-        let hl = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-        let head: Value = serde_json::from_slice(&bytes[16..16 + hl]).map_err(|e| format!("ECON_GEN_SCORER {}: header: {}", path, e))?;
-        let floats: Vec<f32> = bytes[16 + hl..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let (head, floats) = read_weights(&bytes, "ECON_GEN_SCORER", path)?;
         let cfg = &head["cfg"];
         let u = |k: &str| cfg[k].as_u64().unwrap_or_else(|| panic!("ECON_GEN_SCORER: cfg.{}", k)) as usize;
         let (d, nl, heads, nb, fs, fg, fe) = (u("d"), u("L"), u("heads"), u("nb"), u("FS"), u("FG"), u("FE"));
         if u("G") != G { return Err("ECON_GEN_SCORER: board size".into()); }
-        let mut tens: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
-        for t in head["tensors"].as_array().unwrap() {
-            let a = t.as_array().unwrap();
-            tens.insert(a[0].as_str().unwrap().to_string(), (a[1].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect(), a[2].as_u64().unwrap() as usize));
-        }
-        let get = |name: &str, shape: &[usize]| -> Vec<f32> {
-            let (s, off) = tens.get(name).unwrap_or_else(|| panic!("ECON_GEN_SCORER: no tensor {}", name));
-            assert_eq!(s.as_slice(), shape, "ECON_GEN_SCORER: {} shape", name);
-            let n: usize = s.iter().product();
-            floats[*off..*off + n].to_vec()
-        };
-        let lin = |name: &str, i: usize, o: usize| Lin { w: Packed::from_oxk(&get(&format!("{}.weight", name), &[o, i]), o, i), b: get(&format!("{}.bias", name), &[o]) };
-        let ln = |name: &str, n: usize| Ln { g: get(&format!("{}.weight", name), &[n]), b: get(&format!("{}.bias", name), &[n]) };
-        let layers = (0..nl).map(|l| {
-            let p = format!("enc.layers.{}", l);
-            Layer { ln1: ln(&format!("{}.norm1", p), d), qkv: Lin { w: Packed::from_oxk(&get(&format!("{}.self_attn.in_proj_weight", p), &[3 * d, d]), 3 * d, d), b: get(&format!("{}.self_attn.in_proj_bias", p), &[3 * d]) },
-                out: lin(&format!("{}.self_attn.out_proj", p), d, d), ln2: ln(&format!("{}.norm2", p), d), ff1: lin(&format!("{}.linear1", p), d, 4 * d), ff2: lin(&format!("{}.linear2", p), 4 * d, d) }
-        }).collect();
+        let w = Weights::new("ECON_GEN_SCORER", &head, floats);
+        let layers = w.layers(nl, d);
         let tin = 32 + fs + 16 + 4 + 1 + GEO + 2 * (32 + fs);
         let ysv: Vec<f32> = cfg["YS"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap() as f32).collect()).unwrap_or_else(|| vec![10.0, 20.0, 10.0, 50.0]);
         let net = ScNet { d, heads, nb, fs, fg, fe,
-            idemb: get("idemb.weight", &[nb, 32]), temb: get("temb.weight", &[G + 1, 16]), demb: get("demb.weight", &[4, 4]), semb: get("semb.weight", &[16, 16]), bemb: get("bemb.weight", &[20, 16]),
-            tok: (lin("tok.0", tin, d), lin("tok.2", d, d)), glob: (lin("glob.0", fg + fe + 32, d), lin("glob.2", d, d)), layers,
-            head_n: (lin("head_n.0", 2 * d, d), lin("head_n.2", d, 4)), head_b: (lin("head_b.0", 2 * d, d), lin("head_b.2", d, 3)),
+            idemb: w.get("idemb.weight", &[nb, 32]), temb: w.get("temb.weight", &[G + 1, 16]), demb: w.get("demb.weight", &[4, 4]), semb: w.get("semb.weight", &[16, 16]), bemb: w.get("bemb.weight", &[20, 16]),
+            tok: (w.lin("tok.0", tin, d), w.lin("tok.2", d, d)), glob: (w.lin("glob.0", fg + fe + 32, d), w.lin("glob.2", d, d)), layers,
+            head_n: (w.lin("head_n.0", 2 * d, d), w.lin("head_n.2", d, 4)), head_b: (w.lin("head_b.0", 2 * d, d), w.lin("head_b.2", d, 3)),
             ys: [ysv[0], ysv[1], ysv[2], ysv[3]], lam: cfg["LAM"].as_f64().unwrap_or(0.5) as f32, leader_w: cfg["LEADER_W"].as_f64().unwrap_or(0.2) as f32,
-            teremb: tens.get("teremb.weight").map(|(s, _)| s.clone()).map(|s| { assert!(s.len() == 2 && s[1] == d, "ECON_GEN_SCORER: teremb.weight shape {:?}", s); get("teremb.weight", &s) }),
+            teremb: w.terrain(d),
             ter_stages: vec![], ter: vec![] };
         let mut net = net;
         if let Some(te) = &net.teremb {
@@ -1313,42 +1337,8 @@ impl ScorerRs {
             I::gelu(&mut g1);
             I::gemm(&g1, 1, &n.glob.1.w, Some(&n.glob.1.b), &mut x[..d]);
         }
-        // encoder: pre-norm layers, ReLU feed-forward, no final norm (nn.TransformerEncoder without norm); padding slots are
-        // left out (their keys are masked in torch)
-        let (hd, nh) = (d / n.heads, n.heads);
-        let inv = (1.0f64 / (hd as f32).sqrt() as f64) as f32;
-        let mut a = vec![0f32; nn * d];
-        let mut qkv = vec![0f32; nn * 3 * d];
-        let mut ctxv = vec![0f32; nn * d];
-        let mut o = vec![0f32; nn * d];
-        let mut ff = vec![0f32; nn * 4 * d];
-        let (mut qh, mut kt, mut vh, mut sc, mut ch) = (vec![0f32; nn * hd], vec![0f32; hd * nn], vec![0f32; nn * hd], vec![0f32; nn * nn], vec![0f32; nn * hd]);
-        for l in &n.layers {
-            layer_norm(&x, nn, &l.ln1, &mut a);
-            I::gemm(&a, nn, &l.qkv.w, Some(&l.qkv.b), &mut qkv);
-            for h in 0..nh {
-                for t in 0..nn {
-                    for e in 0..hd {
-                        qh[t * hd + e] = qkv[t * 3 * d + h * hd + e] * inv;
-                        kt[e * nn + t] = qkv[t * 3 * d + d + h * hd + e];
-                        vh[t * hd + e] = qkv[t * 3 * d + 2 * d + h * hd + e];
-                    }
-                }
-                let kp = Packed::from_kxo(&kt, hd, nn);
-                I::gemm(&qh, nn, &kp, None, &mut sc);
-                for t in 0..nn { softmax_row::<I>(&mut sc[t * nn..(t + 1) * nn]); }
-                let vp = Packed::from_kxo(&vh, nn, hd);
-                I::gemm(&sc, nn, &vp, None, &mut ch);
-                for t in 0..nn { ctxv[t * d + h * hd..t * d + (h + 1) * hd].copy_from_slice(&ch[t * hd..(t + 1) * hd]); }
-            }
-            I::gemm(&ctxv, nn, &l.out.w, Some(&l.out.b), &mut o);
-            for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
-            layer_norm(&x, nn, &l.ln2, &mut a);
-            I::gemm(&a, nn, &l.ff1.w, Some(&l.ff1.b), &mut ff);
-            for v in ff.iter_mut() { if *v < 0.0 { *v = 0.0; } }
-            I::gemm(&ff, nn, &l.ff2.w, Some(&l.ff2.b), &mut o);
-            for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
-        }
+        // Padding slots are omitted (their keys are masked in torch).
+        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers);
         // pooled: the global token and the mean over the slots on the board
         let mut pooled = vec![0f32; 2 * d];
         pooled[..d].copy_from_slice(&x[..d]);

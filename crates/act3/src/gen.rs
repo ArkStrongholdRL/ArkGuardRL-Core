@@ -541,16 +541,17 @@ impl Tab {
         }
         Some(plan)
     }
-    /// online.plan_legal: None when the plan passes the evaluator's checks (but the 指令 marks), else the reason
-    /// online._plan_legal_sm: a state with "summons" — the operators exactly once; a board summon at most once, a stack at most
-    /// once per copy, each where its class and its summoner's range (at the summoner's planned place) allow
-    fn plan_legal_sm(&self, s: &Value, plan: &[Value]) -> Option<String> {
+    /// With explicit summon metadata a plan may return board summons or split stacks.
+    /// Older inputs must keep every piece and infer owners from the original board.
+    fn plan_legal(&self, s: &Value, plan: &[Value]) -> Option<String> {
+        let summons = s.get("summons").filter(|v| !v.is_null());
         let pieces = s["pieces"].as_array()?;
         let board: Vec<(String, &Value)> = pieces.iter().filter(|p| at_of(p).is_some()).map(|p| (uid_str(p), p)).collect();
         let bget = |u: &str| board.iter().rev().find(|x| x.0 == u).map(|x| x.1);
         let dm: HashMap<String, String> = s["deployMap"].as_array()?.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str()?.to_string()))).collect();
         let ops: Vec<&String> = board.iter().filter(|x| !is_kind(x.1)).map(|x| &x.0).collect();
-        let sm: Vec<(String, &Value)> = s["summons"].as_array()?.iter().map(|m| (m.get("uid").map(vstr).unwrap_or_default(), m)).collect();
+        let stacks = match summons { Some(v) => v.as_array()?.as_slice(), None => &[] };
+        let sm: Vec<(String, &Value)> = stacks.iter().map(|m| (m.get("uid").map(vstr).unwrap_or_default(), m)).collect();
         let sget = |u: &str| sm.iter().rev().find(|x| x.0 == u).map(|x| x.1);
         let own_of = |u: &str| sget(u).and_then(|m| m.get("own")).map(vstr).unwrap_or_else(|| "None".into());
         let (mut used, mut occ): (Vec<(String, usize)>, Vec<String>) = (vec![], vec![]);
@@ -573,24 +574,30 @@ impl Tab {
             if di(&d).is_none() { return Some(format!("bad dir {}", d)); }
             match used.iter_mut().find(|x| x.0 == u) { Some(x) => x.1 += 1, None => used.push((u.clone(), 1)) }
             occ.push(k.clone());
-            if on { wh.retain(|x| x.0 != u); wh.push((u, k, d)); }
+            if on { wh.push((u, k, d)); }
         }
         for (u, p) in &board {
             if used.iter().any(|x| &x.0 == u) { continue; }
-            if pstr(p, "kind") == Some("token") && ops.contains(&&own_of(u)) { continue; }
+            if summons.is_some() && pstr(p, "kind") == Some("token") && ops.contains(&&own_of(u)) { continue; }
             return Some("missing pieces".into());
         }
         for e in plan {
             let u = vstr(&e[0]);
             let k = e[1].as_str().unwrap_or("");
-            let tok = json!({ "id": sget(&u).and_then(|m| pstr(m, "id")).unwrap_or(""), "kind": "token" });
-            let p = bget(&u).unwrap_or(&tok);
+            let token;
+            let p = match bget(&u) {
+                Some(piece) => piece,
+                None => {
+                    token = json!({ "id": sget(&u).and_then(|m| pstr(m, "id")).unwrap_or(""), "kind": "token" });
+                    &token
+                }
+            };
             if is_kind(p) && pstr(p, "kind") != Some("token") { continue; }
             let pl = self.piece_place(p);
             let t = match dm.get(k) { None => return Some(format!("{} off the deploy map at {}", u, k)), Some(t) => t };
             if pl == "melee" && t != "melee" { return Some(format!("{} melee on {}", u, k)); }
             if pl == "high" && t == "melee" { return Some(format!("{} high on {}", u, k)); }
-            if pstr(p, "kind") != Some("token") { continue; }
+            if summons.is_none() || pstr(p, "kind") != Some("token") { continue; }
             let tid = pstr(p, "id").unwrap_or("");
             let own = own_of(&u);
             let (inside, outside) = (self.tok_inside.contains(tid), self.tok_outside.contains(tid));
@@ -599,38 +606,7 @@ impl Tab {
             let oid = bget(&own).and_then(|o| pstr(o, "id")).unwrap_or("");
             if self.owner_cells(oid, tid, r, c, &w.2).contains(&(tr, tc)) != inside { return Some(format!("summon {} out of its owner's range rule", u)); }
         }
-        None
-    }
-    fn plan_legal(&self, s: &Value, plan: &[Value]) -> Option<String> {
-        if s.get("summons").map(|x| !x.is_null()).unwrap_or(false) { return self.plan_legal_sm(s, plan); }
-        let pieces = s["pieces"].as_array()?;
-        let by: Vec<(String, usize)> = pieces.iter().enumerate().filter(|(_, p)| at_of(p).is_some()).map(|(i, p)| (uid_str(p), i)).collect();
-        let byi = |u: &str| by.iter().rev().find(|x| x.0 == u).map(|x| x.1);
-        let dm: HashMap<String, String> = s["deployMap"].as_array()?.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str()?.to_string()))).collect();
-        let (mut seen, mut occ): (Vec<String>, Vec<String>) = (vec![], vec![]);
-        let mut wh: Vec<(String, String, String)> = vec![];
-        for e in plan {
-            let u = vstr(&e[0]);
-            let (k, d) = (e[1].as_str().unwrap_or("").to_string(), e[2].as_str().unwrap_or("").to_string());
-            if byi(&u).is_none() { return Some(format!("{} not on the board", u)); }
-            if seen.contains(&u) { return Some(format!("{} twice", u)); }
-            if occ.contains(&k) { return Some(format!("{} taken twice", k)); }
-            if di(&d).is_none() { return Some(format!("bad dir {}", d)); }
-            seen.push(u.clone()); occ.push(k.clone());
-            wh.retain(|x| x.0 != u);
-            wh.push((u, k, d));
-        }
-        let mut su: Vec<&String> = seen.iter().collect(); su.sort(); su.dedup();
-        let mut bu: Vec<&String> = by.iter().map(|x| &x.0).collect(); bu.sort(); bu.dedup();
-        if su != bu { return Some("missing pieces".into()); }
-        for (u, k, _) in &wh {
-            let p = &pieces[byi(u).unwrap()];
-            if is_kind(p) && pstr(p, "kind") != Some("token") { continue; }
-            let pl = self.piece_place(p);
-            let t = match dm.get(k) { None => return Some(format!("{} off the deploy map at {}", u, k)), Some(t) => t };
-            if pl == "melee" && t != "melee" { return Some(format!("{} melee on {}", u, k)); }
-            if pl == "high" && t == "melee" { return Some(format!("{} high on {}", u, k)); }
-        }
+        if summons.is_some() { return None; }
         let where_ = |p: &Value| -> Option<(i32, i32, String)> { let u = uid_str(p); let w = wh.iter().find(|x| x.0 == u)?; let (r, c) = rc_of(&w.1)?; Some((r, c, w.2.clone())) };
         for (ti, own, how) in self.token_owners(pieces) {
             if how == 0 { continue; }
@@ -706,16 +682,37 @@ impl Placement {
 #[cfg(all(test, feature = "native-placement"))]
 mod tests {
     use super::native::{Pcg64, expf};
-    #[test]
-    fn coop_leader_routes_reach_local_native_geometry() {
-        use super::{geometry, json, Tab, NC};
-        // R14 boss_2 has a walk ending at (2,2) without a mirrored walk.
-        // Add a flight on the opposite side to distinguish the two channels.
-        let tab = Tab::read(&json!({
+    use super::{geometry, json, Tab, NC};
+
+    fn test_tab() -> Tab {
+        Tab::read(&json!({
             "chess": {}, "tab_chess": {}, "tab_tokens": {}, "adj_token": "",
             "basei": {}, "eki": {}, "ngk": 0, "ne": 0,
             "stages": {"test": {"3,10->2,2": [[3,10], [3,2], [2,2]]}}
-        }), false, false).unwrap();
+        }), false, false).unwrap()
+    }
+
+    #[test]
+    fn plan_checks_keep_implicit_tokens_and_allow_explicit_stacks() {
+        let tab = test_tab();
+        let mut s = json!({"deployMap":[["9,2","melee"],["9,3","melee"],["9,4","melee"]],
+            "pieces":[{"id":"op","uid":1,"at":"9,2"},{"id":"t","kind":"token","uid":2,"at":"9,3"}]});
+        let plan = [json!([1,"9,2","RIGHT"]), json!([2,"9,3","RIGHT"])];
+        assert_eq!(tab.plan_legal(&s, &plan), None);
+        assert_eq!(tab.plan_legal(&s, &plan[..1]).as_deref(), Some("missing pieces"));
+        s["summons"] = json!([{"uid":2,"id":"t","own":1,"at":"9,3"},{"uid":3,"id":"t","own":1,"n":2}]);
+        assert_eq!(tab.plan_legal(&s, &plan[..1]), None);
+        let split = [plan[0].clone(), json!([3,"9,3","RIGHT"]), json!([3,"9,4","RIGHT"])];
+        assert_eq!(tab.plan_legal(&s, &split), None);
+        s["summons"][1]["n"] = json!(1);
+        assert_eq!(tab.plan_legal(&s, &split).as_deref(), Some("summon stack 3 has 1 copies"));
+    }
+
+    #[test]
+    fn coop_leader_routes_reach_local_native_geometry() {
+        // R14 boss_2 has a walk ending at (2,2) without a mirrored walk.
+        // Add a flight on the opposite side to distinguish the two channels.
+        let tab = test_tab();
         let mut state = json!({
             "stage": "test", "boss": true, "side": "L", "colOffset": 0,
             "deployMap": [["9,2","melee"]], "pieces": [{"uid":1,"id":"op","at":"9,2"}],
