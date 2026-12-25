@@ -12,7 +12,7 @@ use serde_json::Value;
 pub trait Seat<'d> {
     /// the chosen candidate's index
     fn choose(&mut self, g: &Game<'d>, phase: &str, tok: Toks, cands: &[Cand]) -> usize;
-    /// before anything of the round has run (after `start` was applied)
+    /// Replay origin for this round. An imported prep starts after its recorded state was applied.
     fn round_start(&mut self, s: RoundState<'d>);
 }
 
@@ -58,6 +58,14 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
         let mut off = vec![];
         for b in a { let b = b.as_str().and_then(|b| d.bid(b)).ok_or_else(|| format!("start.disabled: unknown bond {}", b))?; if !g.static_inactive_bonds.contains(&b) { off.push(b); } }
         off.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
+        off.dedup();
+        // An explicit ban list replaces the briefing draw. The selected group also feeds core_mask.
+        if g.bond_choice.is_some() {
+            let (active, banned) = crate::pool::eligible_bonds(d)
+                .filter(|&b| d.bond(b).is_core && !g.static_inactive_bonds.contains(&b))
+                .partition(|b| !off.contains(b));
+            g.bond_choice = Some(([active, banned], Some(0)));
+        }
         g.banned_chess = crate::pool::banned_chess_for_bonds(d, &off, &g.static_inactive_bonds);
         g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
         g.disabled_bonds = off;
@@ -97,9 +105,21 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
     if let Some(n) = v.get("round").and_then(|x| x.as_i64()) {
         if !fresh && n != r { return Err(format!("start.round: the saved state is at round {}", r)); }
         if n < 1 || n > d.boss_round() { return Err(format!("start.round: 1–{}", d.boss_round())); }
-        r = n; g.preps_ended = n - 1; g.round = n - 1;
+        if fresh { r = n; g.preps_ended = n - 1; g.round = n - 1; }
     }
-    if mid(v) { return Ok(r); }
+    // ps_start_round rolls the shop. Set its level first, even when importing mid-prep.
+    if let Some(l) = v.get("level").and_then(|x| x.as_i64()) {
+        if l < 1 || l > d.max_shop_level() { return Err(format!("start.level: 1–{}", d.max_shop_level())); }
+        if g.shop.level != l {
+            g.shop.level = l;
+            g.shop.upgrade_price = d.upgrade_base(l).unwrap_or(0.0);
+            if !fresh && g.phase == Phase::Prep {
+                let (chess, items) = d.shop_slots(l);
+                g.shop.resize_slots(chess as usize, items as usize);
+            }
+        }
+    }
+    if mid(v) || (!fresh && o.keys().all(|k| matches!(k.as_str(), "round" | "seed"))) { return Ok(r); }
     let phase = std::mem::replace(&mut g.phase, Phase::Prep);
     let ready = std::mem::replace(&mut g.ready, false);
     if v.get("clear").and_then(|x| x.as_bool()) == Some(true) {
@@ -131,17 +151,17 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
         let ii = it.as_str().and_then(|s| d.iid(s)).ok_or_else(|| format!("start.items: unknown {}", it))?;
         g.acquire_item(ii, "start", true, true, false, false).ok_or_else(|| format!("start.items: {} cannot be gained", it))?;
     }
-    let (chess, items) = d.shop_slots(g.shop.level);
-    g.shop.layout = Some((chess as usize, items as usize));
     let piece = |x: &Value| -> Result<(Kind, u16, f64), String> {
         let id = x.as_str().unwrap_or("");
         let own = || g.diy.as_ref().and_then(|s| s.roster.iter().find(|p| s.cand(p).char_id == id).map(|p| p.base));
         if let Some(c) = d.cid(id).or_else(own) { return Ok((Kind::Chess, c, d.ch(c).price.unwrap_or(0.0))); }
         d.iid(id).map(|i| (Kind::Item, i, d.it(i).price.unwrap_or(0.0))).ok_or_else(|| format!("start: unknown piece {}", x))
     };
-    if let Some(sh) = v.get("shop") {
+    if let Some(recorded) = v.get("shop").and_then(|sh| sh.get("slots")).and_then(Value::as_array) {
+        let (chess, items) = d.shop_slots(g.shop.level);
+        g.shop.layout = Some((chess as usize, items as usize));
         let mut slots = vec![];
-        for x in sh.get("slots").and_then(|x| x.as_array()).into_iter().flatten() {
+        for x in recorded {
             if x.is_null() { slots.push(None); continue; }
             let (kind, id, price) = piece(x.get("id").unwrap_or(&Value::Null))?;
             let flag = |k: &str| x.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
@@ -152,6 +172,8 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
         }
         slots.resize((chess + items) as usize, None);
         g.shop.slots = slots;
+    }
+    if let Some(sh) = v.get("shop") {
         g.shop.frozen = sh.get("frozen").and_then(|x| x.as_bool()).unwrap_or(false);
         g.shop.free_refreshes = sh.get("freeRefreshes").and_then(|x| x.as_i64()).unwrap_or(0);
         if let Some(x) = num(sh, "upgradePrice") { g.shop.upgrade_price = x; }
@@ -178,12 +200,8 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
     Ok([g.rc.refreshes, g.rc.buys, g.rc.sells, steps])
 }
 
-/// level, pieces, layers, funds, LP
+/// pieces, layers, funds, LP
 fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
-    if let Some(l) = v.get("level").and_then(|x| x.as_i64()) {
-        if l < 1 || l > d.max_shop_level() { return Err(format!("start.level: 1–{}", d.max_shop_level())); }
-        g.shop.level = l; g.shop.upgrade_price = d.upgrade_base(l).unwrap_or(0.0);
-    }
     for (i, p) in v.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         let at = |e: String| format!("start.pieces[{}] {}: {}", i, id, e);
@@ -212,4 +230,55 @@ fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
     if let Some(x) = num(v, "lp") { g.lp = x; }
     g.recompute();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::econ::{cands::Act, tokens::core_mask};
+    use crate::env::{run_game_seat, Cfg, Shared};
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct Probe<'d> {
+        origin: Option<RoundState<'d>>,
+        first: Option<Game<'d>>,
+    }
+
+    impl<'d> Seat<'d> for Probe<'d> {
+        fn round_start(&mut self, s: RoundState<'d>) { self.origin.get_or_insert(s); }
+
+        fn choose(&mut self, g: &Game<'d>, _: &str, _: Toks, cands: &[Cand]) -> usize {
+            self.first.get_or_insert_with(|| g.clone());
+            cands.iter().position(|c| c.act == Act::End).unwrap_or(0)
+        }
+    }
+
+    #[test]
+    #[ignore = "requires V3_1_1 data, econ tables and loadout"]
+    fn imported_prep_replay() {
+        let sh = Shared::load(None);
+        let cfg = Cfg { real: false, diy: false, teach: None, ..Cfg::from_env(false) };
+        let play = |seed, state, start| {
+            let mut probe = Probe::default();
+            let from = From { state, start: Some(start) };
+            run_game_seat(&sh, &cfg, seed, None, None, Some(&mut probe), Some(from));
+            (probe.origin.unwrap(), probe.first.unwrap())
+        };
+        for seed in [1, 2] {
+            let (origin, mut first) = play(seed, None, json!({
+                "round": 4, "mid": true, "keep": true, "level": 4, "disabled": ["yanShip"],
+                "pieces": [{"id": "chess_char_4_03_a", "at": "field"}], "st": {"refreshes": 3}
+            }));
+            assert_eq!(core_mask(&first), 0b11_1111_1110);
+            assert_eq!(first.shop.layout, Some((5, 1)));
+            assert_eq!(first.shop.slots.len(), 6);
+            assert!(first.shop.slots[..5].iter().all(|s| s.as_ref().unwrap().kind == Kind::Chess));
+            assert_eq!(first.shop.slots[5].as_ref().unwrap().kind, Kind::Item);
+
+            let (_, mut loaded) = play(seed, Some(origin), json!({"seed": 7}));
+            reseed(&mut first, 7);
+            assert_eq!(loaded.state_json(&sh.tabs), first.state_json(&sh.tabs));
+        }
+    }
 }

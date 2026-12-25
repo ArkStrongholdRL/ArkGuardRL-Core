@@ -56,7 +56,9 @@ obs, result = env.reset(1, core="ursusShip", start={
 })
 ```
 
-`keep=True` 跳过本轮的自动重排，仍可主动上下阵。给定的格子不可部署时会报错。可用 `disabled`、`stage`、`boss` 指定新对局的禁用盟约、地图和首领。中途保存的决策点可用 `env.load(state)` 恢复。
+`keep=True` 跳过本轮的自动重排，仍可主动上下阵。给定的格子不可部署时会报错。可用 `disabled`、`stage`、`boss` 指定新对局的禁用盟约、地图和首领。传入 `disabled` 时，卡池和核心盟约观测都按录入列表生成。省略 `shop.slots` 时，商店按录入等级抽取。
+
+`env.load(state)` 恢复保存时的决策点。传入覆写参数时，普通回合回到回合开始，导入当回合回到录入的准备阶段，丢弃此后的操作。例如 `env.load(state, {"seed": 7})` 保留录入时的棋盘和商店，之后的刷新使用新种子。改动等级时，干员和装备分区各自保留原顺序，新增格留空，超出容量的格子移除。
 
 `start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
 

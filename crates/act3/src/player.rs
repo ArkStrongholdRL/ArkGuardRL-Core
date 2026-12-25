@@ -20,6 +20,19 @@ const ERR_TEMP_NOT_EMPTY: &str = "TEMP_NOT_EMPTY";
 /// board.js freeSlot: right → left
 pub fn free_slot<T>(arr: &[Option<T>]) -> Option<usize> { (0..arr.len()).rev().find(|&i| arr[i].is_none()) }
 
+impl Shop {
+    /// Keep both rows in order across level changes. Only an explicit edit can shrink a row.
+    pub(crate) fn resize_slots(&mut self, chess: usize, items: usize) {
+        if self.layout == Some((chess, items)) && self.slots.len() == chess + items { return; }
+        let split = self.layout.map_or(self.slots.len(), |(c, _)| c.min(self.slots.len()));
+        let mut equipment = self.slots.split_off(split);
+        self.slots.resize(chess, None);
+        equipment.resize(items, None);
+        self.slots.extend(equipment);
+        self.layout = Some((chess, items));
+    }
+}
+
 impl<'d> Game<'d> {
     // ================================================================ basics.js
     pub fn deploy_cap(&self) -> i64 { 1.max(self.d.deploy_cap() + self.deploy_cap_bonus).max(self.deploy_cap_min) }
@@ -796,18 +809,9 @@ impl<'d> Game<'d> {
     }
     /// _openLevelSlots
     fn open_level_slots(&mut self) {
-        let (n_chess, n_item) = self.d.shop_slots(self.shop.level);
-        let (n_chess, n_item) = (n_chess as usize, n_item as usize);
-        let old = self.shop.slots.clone();
-        let (lc, li) = self.shop.layout.unwrap_or((old.len(), 0));
-        if n_chess <= lc && n_item <= li { return; }
-        let mut chess: Vec<Option<Slot>> = old.iter().take(lc).cloned().collect();
-        let mut items: Vec<Option<Slot>> = old.iter().skip(lc).cloned().collect();
-        while chess.len() < n_chess { chess.push(None); }
-        while items.len() < n_item { items.push(None); }
-        self.shop.layout = Some((chess.len(), items.len()));
-        chess.extend(items);
-        self.shop.slots = chess;
+        let (chess, items) = self.d.shop_slots(self.shop.level);
+        let (lc, li) = self.shop.layout.unwrap_or((self.shop.slots.len(), 0));
+        self.shop.resize_slots(lc.max(chess as usize), li.max(items as usize));
     }
     /// clearUnfrozenShop
     pub fn clear_unfrozen_shop(&mut self) { for s in self.shop.slots.iter_mut() { if !matches!(s, Some(x) if x.frozen && !x.sold) { *s = None; } } }

@@ -19,11 +19,15 @@ fn sample(arr: &[BId], n: i64, rng: &mut Rng) -> Vec<BId> {
     a[..k].to_vec()
 }
 
+pub(crate) fn eligible_bonds(d: &Data) -> impl Iterator<Item = BId> + '_ {
+    d.bond_ids.iter().copied().filter(|b| d.bond(*b).weight > 0.0 && !d.mode_inactive_bonds.contains(b))
+}
+
 pub fn draw_disabled_bonds(d: &Data, rng: &mut Rng) -> Bans {
     let (n_core, n_addon) = d.bans(&d.difficulty());
     let mut static_off: Vec<BId> = d.mode_inactive_bonds.clone();
     sort_bonds(d, &mut static_off);
-    let eligible: Vec<BId> = d.bond_ids.iter().copied().filter(|b| d.bond(*b).weight > 0.0 && !d.mode_inactive_bonds.contains(b)).collect();
+    let eligible: Vec<BId> = eligible_bonds(d).collect();
     let core: Vec<BId> = eligible.iter().copied().filter(|b| d.bond(*b).is_core).collect();
     let addon: Vec<BId> = eligible.iter().copied().filter(|b| !d.bond(*b).is_core).collect();
     if d.regulation_bond_draw() {
