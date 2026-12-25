@@ -37,44 +37,62 @@ def load(source, game_data):
     return _act3
 
 
+class Placement:
+    """A placement network for `LiveEngine.layout` and `evaluate`, run by the caller.
+
+    `vocabulary`: the `tab` object of the generator's bundle, as JSON: the tables its inputs are looked up in. `decode(inputs)`
+    gets a dict of arrays (gen.rs Placement::inputs) and returns, for every slot, the index into `tiles` and the facing
+    0 to 3 (UP, RIGHT, DOWN, LEFT); `cur_t` and `cur_d` hold those of the pieces that already stand, -1 for the rest.
+    """
+
+    def __init__(self, vocabulary, decode):
+        from . import _act3
+        self._placement = _act3.Act3Placement(vocabulary, decode)
+
+
 class LiveEngine:
-    """`net`: an exported attention economy net, for `decide`. `generator`: a placement generator bundle (.genrs), for `layout`
-    and `evaluate`. The other calls need neither.
+    """The engine's answers to a state. It runs no network: `inputs` gives what a decision net reads, and `layout` and
+    `evaluate` take a `Placement`.
 
     `mode`: the match's mode, `mode_single_*` or `mode_multi_*`. Engines of one mode share its data. A call that cannot be
     answered raises RuntimeError.
     """
 
-    def __init__(self, source, game_data, net=None, generator=None, mode='mode_single_20'):
-        self._live = load(source, game_data).Act3Live(*(None if p is None else str(p) for p in (net, generator)), mode)
+    def __init__(self, source, game_data, mode='mode_single_20'):
+        self._live = load(source, game_data).Act3Live(mode)
 
-    def _ask(self, call, request):
-        return json.loads(getattr(self._live, call)(json.dumps(request)))
+    def _ask(self, call, request, *args):
+        return json.loads(getattr(self._live, call)(json.dumps(request), *args))
 
-    def decide(self, state, phase, **options):
-        """The net's choice: {value, probability, count, action}. Options are the request fields of live.rs."""
-        return self._ask('decide', dict(options, state=state, phase=phase))
+    def inputs(self, state, phase, **options):
+        """What an economy net reads and the action of each candidate: (arrays, actions). Options are the request fields of live.rs.
+
+        Arrays: tokens `ti` (int) and `tf` (float); candidates `ct`, `cy`, `ca`, `cb`, `ci`, `cd` and `ptr`. A net trained before
+        the last columns of `ti` were added reads the first ones.
+        """
+        arrays, actions = self._live.inputs(json.dumps(dict(options, state=state, phase=phase)))
+        return arrays, json.loads(actions)
 
     def placement(self, state, **options):
         """The placement generator's input for the seat."""
         return self._ask('placement', dict(options, state=state))
 
-    def layout(self, state, fill=False, **options):
-        """The generator's layout of the board: {plan: [[uid, "row,col", facing]], changed, fallback}.
+    def layout(self, state, placement, fill=False, **options):
+        """The layout of the board by `placement`: {plan: [[uid, "row,col", facing]], changed, fallback}.
 
         Without a legal layout `plan` is the board as it stands and `fallback` says why. With `fill` the board is
         completed first: benched operators take the free places, `equips` lists the [item uid, operator uid] pairs of the
         passive equipment, and `summons` the summons to field after the plan, [id, owner uid, "row,col", facing].
         """
-        return self._ask('layout', dict(options, state=state, fill=fill))
+        return self._ask('layout', dict(options, state=state, fill=fill), placement._placement)
 
-    def evaluate(self, state, actions=(), **options):
+    def evaluate(self, state, placement, actions=(), **options):
         """One simulated fight of a normal round, after buying {name: 'buy', slot} and selling {name: 'sell', uid}.
 
         {loss, leaks, funds, offers, board: [[uid, id, "row,col", facing, [equipment id]]]}: `loss` is the LP lost, `offers` the rewards the
         actions left unchosen. The board is completed as `layout` does with `fill`. The first call in a thread loads the battle data.
         """
-        return self._ask('evaluate', dict(options, state=state, actions=list(actions)))
+        return self._ask('evaluate', dict(options, state=state, actions=list(actions)), placement._placement)
 
     def preview(self, round, kinds, boss=None, bounties=(), factions=(), partial=False):
         """The round's enemies in full, from the kinds a screen names.

@@ -1,5 +1,6 @@
 //! One decision on a match that is being played elsewhere: the seat is rebuilt from what the screen shows, then goes through
-//! the same candidates, tokens and forward as a simulated match. Nothing is played on; every call starts from its own state.
+//! the same candidates and tokens as a simulated match. Nothing is played on; every call starts from its own state. The networks
+//! are the caller's: `decision` gives what the economy net reads, and `layout` / `evaluate` take the placement as a function.
 //!
 //! A request is {"state", "phase": "econ" | "offer" | "card" | "diy", "stats": {steps, buys, sells, refreshes}, "frozen",
 //! "fielded": [uid], "benched": [uid], "exclude": [item id prefix], "enemyScale": [hp, speed, atk?, attack speed bonus?]}. `state` is the harness's
@@ -7,10 +8,9 @@
 //! bandId, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
 use crate::data::Data;
 use crate::diy::{BringSt, DiyPick, ViewGuard};
-use crate::econ::{attn::{forward_toks, AttnNet, AttnWork}, cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
+use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
 use crate::game::*;
-use crate::gen::GenRs;
 use crate::jsv;
 use crate::teach::{self, Plan};
 use crate::waves::{Pick, Setup, Wave};
@@ -18,6 +18,8 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
 type Res<T> = Result<T, String>;
+/// the caller's placement: the generator's state (teach::state_of) → {"plan", "changed", "fallback"} (gen::Placement::respond)
+pub type Place<'a> = &'a dyn Fn(&Value) -> Res<Value>;
 
 /// what the screen settles for a live seat, where a simulated match would derive it
 #[derive(Clone, Copy, Debug, Default)]
@@ -432,23 +434,6 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
     Ok(Decision { tok, cands, acts })
 }
 
-/// The net's choice: {"value", "probability", "action", "count"}; the bring step ("diy") is read for its value only.
-pub fn decide(sh: &Shared, net: &AttnNet, req: &Value) -> Res<Value> {
-    let x = decision(sh, req)?;
-    let (logits, value) = forward_toks(net, &mut AttnWork::default(), &x.tok, &x.cands);
-    if !value.is_finite() || logits.iter().any(|v| !v.is_finite()) { return Err("the net's output is not finite".into()); }
-    let mut best = 0;
-    for (i, v) in logits.iter().enumerate() { if *v > logits[best] { best = i; } }
-    let sum: f64 = logits.iter().map(|v| (*v as f64 - logits[best] as f64).exp()).sum();
-    let mut out = json!({ "value": value, "probability": 1.0 / sum, "count": logits.len() });
-    if text(req, "phase") != Some("diy") { out["action"] = x.acts[best].clone(); }
-    if flag(req, "debug") {
-        out["debug"] = json!({ "ti": x.tok.i, "tf": x.tok.f, "ptr": x.tok.ptr, "logits": logits, "acts": x.acts,
-            "cands": x.cands.iter().map(|c| json!([c.t, c.a, c.b, c.i, c.y, c.dyv()])).collect::<Vec<_>>() });
-    }
-    Ok(out)
-}
-
 /// The wave the seat's field meets, as battles read it.
 fn full_wave(g: &Game) -> teach::WaveJs {
     if g.boss_wave.is_none() { return teach::normal_wave(g.d, &g.setup, g.round); }
@@ -510,17 +495,17 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
     out
 }
 
-/// The generator's greedy layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
+/// The generator's layout of the seat's board: {"plan": [[uid, "row,col", dir]], "changed", "fallback"}. When the
 /// generator has no legal layout, or the wave is unknown, the plan is the board as it stands, and `fallback` says why. With "fill" the
 /// board is completed first (`fill`): "equips" lists the [item uid, operator uid] pairs and "summons" the summons to field after
 /// the plan, [[id, owner uid, "row,col", dir]].
-pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
+pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
     let (mut g, known) = seat(sh, req)?;
     let own = &req["state"]["self"];
     let equips = if flag(req, "fill") { Some(fill(&mut g, own)) } else { None };
     // an unread enemy panel is no reason to leave the prep unfinished
-    let mut out = if known { generated(&mut g, gen, own)? } else {
+    let mut out = if known { generated(&mut g, place, own)? } else {
         let plan: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|(k, p)| json!([p.uid, key_str(*k), p.dir.unwrap_or(Dir::Right).as_str()])).collect();
         json!({ "plan": plan, "changed": false, "fallback": "no wave fits the enemies shown" })
     };
@@ -529,10 +514,9 @@ pub fn layout(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
     out["summons"] = json!(field(&mut g, &out["plan"]));
     Ok(out)
 }
-fn generated(g: &mut Game, gen: &GenRs, own: &Value) -> Res<Value> {
+fn generated(g: &mut Game, place: Place, own: &Value) -> Res<Value> {
     if g.deploy_count() == 0 { return Ok(json!({ "plan": [], "changed": false, "fallback": null })); }
-    let mut r = gen.respond(&json!({ "state": generator_state(g, own), "mode": "b" }))?;
-    Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"].take(), "fallback": r["fallback"].take() }))
+    place(&generator_state(g, own))
 }
 /// the plan on the board, then the summons that wait in hand: those now standing where they did not, as [id, owner uid, "row,col", dir].
 /// An operator just fielded brings summons the screen has yet to show, so a uid would mean nothing to the caller.
@@ -547,7 +531,7 @@ fn field(g: &mut Game, plan: &Value) -> Vec<Value> {
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
 /// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir, [equipment id]]]}. The board is completed as in
 /// `layout`.
-pub fn evaluate(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
+pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
     let mut g = known_seat(sh, req)?;
     if g.boss_wave.is_some() { return Err("a leader round has no single-seat forecast".into()); }
@@ -561,7 +545,7 @@ pub fn evaluate(sh: &Shared, gen: &GenRs, req: &Value) -> Res<Value> {
     }
     let (funds, offers, lp) = (g.funds, g.offers.len(), g.lp);
     fill(&mut g, own);
-    let plan = generated(&mut g, gen, own)?;
+    let plan = generated(&mut g, place, own)?;
     field(&mut g, &plan["plan"]);
     crate::fachain::prep_end(&mut g);
     let wave = full_wave(&g);
