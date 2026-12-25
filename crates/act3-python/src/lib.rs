@@ -12,7 +12,7 @@ use pyo3::{exceptions::{PyRuntimeError, PyValueError}, prelude::*, types::PyDict
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use stronghold_rs::econ::{cands::{dyn_w, Cand, BONDS}, tokens::{Toks, TF, TI}};
 use stronghold_rs::env::{act_detail, round_detail, run_game_seat, Cfg, RoundState, Shared, PORTED_BANDS};
@@ -157,6 +157,7 @@ struct Env { tx: mpsc::Sender<Cmd>, ep: u64, st: St }
 
 #[pyclass]
 struct Act3Pool {
+    data: &'static stronghold_rs::data::Data,
     #[cfg(feature = "native-placement")]
     models: BTreeMap<String, Arc<Models>>,
     legacy: Option<Arc<Cfg>>,
@@ -186,7 +187,9 @@ impl Act3Pool {
 impl Act3Pool {
     #[new]
     fn new(py: Python<'_>, envs: usize) -> PyResult<Self> {
-        let base = py.detach(|| shared(SOLO).and_then(|_| catch_unwind(Cfg::for_seat).map_err(text))).map_err(PyRuntimeError::new_err)?;
+        let (data, base) = py.detach(|| shared(SOLO).and_then(|sh|
+            catch_unwind(|| (&sh.d, Cfg::for_seat())).map_err(text)
+        )).map_err(PyRuntimeError::new_err)?;
         let (tx, rx) = mpsc::channel();
         let envs = (0..envs).map(|i| {
             let (ctx, crx) = mpsc::channel();
@@ -194,7 +197,7 @@ impl Act3Pool {
             std::thread::Builder::new().name(format!("act3-{i}")).stack_size(64 << 20).spawn(move || worker(i, base, crx, tx)).map(|_| Env { tx: ctx, ep: 0, st: St::Idle })
         }).collect::<Result<_, _>>().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self {
-            envs, rx: Mutex::new(rx), legacy: None,
+            data, envs, rx: Mutex::new(rx), legacy: None,
             #[cfg(feature = "native-placement")]
             models: BTreeMap::new(),
         })
@@ -220,10 +223,14 @@ impl Act3Pool {
         Err(bad("register_placement requires a Core build with native-placement enabled"))
     }
 
+    /// Commanders supported by this pool's loaded tables, in stable name order.
+    #[getter]
+    fn bands(&self) -> Vec<&str> { self.data.playable_bands() }
+
     /// A new match. `core`: the bond to play (its briefing group is kept); `start`: JSON, see stronghold_rs::seat::apply_start.
     #[pyo3(signature = (env, seed, band="band_bonus", core=None, start=None, placement=None, layouts=None))]
     fn reset(&mut self, env: usize, seed: u32, band: &str, core: Option<String>, start: Option<String>, placement: Option<&str>, layouts: Option<&str>) -> PyResult<()> {
-        if !PORTED_BANDS.contains(&band) { return Err(bad(format!("unknown band {band}"))); }
+        self.data.validate_band(band).map_err(bad)?;
         if let Some(c) = &core { if !BONDS[..10].contains(&c.as_str()) { return Err(bad(format!("unknown core bond {c}"))); } }
         if let Some(s) = &start { serde_json::from_str::<Value>(s).map_err(bad)?; }
         if layouts.is_some() && placement != Some("recorded") { return Err(bad("layouts require recorded placement")); }

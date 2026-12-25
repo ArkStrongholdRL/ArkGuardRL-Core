@@ -1,6 +1,6 @@
 //! Match setup between the initial deal and BattleCheck. Curriculum overrides
 //! use seed-derived draws so they never advance the match's RNG streams.
-use super::{Cfg, Shared, PORTED_BANDS};
+use super::{Cfg, Shared};
 use crate::data::{js_str_cmp, BId, Data};
 use crate::game::{Game, Phase};
 use crate::pool::{banned_chess_for_bonds, eligible_bonds, SharedPool};
@@ -41,19 +41,8 @@ pub(super) fn setup<'d>(
     let core_rec = choose_core_group(g, sh, cfg);
 
     g.phase = Phase::BandDraft;
-    if !PORTED_BANDS.contains(&cfg.band.as_str()) {
-        panic!(
-            "ECON_BAND={}: this strategy's effects are not ported (ported: {})",
-            cfg.band,
-            PORTED_BANDS.join(", ")
-        );
-    }
-    if !sh.d.band_ids().contains(&cfg.band) {
-        panic!(
-            "ECON_BAND={}: not a strategy of this mode (bot.js botPickBand is not ported)",
-            cfg.band
-        );
-    }
+    sh.d.validate_band(&cfg.band)
+        .unwrap_or_else(|why| panic!("ECON_BAND: {why}"));
     g.band_id = Some(cfg.band.clone());
     g.lp = sh.d.start_lp(&cfg.band) as f64;
     g.phase = Phase::CustomCheck;

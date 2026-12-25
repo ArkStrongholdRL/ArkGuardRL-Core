@@ -273,9 +273,6 @@ fn main() {
     let coop = econ_mode.starts_with("mode_multi_");
     if econ_mode != "mode_single_20" && econ_mode != "mode_multi_abyss" { eprintln!("ECON_MODE={} is not ported (mode_single_20, mode_multi_abyss)", econ_mode); std::process::exit(2); }
     if let Ok(v) = std::env::var("ECON_SCORE") { if !v.is_empty() && v != "score7.mjs" { eprintln!("ECON_SCORE={} is not ported (only score7.mjs)", v); std::process::exit(2); } }
-    // ECON_BAND (env_full.mjs, default band_bonus): the seat's strategy; only the ported ones run
-    let band = std::env::var("ECON_BAND").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| stronghold_rs::env::DEFAULT_BAND.to_string());
-    if !stronghold_rs::env::PORTED_BANDS.contains(&band.as_str()) { eprintln!("ECON_BAND={}: this strategy's effects (command, opening strategy, band rules) are not ported (ported: {})", band, stronghold_rs::env::PORTED_BANDS.join(", ")); std::process::exit(2); }
     // ECON_REAL=1 (env_full.mjs 1eca028): real battles, the match played out; the teacher is off in that mode
     let real = std::env::var("ECON_REAL").map(|v| v == "1").unwrap_or(false);
     let teach = !real && std::env::var("ECON_TEACH").map(|v| v == "1").unwrap_or(false);
@@ -287,7 +284,7 @@ fn main() {
     for k in ["ECON_TRACE", "ECON_DIAG", "ECON_FORCE_SPEND", "ECON_FORCE_FIELD", "ECON_BANOBS"] {
         if std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("{} is not ported", k); std::process::exit(2); }
     }
-    let cfg = Cfg { band, ..Cfg::from_env(greedy) };
+    let cfg = Cfg::from_env(greedy);
     // ECON_DIY=1 (env_full.mjs 7e41bc2): the net needs the 选择自编 type row (rl/widen_diy.py)
     if cfg.diy && !stronghold_rs::econ::attn::AttnNet::is_attn(&net) {
         let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}.json", net)).unwrap_or_default()).unwrap_or(serde_json::Value::Null);
@@ -299,6 +296,13 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     let t0 = std::time::Instant::now();
     let sh = Arc::new(Shared::load_mode(Some(&net), &econ_mode));
+    // Co-op drafts its own bands. ECON_BAND selects the solo seat only.
+    if !coop {
+        if let Err(why) = sh.d.validate_band(&cfg.band) {
+            eprintln!("ECON_BAND={}: {} (playable: {})", cfg.band, why, sh.d.playable_bands().join(", "));
+            std::process::exit(2);
+        }
+    }
     let cfg = Arc::new(cfg);
     // results by game index; written in order as soon as the prefix is complete
     let slots: Arc<Mutex<Vec<Option<Result<Vec<GameOut>, String>>>>> = Arc::new(Mutex::new((0..games).map(|_| None).collect()));

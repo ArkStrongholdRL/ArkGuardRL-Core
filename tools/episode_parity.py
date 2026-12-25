@@ -234,7 +234,9 @@ def main():
     started = time.monotonic()
     with gzip.open(args.file, 'xt' if recording else 'rt', compresslevel=1) as stream:
         if recording:
-            matrix = list(cases(ext, args.bands or ext.BANDS, args.seeds or [137]))
+            # Older builds expose only the frozen module-level V3_1_1 roster.
+            roster = args.bands or getattr(env.pool, 'bands', ext.BANDS)
+            matrix = list(cases(ext, roster, args.seeds or [137]))
             if args.leaders:
                 matrix.extend(leader_cases())
         else:

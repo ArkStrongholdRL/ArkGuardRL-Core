@@ -139,7 +139,7 @@ pub struct Cfg {
     pub l14: bool,
     /// ECON_DIY=1: the policy decides the 选择自编 bring (crate::diy); needs a widened net (13 types, the 62-column block)
     pub diy: bool,
-    /// ECON_BAND (env_full.mjs: the strategy the seat takes at BAND_DRAFT, default band_bonus 复奏); only PORTED_BANDS run
+    /// ECON_BAND at BAND_DRAFT (default band_bonus 复奏), validated against the loaded mode.
     pub band: String,
     /// the core bond whose briefing group is kept (None: SH_CORE_GROUP, else group 0)
     pub core: Option<String>,
@@ -213,7 +213,9 @@ impl Cfg {
     }
 }
 
-/// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules)
+/// V3_1_1 compatibility snapshot for clients that import the extension before
+/// loading data. Never gate the simulator on this list. Use Data::playable_bands
+/// for the active version and mode, and strategy_ids.json for policy tokens.
 pub const PORTED_BANDS: [&str; 60] = [
     "band_amedic",
     "band_amiya",
