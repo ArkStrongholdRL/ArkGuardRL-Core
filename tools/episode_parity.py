@@ -7,6 +7,9 @@
 keeping or rearranging the imported board. Check reuses the recorded cases and
 candidate indices, including for baselines recorded without --leaders.
 
+Version 2 checks the SHA-256 of each input file before replay. Use
+--allow-data-change on check to compare across known data changes.
+
 Use a fresh Python process per build. Keep the data, host architecture and Python
 version fixed. This compares engine versions, not the reference JS server.
 """
@@ -14,6 +17,7 @@ import argparse
 from collections import Counter
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -22,6 +26,45 @@ import sys
 import time
 
 from arkguardrl_core.act3 import Act3Env, load
+
+
+def data_digests(root):
+    """Follow the paths configured by act3.load, retaining bundle-relative names for symlinks."""
+    root = root.resolve()
+    game = Path(os.environ['SH_DATA_DIR'])
+    paths = [p for p in game.iterdir() if p.is_file() and p.suffix.lower() == '.json'
+             and p.name.lower() != 'local-fx.json']
+    paths.extend(Path(os.environ[k]) for k in (
+        'SH_SIMDATA', 'SH_LOADOUT', 'SH_TABLES', 'SH_DIY', 'ECON_DIY_POOL', 'SH_ENEMY_BUFFS'))
+    # version::econ_path and econ/{tabs,score,gains}.rs. SH_LOADOUT overrides
+    # the versioned loadout. The builtin placement path reads no model files.
+    version = os.environ['ECON_VERSION']
+    econ = Path(os.environ['SH_ECON_DIR'])
+    if version != 'act3autochess@V3_1':
+        econ = econ / 'versions' / version.split('@')[1].lower()
+    paths.extend(econ / name for name in (
+        'cycle_dps2.json', 'full/vocab.json', 'zones.json',
+        'rates.json', 'rates_user.json', 'rates_skillref.json'))
+    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(paths)}
+
+
+def check_data(header, actual, allow_change):
+    if header.get('version') == 1:
+        print('warning: v1 baseline has no data digests, replaying without data verification',
+              file=sys.stderr)
+        return
+    require(2, header.get('version'), 'baseline format')
+    expected = header.get('data_sha256')
+    if not isinstance(expected, dict) or not expected:
+        raise ValueError('v2 baseline requires data_sha256 digests')
+    changed = [path for path in sorted(expected.keys() | actual.keys())
+               if expected.get(path) != actual.get(path)]
+    if changed:
+        message = 'simulation data differs from baseline:\n  ' + '\n  '.join(changed)
+        if not allow_change:
+            raise ValueError(message + '\nUse --allow-data-change to replay anyway.')
+        print('warning: ' + message + '\nReplaying with --allow-data-change.', file=sys.stderr)
 
 
 def choose(state, rng, used):
@@ -213,12 +256,16 @@ def main():
     parser.add_argument('mode', choices=['record', 'check'])
     parser.add_argument('file', type=Path, help='gzip JSON lines. Record creates a new file.')
     parser.add_argument('--data', type=Path, required=True)
+    parser.add_argument('--allow-data-change', action='store_true',
+                        help='check only, warn and replay even when input digests differ')
     parser.add_argument('--seeds', type=int, nargs='+', help='record only, default 137')
     parser.add_argument('--bands', nargs='+', help='record only, default all ported bands')
     parser.add_argument('--leaders', action='store_true',
                         help='record only, append two fixed R14–15 cases with lineup and layout details')
     args = parser.parse_args()
     recording = args.mode == 'record'
+    if recording and args.allow_data_change:
+        parser.error('--allow-data-change is only valid for check')
     if not recording and (args.seeds or args.bands or args.leaders):
         parser.error('check uses the cases in the baseline')
     os.environ['CUDA_VISIBLE_DEVICES'] = ''
@@ -227,12 +274,21 @@ def main():
     ext = load(args.data)
     os.environ.pop('ECON_GEN_RS', None)
     os.environ['ECON_CMD_CAND'] = '1'
-    env = Act3Env(args.data)
+    digests = data_digests(args.data)
+    fingerprint = hashlib.sha256(json.dumps(digests, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:12]
     leader_env = None
     actions = Counter()
     counts = Counter()
     started = time.monotonic()
-    with gzip.open(args.file, 'xt' if recording else 'rt', compresslevel=1) as stream:
+    # Omit the output filename and timestamp from the gzip header as well.
+    with (args.file.open('xb' if recording else 'rb') as raw,
+          gzip.GzipFile(filename='', mode='wb' if recording else 'rb', fileobj=raw,
+                        compresslevel=1, mtime=0) as gz,
+          io.TextIOWrapper(gz, encoding='utf-8', newline='\n') as stream):
+        if not recording:
+            header = read_row(stream, 'header')
+            check_data(header, digests, args.allow_data_change)
+        env = Act3Env(args.data)
         if recording:
             # Older builds expose only the frozen module-level V3_1_1 roster.
             roster = args.bands or getattr(env.pool, 'bands', ext.BANDS)
@@ -240,13 +296,11 @@ def main():
             if args.leaders:
                 matrix.extend(leader_cases())
         else:
-            header = read_row(stream, 'header')
-            require(1, header.get('version'), 'baseline format')
             matrix = header.get('cases')
         if not isinstance(matrix, list) or not matrix:
             raise ValueError('baseline requires a nonempty list of cases')
         if recording:
-            stream.write(json.dumps(dict(version=1, cases=matrix)) + '\n')
+            stream.write(json.dumps(dict(version=2, data_sha256=digests, cases=matrix)) + '\n')
         for i, case in enumerate(matrix, 1):
             expected = None if recording else read_row(stream, f'game {i} of {len(matrix)}')
             # The pool captures the lineup flag at creation. Enable it only for the
@@ -271,7 +325,7 @@ def main():
             actions.update(step['action'][0] for step in run['steps'])
         if not recording and stream.read(1):
             raise ValueError('extra baseline rows')
-    print(dict(counts), dict(actions), f'{time.monotonic() - started:.2f}s')
+    print(dict(counts), dict(actions), f'data={fingerprint}', f'{time.monotonic() - started:.2f}s')
     return int(bool(counts['failed']))
 
 
