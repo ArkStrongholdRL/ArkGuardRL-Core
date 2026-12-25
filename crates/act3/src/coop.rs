@@ -326,6 +326,10 @@ pub fn dup_base() -> Vec<String> {
 }
 
 fn dup_base_for(playable: &[&str], data: Option<&Data>) -> Vec<String> {
+    duplicate_roster(playable, coop_bands().clone(), || coop_net_bands(data))
+}
+
+fn duplicate_roster(playable: &[&str], requested: Option<Vec<String>>, exported: impl FnOnce() -> Vec<String>) -> Vec<String> {
     let four = |v: Vec<String>| -> Option<Vec<String>> {
         let mut u = v.clone();
         u.sort();
@@ -333,8 +337,8 @@ fn dup_base_for(playable: &[&str], data: Option<&Data>) -> Vec<String> {
         (v.len() == SEATS && u.len() == SEATS && v.iter().all(|b| playable.contains(&b.as_str())))
             .then_some(v)
     };
-    coop_bands().clone().and_then(four)
-        .or_else(|| four(coop_net_bands(data)))
+    requested.and_then(four)
+        .or_else(|| four(exported()))
         .unwrap_or_else(|| playable.iter().map(|s| s.to_string()).collect())
 }
 
@@ -369,6 +373,13 @@ fn band_draft(c: &mut Coop, rotation: Option<usize>) -> Vec<Value> {
     let d = c.seats[0].d;
     let playable = d.playable_bands();
     let dup = rotation.map(|rot| rotate_bands(&dup_base_for(&playable, Some(d)), rot));
+    let requested = dup.as_deref().or_else(|| coop_bands().as_deref()).unwrap_or_default();
+    let allow_duplicates = std::env::var("ECON_COOP_BAND_DUP").map(|v| v == "1").unwrap_or(false);
+    draft_seats(c, &playable, requested, allow_duplicates)
+}
+
+fn draft_seats(c: &mut Coop, playable: &[&str], requested: &[String], allow_duplicates: bool) -> Vec<Value> {
+    let d = c.seats[0].d;
     let offered: Vec<String> = d.band_ids().into_iter()
         .filter(|b| playable.binary_search(&b.as_str()).is_ok()).collect();
     let mut order: Vec<usize> = c.alive();
@@ -381,7 +392,7 @@ fn band_draft(c: &mut Coop, rotation: Option<usize>) -> Vec<Value> {
         let i = order[k];
         let free: Vec<String> = offered.iter().filter(|b| !taken.contains(b)).cloned().collect();
         if free.is_empty() { panic!("联合模拟: {} seats but only {} ported strategies ({})", order.len(), offered.len(), offered.join(", ")); }
-        let want = match &dup { Some(v) => v.get(i).cloned(), None => coop_bands().as_ref().and_then(|v| v.get(i).cloned()) };
+        let want = requested.get(i).cloned();
         // a seat whose asked band a later seat holds first would skip to wait — no chooser does that yet; the mechanism:
         let skip = false;
         if skip && skips[i] > 0 && k + 1 < order.len() { skips[i] -= 1; let s = order.remove(k); order.push(s); log.push(json!([i, "skip"])); continue; }
@@ -390,7 +401,7 @@ fn band_draft(c: &mut Coop, rotation: Option<usize>) -> Vec<Value> {
             None => { let g = c.take(i); let j = g.rng_bots.pick_idx(free.len()).unwrap_or(0); free[j].clone() }
         };
         // ECON_COOP_BAND_DUP=1: two seats may take one band (data bandDraft.duplicatesAllowed; the remake's code refuses it)
-        if !std::env::var("ECON_COOP_BAND_DUP").map(|v| v == "1").unwrap_or(false) { taken.push(pick.clone()); }
+        if !allow_duplicates { taken.push(pick.clone()); }
         let g = &mut c.seats[i];
         g.band_id = Some(pick.clone());
         g.lp = d.start_lp(&pick) as f64;
@@ -398,6 +409,49 @@ fn band_draft(c: &mut Coop, rotation: Option<usize>) -> Vec<Value> {
         k += 1;
     }
     log
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    #[test]
+    fn new_band_joins_duplicate_rotation_and_seeded_draft() {
+        let mut d = Data::load(&crate::data::version_dir(), "mode_multi_abyss");
+        // Four playable bands make every seat observable. The new ID sorts first
+        // in the duplicate roster and last in the upstream draft order.
+        let mut band = d.rec("bands", "band_bonus").unwrap().clone();
+        let effect = d.rec("effects", band["effectId"].as_str().unwrap()).unwrap().clone();
+        band["bandId"] = json!("band_added");
+        band["sortId"] = json!(100);
+        band["effectId"] = json!("effect_added");
+        band["skills"][0]["effectId"] = json!("effect_added");
+        d.raw.get_mut("effects").unwrap()["effect_added"] = effect;
+        let bands = d.raw.get_mut("bands").unwrap().as_object_mut().unwrap();
+        bands.retain(|id, _| matches!(id.as_str(), "band_amiya" | "band_amedic" | "band_bonus" | "band_protect"));
+        bands.insert("band_added".into(), band);
+
+        assert!(d.band_allowed("band_protect"));
+        let playable = d.playable_bands();
+        let base = duplicate_roster(&playable, None, Vec::new);
+        assert_eq!(base, ["band_added", "band_amedic", "band_amiya", "band_bonus"]);
+        let mut invalid = base.clone();
+        invalid[0] = "band_protect".into();
+        assert_eq!(duplicate_roster(&playable, Some(invalid), Vec::new), base);
+
+        let mut coop = Coop::new(&d, 137);
+        draft_seats(&mut coop, &playable, &rotate_bands(&base, 1), false);
+        let seats: Vec<_> = coop.seats.iter().map(|g| g.band_id.as_deref().unwrap()).collect();
+        assert_eq!(seats, ["band_amedic", "band_amiya", "band_bonus", "band_added"]);
+
+        // An unsupported request falls back to seeded draws in upstream offer order.
+        let mut coop = Coop::new(&d, 137);
+        let log = draft_seats(&mut coop, &playable, &["band_protect".into()], false);
+        assert_eq!(log, [
+            json!([3, "band_added"]), json!([2, "band_bonus"]),
+            json!([0, "band_amiya"]), json!([1, "band_amedic"]),
+        ]);
+    }
 }
 
 /// helperStats(m, ps, results): units on the field, an active bond, Σ active layers as the 联防 fights them (stored + this
