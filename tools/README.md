@@ -34,6 +34,21 @@ python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3auto
 
 开局选人按当前模式过滤。追随者和骰子的技能池按上游顺序遍历所有可执行的技能链。单人局禁用的 `band_protect` 仍可从第 4 回合起抽到「献身护卫」，使用时没有其他玩家可选，会在扣费和扣次数前失败。多人模式下该效果仍未实现。
 
+## 特殊补丁
+
+[补丁清单](../crates/act3/src/fixes.rs)按来源分为[参考服修复](../crates/act3/src/devfix.rs)、[真机校准](../crates/act3/src/realfix.rs)和[准备结束的盟约层数](../crates/act3/src/livefix.rs)。每项在对应模块声明一次名称、位号和说明。新增补丁保留已有位号。普通构建默认启用，`audit-switches` 构建才完整解析 `SH_DEV_FIXES`、`SH_REAL_FIXES` 和 `SH_LIVE_LAYERS`，空值会关闭对应组。
+
+[真机计时与移速](../crates/act3/src/realfix/timing.rs)有独立开关。
+
+| 开关 | 作用 |
+| --- | --- |
+| `bossclock` | 单人首领倒计时和超时扣血按每现实秒 1.5 个模拟秒换算。多人沿用 `bossRules.timeScale`。 |
+| `bossstep` | 首领和隐藏关每模拟秒 20 步，普通战斗 30 步。 |
+| `fixedstep` | 用 2⁻³² 秒为单位表示步长。 |
+| `solomove` | 单人规程 20 使用记录的敌方效果时，按「急行军」修正移速。 |
+
+Python 的 [load()](../src/arkguardrl_core/act3.py) 会重新设置环境，沿用训练配置 `SH_REAL_FIXES=all,-solomove`，保留表内移速和真机时钟。直接调用普通 Rust 构建可用 `SH_SOLO_MOVE=0` 或 `1` 单独控制移速。换表时一起记录 `SH_DATA_DIR`、`SH_SIMDATA` 与 `SH_ENEMY_BUFFS` 的来源，同一版本号下的移速配置也可能不同。
+
 ## JS 逐步对拍
 
 ```sh

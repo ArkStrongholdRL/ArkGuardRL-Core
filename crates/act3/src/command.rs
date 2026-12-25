@@ -737,10 +737,7 @@ console.log(JSON.stringify({ commit, cases: out }));
             bands.push(b);
         }
         let strict = std::env::var("PARITY_STRICT").is_ok_and(|v| v == "1");
-        let live_rules: Vec<_> = [
-            ("difflv", crate::livefix::DIFFLV),
-            ("toplayer", crate::livefix::TOPLAYER),
-        ].into_iter().filter_map(|(name, bit)| crate::livefix::on(bit).then_some(name)).collect();
+        let live_rules = crate::livefix::active_layer_deviations();
         let (seeds, seed0) = (env_n("PARITY_SEEDS", 1), env_n("PARITY_SEED0", 137));
         let cases: Vec<Value> = bands.iter().flat_map(|b| (0..seeds).map(move |i| json!({"band": b, "seed": seed0 + i}))).collect();
         assert!(!cases.is_empty(), "no ported commander cases selected");

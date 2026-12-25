@@ -5,113 +5,118 @@
 
 pub mod timing;
 
-/// short names, in bit order
-const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip"];
+crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
+    /// `storm`: hidden 假想敌：鳍's 雷暴天气 ("周期性雷击站位密集的我方单位", Weather.interval 30) strikes the densest 3×3 of our
+    /// units (Weather.atk_scale arts + Weather.ep_damage_ratio neural on each), not only a tile two units share — sim/content/regbosses.rs
+    STORM = 0 => "storm";
+    /// `chaindecay`: hidden 鳍's chain loses Charge.attack@chain.atk_scale (×0.75) per further jump, arts and neural ("每次跳跃伤害降低",
+    /// "每次传导都会衰减伤害"), as every other enemy chain of the remake — sim/content/regbosses.rs
+    CHAINDECAY = 1 => "chaindecay";
+    /// `chargereset`: hidden 鳍's Charge stacks count consecutive attacks on one target only ("连续攻击同一目标时…"): a new target
+    /// starts again at 1 — sim/content/regbosses.rs
+    CHARGERESET = 2 => "chargereset";
+    /// `beast`: 矩兽's 【非命】 adds Overload.block_volume to its block weight ("自身占用阻挡数…提升": 最终攻势 2 → 3) instead of setting
+    /// it; 【明力】's damage cut applies to physical and arts damage only ("受到的物理与法术伤害大幅降低"), not true — sim/content/regbosses.rs
+    BEAST = 3 => "beast";
+    /// `shellzone`: 刺胄之弹's blast leaves its 3×3 zone for killed.duration s; every second (from the blast) each unit inside takes
+    /// killed.value physical and a killed.stun stun (PRTS 爆炸模式), instead of one stun + DoT on the units there at the blast —
+    /// sim/content/bosses.rs
+    SHELLZONE = 4 => "shellzone";
+    /// `summonexcl`: under SH_ENEMY_BUFFS a leader's mid-fight summons (刺胄之弹, 胄's drones, 余音) take the real buffs with their own
+    /// key's enemy_exclude (补给线 / 攻坚装备XXXVII / LIX's HP spare the shell and 余音), as the wave spawns do — teach.rs, bosses.rs
+    SUMMONEXCL = 5 => "summonexcl";
+    /// `childexcl` (2026-12-18): under SH_ENEMY_BUFFS an enemy spawned by another (器物 children, splits: helpers.js
+    /// spawnChildren with the parent's mods) takes the real buffs with its own key's enemy_exclude, as the wave spawns do (teach.rs
+    /// real_override), instead of the parent's HP / ATK multipliers. 补给线 VI and others spare the 器物 children: the replay of 18 real
+    /// rounds with such parents leaked 35–40 against 14 real, 12–17 with each child's own exclusions — sim/content/ekits.rs
+    CHILDEXCL = 6 => "childexcl";
+    /// Initial leader pool for n living seats is floor(single × (100 n + 1) / 100).
+    POOLEXTRA = 7 => "poolextra";
+    /// Device-calibrated solo leader countdown and overtime LP drain. Uses
+    /// BOSS_CLOCK_SCALE. With this patch off, use bossRules.timeScale.
+    BOSSCLOCK = 8 => "bossclock";
+    /// `orchestra`: 残党 / 巫王乐团圆号手 and 鼓手 (enemy_1373_ltnhor / enemy_1376_ltndru and their _2, 特训敌人·致命 pool) get the kits
+    /// the remake leaves out (hasKit false): every third attack is the skill (spCost 2, SP from attacks) — the horn's strikes one
+    /// more ally within 1.5 of its target (「攻击2次后，下一次攻击额外攻击一个目标」, PRTS 劈音), the drummer's is an ATK ×1 arts blast
+    /// on every ally within 2.0 (PRTS 重奏), and the drummer attacks within 1.5 when unblocked (PRTS; its client range is
+    /// undefined, read as 0); not while silenced — sim/content/ekits.rs horn / drummer / real_has_kit, gated in enemies.rs on_spawn
+    ORCHESTRA = 9 => "orchestra";
+    /// Non-tutorial leader fields in the training engine take 20 simulation steps per game second.
+    BOSSSTEP = 10 => "bossstep";
+    /// Convert each damage event to single precision and round up before charging the leader pool.
+    HITROUND = 11 => "hitround";
+    /// SH_ENEMY_BUFFS writes integer HP and attack back after each applicable multiplier.
+    BUFFROUND = 12 => "buffround";
+    /// Default floor for moving enemies. Explicit overrides and stationary units keep their values.
+    SPEEDFLOOR = 13 => "speedfloor";
+    /// Preserve explicit zero stats when the export normalized them to defaults.
+    ZEROSTATS = 14 => "zerostats";
+    /// Represent the field time step in whole units of 2^-32 seconds.
+    FIXEDSTEP = 15 => "fixedstep";
+    /// Stalker base stats already include the reduced targeting priority.
+    STALKERTAUNT = 16 => "stalkertaunt";
+    /// Bounty encounters with explicit skill data but no registered kit.
+    ENCOUNTERS = 17 => "encounters";
+    /// Honor immunity names exported with the enemy definition.
+    STATUSIMMUNE = 18 => "statusimmune";
+    /// Resolve enemy cooldown boundaries at Q32.32 precision.
+    SKILLCLOCK = 19 => "skillclock";
+    /// Group offline solo hits at each step. External confirmation uses explicit sequence numbers.
+    BOSSACK = 20 => "bossack";
+    /// Q32.32 damage reduction and float32 minimum damage constant.
+    FPDAMAGE = 21 => "fpdamage";
+    /// Q32.32 attack interval.
+    FPINTERVAL = 22 => "fpinterval";
+    /// Q32.32 route distance and position updates.
+    FPMOVE = 23 => "fpmove";
+    /// Keep the runtime token flag when a child enters the helper field.
+    CHILDSLOT = 24 => "childslot";
+    /// 遮天面包机 drops a periodic bomb even when it has no normal attack target.
+    NSBOMB = 25 => "nsbomb";
+    /// 灼热源石虫 / 炽焰源石虫 fire a projectile of speed 5 at any range, point-blank included.
+    MHSLIM = 26 => "mhslim";
+    /// 镜匠 S2 puts the 狂躁 converted from incoming damage on the unit that was hit, not on the attacker.
+    MIRRORTARGET = 27 => "mirrortarget";
+    /// Attack clip length and hit time of the two 源石虫, from the game data.
+    MHSLIMCLIP = 28 => "mhslimclip";
+    /// 奥术 applies an additive RES modifier only. The damage pipeline clamps RES at zero.
+    ARCANERES = 29 => "arcaneres";
+    /// Restrict the Arcane rider to HP damage, excluding elemental gauge gain.
+    ARCANEHP = 30 => "arcanehp";
+    /// Solo waves and mid-fight summons (leaders included) under SH_ENEMY_BUFFS: no ×1.3 move speed from round 3 unless the round's real effect list holds 急行军.
+    SOLOMOVE = 31 => "solomove";
+    /// Use the normal ranged selector for 鸿雪, including her S2.
+    SNOWTARGET = 32 => "snowtarget";
+    /// Bind the operator’s preplaced vehicle and its deploy state in sim/content/kits/mitm.rs.
+    MITMPIECE = 33 => "mitmpiece";
+    /// Install the enemy_10196_ubba encounter ability from sim/content/encounters.rs.
+    UBBA = 34 => "ubba";
+    /// Install the enemy_1413_mmstck knight encounter ability from sim/content/encounters.rs.
+    MMSTCK = 35 => "mmstck";
+    /// Reuse an owned, undeployed machine token in sim/content/kits/batch_b/robrta.rs.
+    ROBRTAPIECE = 36 => "robrtapiece";
+    /// Account for timed skill introduction frames as complete simulation steps in sim/skills.rs.
+    SKILLINTRO = 37 => "skillintro";
+    /// Use the attack clip and hit frame for supported ally attacks in sim/windup.rs.
+    STRIKECLIP = 38 => "strikeclip";
+}
 
-/// `storm`: hidden 假想敌：鳍's 雷暴天气 ("周期性雷击站位密集的我方单位", Weather.interval 30) strikes the densest 3×3 of our
-/// units (Weather.atk_scale arts + Weather.ep_damage_ratio neural on each), not only a tile two units share — sim/content/regbosses.rs
-pub const STORM: u64 = 1 << 0;
-/// `chaindecay`: hidden 鳍's chain loses Charge.attack@chain.atk_scale (×0.75) per further jump, arts and neural ("每次跳跃伤害降低",
-/// "每次传导都会衰减伤害"), as every other enemy chain of the remake — sim/content/regbosses.rs
-pub const CHAINDECAY: u64 = 1 << 1;
-/// `chargereset`: hidden 鳍's Charge stacks count consecutive attacks on one target only ("连续攻击同一目标时…"): a new target
-/// starts again at 1 — sim/content/regbosses.rs
-pub const CHARGERESET: u64 = 1 << 2;
-/// `beast`: 矩兽's 【非命】 adds Overload.block_volume to its block weight ("自身占用阻挡数…提升": 最终攻势 2 → 3) instead of setting
-/// it; 【明力】's damage cut applies to physical and arts damage only ("受到的物理与法术伤害大幅降低"), not true — sim/content/regbosses.rs
-pub const BEAST: u64 = 1 << 3;
-/// `shellzone`: 刺胄之弹's blast leaves its 3×3 zone for killed.duration s; every second (from the blast) each unit inside takes
-/// killed.value physical and a killed.stun stun (PRTS 爆炸模式), instead of one stun + DoT on the units there at the blast —
-/// sim/content/bosses.rs
-pub const SHELLZONE: u64 = 1 << 4;
-/// `summonexcl`: under SH_ENEMY_BUFFS a leader's mid-fight summons (刺胄之弹, 胄's drones, 余音) take the real buffs with their own
-/// key's enemy_exclude (补给线 / 攻坚装备XXXVII / LIX's HP spare the shell and 余音), as the wave spawns do — teach.rs, bosses.rs
-pub const SUMMONEXCL: u64 = 1 << 5;
-/// `childexcl` (2026-12-18): under SH_ENEMY_BUFFS an enemy spawned by another (器物 children, splits: helpers.js
-/// spawnChildren with the parent's mods) takes the real buffs with its own key's enemy_exclude, as the wave spawns do (teach.rs
-/// real_override), instead of the parent's HP / ATK multipliers. 补给线 VI and others spare the 器物 children: the replay of 18 real
-/// rounds with such parents leaked 35–40 against 14 real, 12–17 with each child's own exclusions — sim/content/ekits.rs
-pub const CHILDEXCL: u64 = 1 << 6;
-/// `poolextra` (2026-12-18): a leader's pool at the fight's start is floor(single × (100 n + 1) / 100) for n seats
-/// alive (35 of 35 real fights, n = 1, 3, 4), one single pool's 1 % above the remake's single (solo) or n × single (co-op) —
-/// teach.rs run_final / boss_candidate_opts, coop.rs
-pub const POOLEXTRA: u64 = 1 << 7;
 /// the real start pool for `single` (one seat's pool) and n seats with SH_REAL_FIXES=poolextra, else None
-pub fn pool_extra(single: f64, n: usize) -> Option<f64> { if on(POOLEXTRA) && single.is_finite() && single > 0.0 { Some((single * (100.0 * n as f64 + 1.0) / 100.0).floor()) } else { None } }
+pub fn pool_extra(single: f64, n: usize) -> Option<f64> {
+    if on(POOLEXTRA) && single.is_finite() && single > 0.0 {
+        Some((single * (100.0 * n as f64 + 1.0) / 100.0).floor())
+    } else {
+        None
+    }
+}
 
-/// `bossclock` (2026-12-18): the solo leader fight (teach.rs run_final, the teacher's eval_boss) runs its countdown /
-/// overtime clock at BOSS_CLOCK_SCALE (1.5) game seconds per real second instead of bossRules.timeScale (the remake's assumed 2×).
-/// Live captures (leader rounds: 10 steps per wall second, the overtime drain 1 LP per 10 steps from step
-/// ~1205) show ≈ 1.5 game s per real s: 艾雅法拉 S3 (15 s) ≈ 95–100 steps where the remake runs it 435–470 ticks, and
-/// 243 normal rounds' Rust battle length ÷ live wall length has median 1.57 (IQR 1.48–1.64).
-/// Empirical solo calibration. Use all,-bossclock to keep the configured countdown.
-pub const BOSSCLOCK: u64 = 1 << 8;
 /// game seconds per real second of the leader fight under `bossclock`
 pub const BOSS_CLOCK_SCALE: f64 = 1.5;
-/// `orchestra`: 残党 / 巫王乐团圆号手 and 鼓手 (enemy_1373_ltnhor / enemy_1376_ltndru and their _2, 特训敌人·致命 pool) get the kits
-/// the remake leaves out (hasKit false): every third attack is the skill (spCost 2, SP from attacks) — the horn's strikes one
-/// more ally within 1.5 of its target (「攻击2次后，下一次攻击额外攻击一个目标」, PRTS 劈音), the drummer's is an ATK ×1 arts blast
-/// on every ally within 2.0 (PRTS 重奏), and the drummer attacks within 1.5 when unblocked (PRTS; its client range is
-/// undefined, read as 0); not while silenced — sim/content/ekits.rs horn / drummer / real_has_kit, gated in enemies.rs on_spawn
-pub const ORCHESTRA: u64 = 1 << 9;
-/// Non-tutorial leader fields in the training engine take 20 simulation steps per game second.
-pub const BOSSSTEP: u64 = 1 << 10;
-/// Convert each damage event to single precision and round up before charging the leader pool.
-pub const HITROUND: u64 = 1 << 11;
-/// SH_ENEMY_BUFFS writes integer HP and attack back after each applicable multiplier.
-pub const BUFFROUND: u64 = 1 << 12;
-/// Default floor for moving enemies. Explicit overrides and stationary units keep their values.
-pub const SPEEDFLOOR: u64 = 1 << 13;
-/// Preserve explicit zero stats when the export normalized them to defaults.
-pub const ZEROSTATS: u64 = 1 << 14;
-/// Represent the field time step in whole units of 2^-32 seconds.
-pub const FIXEDSTEP: u64 = 1 << 15;
-/// Stalker base stats already include the reduced targeting priority.
-pub const STALKERTAUNT: u64 = 1 << 16;
-/// Bounty encounters with explicit skill data but no registered kit.
-pub const ENCOUNTERS: u64 = 1 << 17;
-/// Honor immunity names exported with the enemy definition.
-pub const STATUSIMMUNE: u64 = 1 << 18;
-/// Resolve enemy cooldown boundaries at Q32.32 precision.
-pub const SKILLCLOCK: u64 = 1 << 19;
-
-/// Group offline solo hits at each step. External confirmation uses explicit sequence numbers.
-pub const BOSSACK: u64 = 1 << 20;
-/// Q32.32 damage reduction and float32 minimum damage constant.
-pub const FPDAMAGE: u64 = 1 << 21;
-/// Q32.32 attack interval.
-pub const FPINTERVAL: u64 = 1 << 22;
-/// Q32.32 route distance and position updates.
-pub const FPMOVE: u64 = 1 << 23;
-/// Keep the runtime token flag when a child enters the helper field.
-pub const CHILDSLOT: u64 = 1 << 24;
-/// 遮天面包机 drops a periodic bomb even when it has no normal attack target.
-pub const NSBOMB: u64 = 1 << 25;
-/// 灼热源石虫 / 炽焰源石虫 fire a projectile of speed 5 at any range, point-blank included.
-pub const MHSLIM: u64 = 1 << 26;
-/// 镜匠 S2 puts the 狂躁 converted from incoming damage on the unit that was hit, not on the attacker.
-pub const MIRRORTARGET: u64 = 1 << 27;
-/// Attack clip length and hit time of the two 源石虫, from the game data.
-pub const MHSLIMCLIP: u64 = 1 << 28;
-/// 奥术 applies an additive RES modifier only. The damage pipeline clamps RES at zero.
-pub const ARCANERES: u64 = 1 << 29;
-/// Restrict the Arcane rider to HP damage, excluding elemental gauge gain.
-pub const ARCANEHP: u64 = 1 << 30;
-/// Solo waves and mid-fight summons (leaders included) under SH_ENEMY_BUFFS: no ×1.3 move speed from round 3 unless the round's real effect list holds 急行军.
-pub const SOLOMOVE: u64 = 1 << 31;
-/// Use the normal ranged selector for 鸿雪, including her S2.
-pub const SNOWTARGET: u64 = 1 << 32;
-pub const MITMPIECE: u64 = 1 << 33;
-pub const UBBA: u64 = 1 << 34;
-pub const MMSTCK: u64 = 1 << 35;
-pub const ROBRTAPIECE: u64 = 1 << 36;
-pub const SKILLINTRO: u64 = 1 << 37;
-pub const STRIKECLIP: u64 = 1 << 38;
 
 #[cfg(feature = "audit-switches")]
 fn mask() -> u64 {
-    static M: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *M.get_or_init(|| parse(&std::env::var("SH_REAL_FIXES").unwrap_or_default()))
+    static MASK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| GROUP.parse(&std::env::var(GROUP.variable).unwrap_or_default()))
 }
 
 // The movement override is evaluated only when building the wave. Other rules
@@ -126,57 +131,69 @@ fn solo_move() -> bool {
         Err(_) => {
             // Keep the explicit -solomove opt-out of older launch scripts.
             let v = std::env::var("SH_REAL_FIXES").unwrap_or_default();
-            v.split(',').map(str::trim).rev()
-                .find(|s| matches!(*s, "all" | "solomove" | "-solomove")) != Some("-solomove")
+            v.split(',')
+                .map(str::trim)
+                .rev()
+                .find(|s| matches!(*s, "all" | "solomove" | "-solomove"))
+                != Some("-solomove")
         }
     })
-}
-
-/// the mask of an SH_REAL_FIXES value (comma-separated, evaluated left to right)
-#[cfg(any(test, feature = "audit-switches"))]
-fn parse(v: &str) -> u64 {
-    let mut m = 0u64;
-    for name in v.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
-        if name == "all" { m |= (1u64 << NAMES.len()) - 1; continue; }
-        // "-name" takes a fix back out (e.g. all,-poolextra: a control run, 2026-12-18)
-        if let Some(n) = name.strip_prefix('-') { match NAMES.iter().position(|x| *x == n) { Some(i) => { m &= !(1u64 << i); continue; } None => panic!("SH_REAL_FIXES: unknown fix {:?}", n) } }
-        match NAMES.iter().position(|n| *n == name) {
-            Some(i) => m |= 1u64 << i,
-            None => panic!("SH_REAL_FIXES: unknown fix {:?} (known: all, {})", name, NAMES.join(", ")),
-        }
-    }
-    m
 }
 
 /// is the fix `bit` (STORM, …) on
 #[inline]
 pub fn on(bit: u64) -> bool {
     #[cfg(feature = "audit-switches")]
-    { mask() & bit != 0 }
+    {
+        mask() & bit != 0
+    }
     #[cfg(not(feature = "audit-switches"))]
-    { bit & (((1u64 << NAMES.len()) - 1) & !SOLOMOVE) != 0 || (bit & SOLOMOVE != 0 && solo_move()) }
+    {
+        bit & (ALL & !SOLOMOVE) != 0 || (bit & SOLOMOVE != 0 && solo_move())
+    }
 }
 
 /// SH_REAL_TRACE=<file> (verification only): the call sites of these fixes append one JSON line per event (both with the fix on
 /// and off), tagged with the battle's seed / round / kind. Recording only reads the battle: games are the same with or without it.
 fn trace_file() -> &'static Option<std::sync::Mutex<std::fs::File>> {
-    static F: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    static F: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+        std::sync::OnceLock::new();
     F.get_or_init(|| {
-        let p = std::env::var("SH_REAL_TRACE").ok().filter(|s| !s.is_empty())?;
-        Some(std::sync::Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap_or_else(|e| panic!("SH_REAL_TRACE {}: {}", p, e))))
+        let p = std::env::var("SH_REAL_TRACE")
+            .ok()
+            .filter(|s| !s.is_empty())?;
+        Some(std::sync::Mutex::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&p)
+                .unwrap_or_else(|e| panic!("SH_REAL_TRACE {}: {}", p, e)),
+        ))
     })
 }
 #[inline]
-pub fn trace_on() -> bool { trace_file().is_some() }
+pub fn trace_on() -> bool {
+    trace_file().is_some()
+}
 /// append `v` with the battle's seed, round, kind and time
 pub fn trace(b: &crate::sim::Battle, mut v: serde_json::Value) {
     use std::io::Write;
-    let f = match trace_file() { Some(f) => f, None => return };
+    let f = match trace_file() {
+        Some(f) => f,
+        None => return,
+    };
     if let Some(o) = v.as_object_mut() {
-        o.insert("seed".into(), b.seed.into()); o.insert("r".into(), b.round.into()); o.insert("kind".into(), b.kind.clone().into());
-        o.insert("t".into(), serde_json::json!((b.time * 1000.0).round() / 1000.0));
+        o.insert("seed".into(), b.seed.into());
+        o.insert("r".into(), b.round.into());
+        o.insert("kind".into(), b.kind.clone().into());
+        o.insert(
+            "t".into(),
+            serde_json::json!((b.time * 1000.0).round() / 1000.0),
+        );
     }
-    if let Ok(mut f) = f.lock() { let _ = writeln!(f, "{}", v); }
+    if let Ok(mut f) = f.lock() {
+        let _ = writeln!(f, "{}", v);
+    }
 }
 
 #[cfg(test)]
@@ -184,24 +201,30 @@ mod tests {
     use super::*;
     #[test]
     fn all_includes_training_fixes_with_individual_opt_out() {
+        let parse = |value: &str| GROUP.parse(value);
         let all = parse("all");
-        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET | MITMPIECE | UBBA | MMSTCK | ROBRTAPIECE | SKILLINTRO | STRIKECLIP);
-        // every constant is its own name's bit
-        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET), ("mitmpiece", MITMPIECE), ("ubba", UBBA), ("mmstck", MMSTCK), ("robrtapiece", ROBRTAPIECE), ("skillintro", SKILLINTRO), ("strikeclip", STRIKECLIP)] {
-            assert_eq!(parse(n), bit, "{n}");
+        for patch in GROUP.patches {
+            let opt_out = format!("all,-{}", patch.name);
+            assert_eq!(parse(&opt_out), all & !patch.bit);
         }
-        assert_eq!(all.count_ones() as usize, NAMES.len());
+        // Old training launchers opt out of motion only.
+        assert_eq!(
+            parse("all,-solomove") & (BOSSCLOCK | BOSSSTEP | FIXEDSTEP),
+            BOSSCLOCK | BOSSSTEP | FIXEDSTEP
+        );
         assert_eq!(parse("all,-bossclock"), all & !BOSSCLOCK);
         assert_eq!(parse("all,-bossclock,bossclock"), all);
         assert_eq!(parse("bossclock"), BOSSCLOCK);
         assert_eq!(parse(""), 0);
         assert_eq!(parse("all,-poolextra"), all & !POOLEXTRA);
         assert_eq!(parse("all,-childexcl"), all & !CHILDEXCL);
-        assert_eq!(parse("nsbomb,mhslim,mirrortarget,mhslimclip"), NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP);
+        assert_eq!(
+            parse("nsbomb,mhslim,mirrortarget,mhslimclip"),
+            NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP
+        );
         assert_eq!(parse("all,-snowtarget"), all & !SNOWTARGET);
         assert_eq!(parse("all,-solomove"), all & !SOLOMOVE);
         assert_eq!(parse("all,-arcanehp"), all & !ARCANEHP);
         assert_eq!(parse("all,-arcaneres"), all & !ARCANERES);
-        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip"), (1 << 8) - 1);
     }
 }
