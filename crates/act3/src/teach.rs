@@ -1657,7 +1657,10 @@ pub fn pick_noeval(g: &mut Game, trnd: &mut TeachRng, pc: &PickCfg) -> Result<Op
 pub struct GenCfg { pub ports: Vec<u16>, pub all: bool, pub mode: Option<String>, pub k: Option<f64> }
 impl GenCfg {
     pub fn from_env() -> Option<GenCfg> {
+        #[cfg(feature = "native-placement")]
         let rs = crate::gen::rs().is_some();
+        #[cfg(not(feature = "native-placement"))]
+        let rs = false;
         let ports = match std::env::var("ECON_GEN").ok().filter(|s| !s.is_empty()) {
             Some(p) => p.split(',').map(|x| x.trim().parse::<u16>().unwrap_or_else(|_| panic!("ECON_GEN: bad port {}", x))).collect(),
             None if rs => vec![],
@@ -1685,14 +1688,22 @@ fn js_str(v: &Value) -> String {
 /// request (crate::gen::GenRs::respond), else POSTed to a serve_gen server (ECON_GEN; the match seed picks the port)
 /// the in-process generator that answers this prep's request: ECON_GEN_RS_NORMAL at a normal round's prep (as gen_label tells
 /// one) when set, else ECON_GEN_RS
+#[cfg(feature = "native-placement")]
 fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
-    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
-    if normal { crate::gen::rs_normal().or_else(crate::gen::rs) } else { crate::gen::rs() }
+    legacy_model(g.wave.is_none())
+}
+#[cfg(feature = "native-placement")]
+fn legacy_model(boss: bool) -> Option<&'static crate::gen::GenRs> {
+    if boss { crate::gen::rs() } else { crate::gen::rs_normal().or_else(crate::gen::rs) }
 }
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
-    post_generator(gen_model(g), g.seed, gc, body)
+    #[cfg(feature = "native-placement")]
+    return post_generator(gen_model(g), g.seed, gc, body);
+    #[cfg(not(feature = "native-placement"))]
+    post_remote(g.seed, gc, body)
 }
 
+#[cfg(feature = "native-placement")]
 fn post_generator(m: Option<&crate::gen::GenRs>, seed: u32, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     if let Some(m) = m {
         match m.respond(body) {
@@ -1701,6 +1712,11 @@ fn post_generator(m: Option<&crate::gen::GenRs>, seed: u32, gc: &GenCfg, body: &
             Err(_) => {}
         }
     }
+    post_remote(seed, gc, body)
+}
+
+fn post_remote(seed: u32, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
+    if gc.ports.is_empty() { return Err("no generator server configured".into()); }
     let port = gc.ports[(seed as usize) % gc.ports.len()];
     let (status, out) = post_sync(port, &body.to_string(), "gen")?;
     let r = serde_json::from_str(&out).ok();
@@ -1754,6 +1770,12 @@ pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
 
 pub struct Generator<'a> {
     cfg: &'a GenCfg,
+    #[cfg(feature = "native-placement")]
+    backend: NativeGenerator<'a>,
+}
+
+#[cfg(feature = "native-placement")]
+struct NativeGenerator<'a> {
     model: Option<&'a crate::gen::GenRs>,
     scoring_model: Option<&'a crate::gen::GenRs>,
     scorer: Option<&'a crate::gen::ScorerRs>,
@@ -1762,21 +1784,27 @@ pub struct Generator<'a> {
 }
 
 impl<'a> Generator<'a> {
+    #[cfg(not(feature = "native-placement"))]
+    pub fn legacy(cfg: &'a GenCfg, _boss: bool) -> Self { Self { cfg } }
+
+    #[cfg(feature = "native-placement")]
     pub fn legacy(cfg: &'a GenCfg, boss: bool) -> Self {
         let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
-        let model = if boss { crate::gen::rs() } else { crate::gen::rs_normal().or_else(crate::gen::rs) };
+        let model = legacy_model(boss);
         let scoring_model = scorer.and_then(|_| crate::gen::rs_normal().or_else(crate::gen::rs));
-        Self { cfg, model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() }
+        Self { cfg, backend: NativeGenerator { model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() } }
     }
 
+    #[cfg(feature = "native-placement")]
     pub fn native(cfg: &'a GenCfg, model: &'a crate::gen::GenRs, scorer: Option<&'a crate::gen::ScorerRs>) -> Self {
-        Self { cfg, model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 }
+        Self { cfg, backend: NativeGenerator { model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 } }
     }
 }
 
 impl crate::placement::PlacementProvider for Generator<'_> {
     fn propose(&mut self, request: crate::placement::Request<'_>) -> Result<crate::placement::Proposal, String> {
         let gc = self.cfg;
+        #[cfg(feature = "native-placement")]
         let boss = request.boss;
         let mut body = json!({ "state": request.state, "seed": request.seed });
         if let Some(m) = &gc.mode { body["mode"] = json!(m); }
@@ -1786,20 +1814,27 @@ impl crate::placement::PlacementProvider for Generator<'_> {
         // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
         // the greedy layout
         // ECON_GEN_SCORER_LEADER=1 (2026-12-14): the scorer picks at leader preps too (its leader head, objective_b; the argmax, no gate)
-        let scorer = self.scorer;
-        if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(self.samples); body["plans"] = json!(true); }
-        // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
-        // fields them (not with the scorer's candidate pick: the scorer has no summon input)
-        if scorer.is_none() && self.model.map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = request.summons; }
-        let (status, out, r) = post_generator(self.model, request.game_seed, gc, &body)?;
-        let mut plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
+        #[cfg(feature = "native-placement")]
+        let (status, out, r) = {
+            let scorer = self.backend.scorer;
+            if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(self.backend.samples); body["plans"] = json!(true); }
+            // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
+            // fields them (not with the scorer's candidate pick: the scorer has no summon input)
+            if scorer.is_none() && self.backend.model.map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = request.summons; }
+            post_generator(self.backend.model, request.game_seed, gc, &body)?
+        };
+        #[cfg(not(feature = "native-placement"))]
+        let (status, out, r) = post_remote(request.game_seed, gc, &body)?;
+        let plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
             Some(p) => p.clone(),
             None => return Err(format!("gen: {}", out.chars().take(200).collect::<String>())),
         };
         let r = r.unwrap();
-        let mut picked: Option<(f64, String)> = None;
-        if let (Some(sc), Some(cands)) = (scorer, r.get("plans").and_then(|p| p.as_array())) {
-            let gm = self.scoring_model.ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
+        #[cfg(not(feature = "native-placement"))]
+        let picked: Option<(f64, String)> = None;
+        #[cfg(feature = "native-placement")]
+        let (plan, picked) = if let (Some(sc), Some(cands)) = (self.backend.scorer, r.get("plans").and_then(|p| p.as_array())) {
+            let gm = self.backend.scoring_model.ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
             let plans: Vec<Vec<Value>> = cands.iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect();
             if plans.is_empty() { return Err("empty generator candidates".into()); }
             let h = sc.heads(gm, &body["state"], &plans)?;
@@ -1807,9 +1842,9 @@ impl crate::placement::PlacementProvider for Generator<'_> {
                 else { h.iter().zip(&plans).map(|(x, p)| sc.objective(&x.0, plan_of_json(&Value::Array(p.clone())).map(|pl| (request.positional)(&pl)).unwrap_or(0.0))).collect() };
             let mut k = 0;
             for i in 1..v.len() { if v[i] > v[k] { k = i; } }
-            if !boss && (v[k] - v[0]) as f64 <= self.gate { k = 0; }
-            if !plans.is_empty() { plan = plans[k].clone(); picked = Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))); }
-        }
+            if !boss && (v[k] - v[0]) as f64 <= self.backend.gate { k = 0; }
+            (plans[k].clone(), Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))))
+        } else { (plan, None) };
         let truthy = |v: Option<&Value>| v.filter(|x| jsv::truthy(Some(x))).cloned();
         let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
         let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
@@ -1821,8 +1856,11 @@ impl crate::placement::PlacementProvider for Generator<'_> {
     }
 }
 
+#[cfg(feature = "native-placement")]
 fn scorer_leader() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_LEADER").map(|v| v == "1").unwrap_or(false)) }
+#[cfg(feature = "native-placement")]
 fn scorer_k() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_K").ok().and_then(|x| x.parse().ok()).unwrap_or(16.0)) }
+#[cfg(feature = "native-placement")]
 fn scorer_gate() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(0.0)) }
 /// ECON_GEN_SEARCH=K:M: (K samples, M seeds) or None
 pub fn gen_search_cfg() -> Option<(usize, usize)> {

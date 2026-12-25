@@ -5,6 +5,8 @@ edition = "2021"
 description = "Rust port of the battle-free 规程 economy environment (stronghold-rl/econ/full/env_full.mjs), bit-identical to the JS reference"
 
 [features]
+default = ["native-placement"]
+native-placement = []
 # Historical A/B runs only. Regular builds always use the corrected combat rules.
 audit-switches = []
 

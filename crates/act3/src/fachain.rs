@@ -59,8 +59,10 @@ fn env_num(k: &str, d: f64) -> f64 { match std::env::var(k) { Ok(s) if !s.is_emp
 /// the ppo / eval game setup (bin/sh_env.rs policy mode with ECON_REAL=1), plus a teacher that only drives the captures:
 /// pn 0 (no normal-round states) and boss_low_lp 0 (the FA keeps its real LP)
 pub fn cfg_for(greedy: bool) -> Result<Cfg, String> {
+    if !cfg!(feature = "native-placement") { return Err("fachain requires native-placement".into()); }
     if std::env::var("ECON_REAL").map(|v| v != "1").unwrap_or(true) { return Err("fachain needs ECON_REAL=1".into()); }
     let gen = teach::GenCfg::from_env().ok_or("fachain needs the generator (ECON_GEN_RS)")?;
+    #[cfg(feature = "native-placement")]
     if crate::gen::rs().is_none() { return Err("fachain needs ECON_GEN_RS (the in-process generator answers the mode-a requests)".into()); }
     Ok(Cfg { greedy, phi: env_num("ECON_PHI", 0.5), no_hunt: std::env::var("ECON_NOHUNT").map(|v| v != "0").unwrap_or(true), hard_ban: env_num("ECON_HARDBAN", 0.0),
         salt: env_num("ECON_SALT", 0.0), trace: false,
@@ -140,6 +142,7 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
     let st = teach::state_of(&mut g0, wave, true);
     let body = json!({ "state": st, "seed": seed_mix(seed, 14, 0), "mode": "a", "K": a.k.saturating_sub(1), "plans": true });
     let mut cands: Vec<(Plan, &'static str)> = vec![(start, "greedy")];
+    #[cfg(feature = "native-placement")]
     match crate::gen::rs().unwrap().respond(&body) {
         Ok(r) => for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             if cands.len() >= a.k { break; }

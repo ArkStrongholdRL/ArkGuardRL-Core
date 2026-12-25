@@ -209,6 +209,7 @@ fn main() {
     }
     // sh_env scorer_ref <requests.jsonl> <out.jsonl> (ECON_GEN_RS + ECON_GEN_SCORER): the placement scorer's raw heads per plan, as
     // stronghold-rl train/gen/export_scorer_rs.py ref writes them (a request is {"state", "plans"} or an ECON_GEN_LABEL record)
+    #[cfg(feature = "native-placement")]
     if args.first().map(|s| s == "scorer_ref").unwrap_or(false) {
         if args.len() < 3 { eprintln!("usage: sh_env scorer_ref <requests.jsonl> <out.jsonl>"); std::process::exit(2); }
         let (gm, sc) = match (stronghold_rs::gen::rs(), stronghold_rs::gen::scorer()) { (Some(g), Some(s)) => (g, s), _ => { eprintln!("scorer_ref needs ECON_GEN_RS and ECON_GEN_SCORER"); std::process::exit(2); } };

@@ -2,7 +2,9 @@
 //! Many 规程20 matches driven from Python. Each environment is one thread running the engine's own game loop; it blocks at a
 //! decision until `act`, and serves save / describe requests while it waits.
 mod placement;
-use placement::{Models, Policy};
+use placement::Policy;
+#[cfg(feature = "native-placement")]
+use placement::Models;
 use stronghold_rs::placement::{parse_plan, PlacementProvider};
 use stronghold_rs::teach::Plan;
 use numpy::{ndarray::{Array2, ArrayD}, IntoPyArray};
@@ -152,7 +154,13 @@ enum St { Idle, Running, Waiting(usize), Layout }
 struct Env { tx: mpsc::Sender<Cmd>, ep: u64, st: St }
 
 #[pyclass]
-struct Act3Pool { models: BTreeMap<String, Arc<Models>>, legacy: Option<Arc<Cfg>>, envs: Vec<Env>, rx: Mutex<mpsc::Receiver<Sent>> }
+struct Act3Pool {
+    #[cfg(feature = "native-placement")]
+    models: BTreeMap<String, Arc<Models>>,
+    legacy: Option<Arc<Cfg>>,
+    envs: Vec<Env>,
+    rx: Mutex<mpsc::Receiver<Sent>>,
+}
 
 fn bad(e: impl std::fmt::Display) -> PyErr { PyValueError::new_err(e.to_string()) }
 impl Act3Pool {
@@ -183,8 +191,13 @@ impl Act3Pool {
             let (tx, base) = (tx.clone(), base.clone());
             std::thread::Builder::new().name(format!("act3-{i}")).stack_size(64 << 20).spawn(move || worker(i, base, crx, tx)).map(|_| Env { tx: ctx, ep: 0, st: St::Idle })
         }).collect::<Result<_, _>>().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Self { envs, rx: Mutex::new(rx), models: BTreeMap::new(), legacy: None })
+        Ok(Self {
+            envs, rx: Mutex::new(rx), legacy: None,
+            #[cfg(feature = "native-placement")]
+            models: BTreeMap::new(),
+        })
     }
+    #[cfg(feature = "native-placement")]
     /// Register immutable model weights once per pool. The caller chooses the name for each episode.
     #[pyo3(signature = (name, leader, normal=None, scorer=None))]
     fn register_placement(&mut self, py: Python<'_>, name: &str, leader: &str, normal: Option<&str>, scorer: Option<&str>) -> PyResult<()> {
@@ -214,6 +227,9 @@ impl Act3Pool {
             Some("builtin") => Policy::Builtin,
             Some("external") => Policy::External,
             Some("recorded") => Policy::recorded(layouts.ok_or_else(|| bad("recorded placement requires layouts"))?)?,
+            #[cfg(not(feature = "native-placement"))]
+            Some(name) => return Err(bad(format!("no native-placement feature for {name}"))),
+            #[cfg(feature = "native-placement")]
             Some(name) => Policy::Native(self.models.get(name).cloned().ok_or_else(|| bad(format!("unknown placement {name}")))?),
         };
         self.begin(env, Job { seed, band: band.into(), core, start, from: None, acts: vec![], policy, layouts: vec![] })

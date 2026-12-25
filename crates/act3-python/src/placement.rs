@@ -6,16 +6,21 @@ use std::collections::BTreeMap;
 use std::panic::resume_unwind;
 use std::sync::Arc;
 use stronghold_rs::env::Cfg;
+#[cfg(feature = "native-placement")]
 use stronghold_rs::gen::{GenRs, ScorerRs};
 use stronghold_rs::placement::{parse_plan, PlacementProvider, Proposal, Request};
-use stronghold_rs::teach::{self, plan_out, GenCfg, Generator, Plan};
+use stronghold_rs::teach::{self, plan_out, Generator, Plan};
+#[cfg(feature = "native-placement")]
+use stronghold_rs::teach::GenCfg;
 
+#[cfg(feature = "native-placement")]
 pub(super) struct Models {
     leader: GenRs,
     normal: Option<GenRs>,
     scorer: Option<ScorerRs>,
 }
 
+#[cfg(feature = "native-placement")]
 impl Models {
     pub(super) fn load(leader: &str, normal: Option<&str>, scorer: Option<&str>) -> Result<Self, String> {
         Ok(Self {
@@ -30,6 +35,7 @@ impl Models {
 pub(super) enum Policy {
     Legacy(Arc<Cfg>),
     Builtin,
+    #[cfg(feature = "native-placement")]
     Native(Arc<Models>),
     Recorded(Arc<BTreeMap<i64, Plan>>),
     External,
@@ -51,7 +57,6 @@ impl Policy {
 
     pub(super) fn enabled(&self, boss: bool) -> bool {
         match self {
-            Self::Builtin => false,
             // Legacy battle search evaluates candidates on game copies in the original loop.
             Self::Legacy(cfg) => cfg.gen.as_ref().is_some_and(|gc| gc.all || boss)
                 && teach::gen_search_cfg().is_none() && teach::gen_search_normal_cfg().is_none(),
@@ -63,8 +68,9 @@ impl Policy {
 impl PlacementProvider for Driver<'_> {
     fn propose(&mut self, request: Request<'_>) -> Result<Proposal, String> {
         match &self.job.policy {
-            Policy::Builtin => unreachable!(),
+            Policy::Builtin => Ok(Proposal::new(request.current.clone(), "builtin")),
             Policy::Legacy(cfg) => Generator::legacy(cfg.gen.as_ref().unwrap(), request.boss).propose(request),
+            #[cfg(feature = "native-placement")]
             Policy::Native(models) => {
                 let cfg = GenCfg { all: true, mode: Some("b".into()), ports: vec![], k: None };
                 let (model, scorer) = if request.boss {
