@@ -131,6 +131,8 @@ pub struct Data {
     pub bonds: Vec<Bond>,
     pub bond_ix: HashMap<String, BId>,
     pub garrisons: Vec<Garrison>,
+    /// Non-battle records with no dispatch hook in the loaded rules.
+    pub unresolved_garrisons: usize,
     pub garrison_ix: HashMap<String, u16>,
     pub token_ix: HashMap<String, u16>,
     pub token_ids: Vec<String>,
@@ -158,6 +160,10 @@ fn read_json(path: &str) -> Value {
     // the parser grows its arrays and maps by doubling; a clone has none of the spare room, and this one is kept for good
     let v: Value = serde_json::from_str(&s).unwrap_or_else(|e| panic!("parse {}: {}", path, e));
     v.clone()
+}
+
+fn unresolved_garrisons(records: &[Garrison]) -> usize {
+    records.iter().filter(|g| g.hook.is_none() && g.raw["eventType"] != "IN_BATTLE").count()
 }
 
 impl Data {
@@ -226,6 +232,10 @@ impl Data {
             garrison_ix.insert(k.to_string(), garrisons.len() as u16);
             garrisons.push(Garrison::load(k, v));
         }
+        let unresolved_garrisons = unresolved_garrisons(&garrisons);
+        if unresolved_garrisons > 0 {
+            eprintln!("warning: {unresolved_garrisons} economy garrison(s) have no dispatch hook; run the garrison_audit test to identify them");
+        }
         let tok_obj = raw.get("tokens").and_then(|v| v.as_object()).cloned().unwrap_or_default();
         let token_ids: Vec<String> = jsv::js_keys(&tok_obj).into_iter().map(|s| s.to_string()).collect();
         let token_ix = token_ids.iter().enumerate().map(|(i, k)| (k.clone(), i as u16)).collect();
@@ -262,7 +272,7 @@ impl Data {
         let fixed_gift_items: Vec<IId> = garrisons.iter().filter(|g| g.effect_key == "SERVER_GAIN_EQUIP").filter_map(|g| g.raw.get("bbStr").and_then(|b| b.get("chess")).and_then(|x| x.as_str()).and_then(|s| item_ix.get(s).copied())).collect();
         let mut econ = crate::econ::tables::EconTables::load(&chess_ix, chess.len(), &token_ix, token_ids.len());
         econ.is_diy = chess.iter().map(|c| c.is_diy).collect();
-        Data { raw, chess, chess_ix, items, item_ix, bonds, bond_ix, garrisons, garrison_ix, token_ix, token_ids, mode_id: mode_id.to_string(), config, mode, economy, visible_chess, shop_items_by_tier, bond_ids, mode_inactive_bonds, inactive_enemies, fixed_gift_items, econ, commanders: Default::default(), base_index_cache: Default::default() }
+        Data { raw, chess, chess_ix, items, item_ix, bonds, bond_ix, garrisons, unresolved_garrisons, garrison_ix, token_ix, token_ids, mode_id: mode_id.to_string(), config, mode, economy, visible_chess, shop_items_by_tier, bond_ids, mode_inactive_bonds, inactive_enemies, fixed_gift_items, econ, commanders: Default::default(), base_index_cache: Default::default() }
     }
 
     pub fn econ(&self) -> &crate::econ::tables::EconTables { &self.econ }
@@ -485,4 +495,15 @@ fn merge_into(dst: &mut Value, src: &Value) {
         (Some(d), Some(s)) => { for (k, v) in s { match d.get_mut(k) { Some(x) if x.is_object() && v.is_object() => merge_into(x, v), _ => { d.insert(k.clone(), v.clone()); } } } }
         _ => *dst = src.clone(),
     }
+}
+
+#[test]
+fn unresolved_garrisons_count_skipped_economy_records() {
+    let row = |key: &str, event: &str| Garrison::load("sample", &serde_json::json!({
+        "effectKey": key, "eventType": event
+    }));
+    let resolved = [row("NEW", "IN_BATTLE"), row("SERVER_CONVERT_TEMP_BOND", "SERVER_BATTLE_FIN")];
+    assert_eq!(unresolved_garrisons(&resolved), 0);
+    let skipped = [row("NEW", "SERVER_GAIN"), row("SERVER_ADD_BOND", "NEW"), row("SERVER_CHESS_PRICE", "SERVER_GAIN")];
+    assert_eq!(unresolved_garrisons(&skipped), 3);
 }

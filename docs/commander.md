@@ -31,6 +31,8 @@ cargo test --locked -p stronghold_rs --lib garrison_audit -- --nocapture
 
 第二条命令只读 `SH_DATA_DIR` 下的 `garrisons.json`，可直接指向候选版本。经济侧特质按引擎的时点映射和[参数表](../crates/act3/src/effects/rules.rs)检查。未知键、无法分发的时点、未支持的参数或枚举值会使测试失败。输出中的 `desc` 标出依赖描述文本的记录，更新文案时需复核。测试不检查战斗特质、动态 ID 的有效性或实际结算结果。
 
+加载时，Rust 的 `Data.unresolved_garrisons` 和 Python 的 `env.pool.unresolved_garrisons` 统计无法匹配处理时点的经济特质记录。非零时会打印汇总警告，仍可开局。计数为零时也要运行参数审计，并单独核对装备池数量、敌人倍率等数值变化。
+
 - 新指挥官复用已支持的效果时，由 [support.rs](../crates/act3/src/band/support.rs) 按模式和整条技能链判定可用性。数值、目标和升级关系由游戏数据提供。
 - 新效果键在 `buffs` 中映射到主动指令、被动或战斗处理器。标记引用的效果放在 `marks`，技能字段取值放在 `fields`，暂未支持的键在 `unsupported` 注明原因。新增行为还需扩展 [registry.rs](../crates/act3/src/band/registry.rs) 的枚举和对应 Rust 分支。注册表编译进引擎，改后需重新构建。
 - Python 用 `env.pool.bands` 读取当前数据可用的指挥官。`load(data).BANDS` 和 Rust 的 `PORTED_BANDS` 保留 V3_1_1 兼容快照。模型 token 编号由 [strategy_ids.json](../crates/act3/data/strategy_ids.json) 固定。新 ID 暂按名称排序追加，正式固化时只追加并保留旧编号。
