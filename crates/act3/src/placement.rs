@@ -31,6 +31,10 @@ impl Proposal {
 }
 
 pub trait PlacementProvider {
+    /// Log the initial layout directly when this round needs no inference.
+    fn keep_current(&self, _boss: bool) -> bool { false }
+
+
     fn propose(&mut self, request: Request<'_>) -> Result<Proposal, String>;
 
     /// Record the moves that actually succeeded, with pre-move stack IDs for replay.
@@ -103,6 +107,11 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
     if (!boss && g.wave.is_none()) || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) {
         return Ok(None);
     }
+    let start = teach::board_plan(g);
+    if provider.keep_current(boss) {
+        provider.applied(g.round, &start, &Value::Null);
+        return Ok(None);
+    }
     let wave = if boss {
         let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
         let bid = if hidden { &g.setup.hidden_boss_id } else { &g.boss_id };
@@ -110,7 +119,6 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
     } else {
         teach::normal_wave(g.d, &g.setup, g.round)
     };
-    let start = teach::board_plan(g);
     let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761)
         ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
     let request = Request {

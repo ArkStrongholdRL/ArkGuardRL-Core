@@ -52,14 +52,16 @@ struct Act3State { job: Job, #[pyo3(get)] round: i64 }
 impl Act3State {
     /// Accepted placement actions for completed rounds, including fallback reasons.
     #[getter]
-    fn layouts(&self) -> String { Value::Array(self.job.layouts.clone()).to_string() }
+    fn layouts(&self) -> Option<String> {
+        self.job.policy.replayable().then(|| Value::Array(self.job.layouts.clone()).to_string())
+    }
 }
 
 /// raised through the game loop to leave a match early
 struct Leave;
 enum Cmd { Layout(Plan), New(u64, Job), Act(usize), Save(mpsc::Sender<Act3State>), Describe(mpsc::Sender<String>) }
 struct Decision { tok: Toks, cands: Vec<Cand>, phase: u8, round: i16, core: i16, bond: [f32; 4] }
-enum Event { Layout(String), Decision(Box<Decision>), Done(String), Error(String) }
+enum Event { Layout(u64, String), Decision(Box<Decision>), Done(String), Error(String) }
 type Sent = (usize, u64, Event);
 
 struct Driver<'a> { env: usize, ep: u64, rx: &'a mpsc::Receiver<Cmd>, tx: &'a mpsc::Sender<Sent>, next: &'a mut Option<(u64, Job)>,
@@ -73,8 +75,8 @@ impl Driver<'_> {
 }
 
 impl Seat<'static> for Driver<'_> {
-    fn placement(&mut self, boss: bool) -> Option<&mut dyn PlacementProvider> {
-        if self.job.policy.enabled(boss) { Some(self) } else { None }
+    fn placement(&mut self, _boss: bool) -> Option<&mut dyn PlacementProvider> {
+        if self.job.policy.replayable() { Some(self) } else { None }
     }
 
     fn round_start(&mut self, s: RoundState<'static>) {
@@ -140,7 +142,7 @@ fn worker(env: usize, base: Cfg, rx: mpsc::Receiver<Cmd>, tx: mpsc::Sender<Sent>
         let ev = match r {
             Ok(o) => {
                 let real: Value = o.real.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
-                Event::Done(json!({ "seed": seed, "band": cfg.band, "core": cfg.core, "decisions": n, "result": real, "diy": o.diy, "rounds": o.detail, "placements": d.job.layouts }).to_string())
+                Event::Done(json!({ "seed": seed, "band": cfg.band, "core": cfg.core, "decisions": n, "result": real, "diy": o.diy, "rounds": o.detail, "placements": d.job.policy.replayable().then_some(d.job.layouts) }).to_string())
             }
             Err(e) if e.is::<Leave>() => continue,
             Err(e) => Event::Error(text(e)),
@@ -150,7 +152,7 @@ fn worker(env: usize, base: Cfg, rx: mpsc::Receiver<Cmd>, tx: mpsc::Sender<Sent>
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum St { Idle, Running, Waiting(usize), Layout }
+enum St { Idle, Running, Waiting(usize), Layout(u64) }
 struct Env { tx: mpsc::Sender<Cmd>, ep: u64, st: St }
 
 #[pyclass]
@@ -173,7 +175,7 @@ impl Act3Pool {
     }
     fn ask<T: Send>(&mut self, py: Python<'_>, i: usize, f: impl FnOnce(mpsc::Sender<T>) -> Cmd) -> PyResult<T> {
         let e = self.env(i)?;
-        if !matches!(e.st, St::Waiting(_) | St::Layout) { return Err(bad(format!("env {i} is not at a decision"))); }
+        if !matches!(e.st, St::Waiting(_) | St::Layout(_)) { return Err(bad(format!("env {i} is not at a decision"))); }
         let (tx, rx) = mpsc::channel();
         let _ = e.tx.send(f(tx));
         py.detach(move || rx.recv()).map_err(|_| PyRuntimeError::new_err("the environment's thread has ended"))
@@ -204,9 +206,18 @@ impl Act3Pool {
         if matches!(name, "" | "builtin" | "external" | "recorded") || self.models.contains_key(name) {
             return Err(bad("reserved or duplicate placement name"));
         }
-        let models = py.detach(|| catch_unwind(|| Models::load(leader, normal, scorer)).map_err(text).and_then(|m| m)).map_err(bad)?;
+        let registered = &self.models;
+        let models = py.detach(|| catch_unwind(|| Models::load(registered, leader, normal, scorer))
+            .map_err(text).and_then(|m| m)).map_err(bad)?;
         self.models.insert(name.to_owned(), Arc::new(models));
         Ok(())
+    }
+
+    #[cfg(not(feature = "native-placement"))]
+    #[pyo3(signature = (name, leader, normal=None, scorer=None))]
+    fn register_placement(&self, name: &str, leader: &str, normal: Option<&str>, scorer: Option<&str>) -> PyResult<()> {
+        let _ = (name, leader, normal, scorer);
+        Err(bad("register_placement requires a Core build with native-placement enabled"))
     }
 
     /// A new match. `core`: the bond to play (its briefing group is kept); `start`: JSON, see stronghold_rs::seat::apply_start.
@@ -257,12 +268,16 @@ impl Act3Pool {
         Ok(())
     }
     /// Answer outstanding placement requests. Validate the complete batch before waking any worker.
-    fn place(&mut self, envs: Vec<usize>, plans: Vec<String>) -> PyResult<()> {
-        if envs.len() != plans.len() { return Err(bad("envs and plans differ in length")); }
+    fn place(&mut self, envs: Vec<usize>, plans: Vec<String>, request_ids: Vec<u64>) -> PyResult<()> {
+        if envs.len() != plans.len() || envs.len() != request_ids.len() {
+            return Err(bad("envs, plans and request_ids differ in length"));
+        }
         let mut seen = std::collections::HashSet::new();
         let mut parsed = vec![];
-        for (i, raw) in envs.into_iter().zip(plans) {
-            if !seen.insert(i) || self.env(i)?.st != St::Layout { return Err(bad(format!("unexpected layout for env {i}"))); }
+        for ((i, raw), id) in envs.into_iter().zip(plans).zip(request_ids) {
+            if !seen.insert(i) || self.env(i)?.st != St::Layout(id) {
+                return Err(bad(format!("stale or unexpected layout {id} for env {i}")));
+            }
             let plan = parse_plan(&serde_json::from_str(&raw).map_err(bad)?).map_err(bad)?;
             parsed.push((i, plan));
         }
@@ -297,7 +312,7 @@ impl Act3Pool {
             let e = &mut self.envs[i];
             if e.ep != ep { continue; } // a match left by reset / load
             match ev {
-                Event::Layout(req) => { e.st = St::Layout; layouts.push((i, req)); }
+                Event::Layout(id, req) => { e.st = St::Layout(id); layouts.push((i, req)); }
                 Event::Decision(d) => { e.st = St::Waiting(d.cands.len()); dec.push((i, d)); }
                 Event::Done(s) => { e.st = St::Idle; done.push((i, s)); }
                 Event::Error(s) => { e.st = St::Idle; errs.push((i, s)); }
@@ -415,6 +430,7 @@ fn _act3(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Act3State>()?;
     m.add_class::<Act3Live>()?;
     m.add_class::<Act3Placement>()?;
+    m.add("HAS_NATIVE_PLACEMENT", cfg!(feature = "native-placement"))?;
     m.add("BONDS", BONDS.to_vec())?;
     m.add("BANDS", PORTED_BANDS.to_vec())?;
     m.add("PHASES", PHASES.to_vec())?;

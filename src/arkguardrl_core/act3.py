@@ -47,13 +47,17 @@ class Act3Env:
 
     def __init__(self, data):
         self.pool = load(data).Act3Pool(1)
+        self._placement_id = None
 
     def _next(self):
+        self._placement_id = None
         batch, done, errors = self.pool.recv()
         if errors:
             raise RuntimeError(errors[0][1])
         if batch and 'placements' in batch:
-            return {'placement': json.loads(batch['placements'][0][1])}, None
+            request = json.loads(batch['placements'][0][1])
+            self._placement_id = request.pop('request_id')
+            return {'placement': request}, None
         return (None, json.loads(done[0][1])) if done else (batch, None)
 
     def register_placement(self, name, leader, normal=None, scorer=None):
@@ -64,7 +68,7 @@ class Act3Env:
     def reset(self, seed, band='band_bonus', core=None, start=None, *, placement=None, layouts=None):
         """Choose builtin, external, recorded, a registered name, or the legacy default."""
         self.pool.reset(0, seed, band, core, None if start is None else json.dumps(start),
-                        placement, None if layouts is None else json.dumps(layouts))
+                        placement, layouts if layouts is None or isinstance(layouts, str) else json.dumps(layouts))
         return self._next()
 
     def step(self, action):
@@ -74,7 +78,9 @@ class Act3Env:
 
     def place(self, plan):
         """Answer an external placement request with [[uid, "row,col", direction], ...]."""
-        self.pool.place([0], [json.dumps(plan)])
+        if self._placement_id is None:
+            raise ValueError('no placement request pending')
+        self.pool.place([0], [json.dumps(plan)], [self._placement_id])
         return self._next()
 
     def save(self):
@@ -85,4 +91,7 @@ class Act3Env:
         return self._next()
 
     def describe(self):
-        return json.loads(self.pool.describe(0))
+        state = json.loads(self.pool.describe(0))
+        if self._placement_id is not None:
+            state.pop('request_id', None)
+        return state
