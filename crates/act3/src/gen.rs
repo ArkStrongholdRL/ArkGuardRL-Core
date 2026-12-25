@@ -399,7 +399,11 @@ impl Tab {
                 }
             }
         }
-        // route map → float16 (online.Batch)
+        // Resolve paths in field coordinates first. Co-op leader requests carry a side;
+        // invert Battle::board_tile for the local deploy grid and attack ranges.
+        // Mirroring takes precedence over colOffset. Untagged solo inputs stay unchanged.
+        let side = pstr(s, "side").filter(|_| truthy(s.get("boss")));
+        let offset = num("colOffset") as i32;
         let mut m = vec![[0f32; 3]; G + 1];
         for r in s["wave"].get("routes").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             if !truthy(Some(&r)) || r.as_object().map(|o| o.is_empty()).unwrap_or(false) { continue; }
@@ -407,6 +411,12 @@ impl Tab {
             let l = (tl.len() as i64 - 1).max(1) as f64;
             let fly = pstr(&r, "m") == Some("FLY");
             for (k, &(a, b)) in tl.iter().enumerate() {
+                if !(0..NR).contains(&a) || !(0..NC).contains(&b) { continue; }
+                let (a, b) = match side {
+                    Some("R") => (a - crate::sim::BOSS_ROW_OFFSET, crate::sim::COLS - 1 - b),
+                    Some("L") => (a - crate::sim::BOSS_ROW_OFFSET, b.saturating_sub(offset)),
+                    _ => (a, b),
+                };
                 if !(0..NR).contains(&a) || !(0..NC).contains(&b) { continue; }
                 let i = (a * NC + b) as usize;
                 if fly { m[i][2] += 1.0; } else { m[i][0] += 1.0; let v = k as f64 / l; if v > m[i][1] as f64 { m[i][1] = v as f32; } }
@@ -696,6 +706,42 @@ impl Placement {
 #[cfg(all(test, feature = "native-placement"))]
 mod tests {
     use super::native::{Pcg64, expf};
+    #[test]
+    fn coop_leader_routes_reach_local_native_geometry() {
+        use super::{geometry, json, Tab, NC};
+        // R14 boss_2 has a walk ending at (2,2) without a mirrored walk.
+        // Add a flight on the opposite side to distinguish the two channels.
+        let tab = Tab::read(&json!({
+            "chess": {}, "tab_chess": {}, "tab_tokens": {}, "adj_token": "",
+            "basei": {}, "eki": {}, "ngk": 0, "ne": 0,
+            "stages": {"test": {"3,10->2,2": [[3,10], [3,2], [2,2]]}}
+        }), false, false).unwrap();
+        let mut state = json!({
+            "stage": "test", "boss": true, "side": "L", "colOffset": 0,
+            "deployMap": [["9,2","melee"]], "pieces": [{"uid":1,"id":"op","at":"9,2"}],
+            "wave": {"routes": [
+                {"m":"WALK","s":[3,10],"e":[2,2]},
+                {"m":"FLY","s":[3,18],"e":[2,18]}
+            ]}
+        });
+        let left = tab.feats(&state, false).unwrap();
+        let tile = (9 * NC + 2) as usize;
+        assert_eq!(left.route[tile], [1., 1., 0.]);
+        assert_eq!(left.route[tile + NC as usize], [1., 0.5, 0.]);
+        assert_eq!(&geometry(&left)[3..6], &[0., 1., 1.]);
+
+        state["side"] = json!("R");
+        state["colOffset"] = json!(8);
+        let right = tab.feats(&state, false).unwrap();
+        assert_eq!(left.tiles, right.tiles);
+        assert_eq!(right.route[tile], [0., 0., 1.]);
+        assert_eq!(&geometry(&right)[3..6], &[0.125, 0., 0.]);
+
+        state["side"] = json!(null);
+        let solo = tab.feats(&state, false).unwrap();
+        assert_eq!(solo.route[(2 * NC + 2) as usize], [1., 1., 0.]);
+        assert_eq!(solo.route[tile], [0.; 3]);
+    }
     #[test]
     fn numpy_default_rng() {
         // numpy 2.4: np.random.default_rng(12345).random(4), default_rng(0).random(2), default_rng(889522291).random(2)

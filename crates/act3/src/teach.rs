@@ -238,6 +238,16 @@ pub fn boss_wave_solo(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id
         if solo && !t.ends_with("_s") && d.rec("waves", &format!("{}_s", t)).is_some() { template_id = Some(format!("{}_s", t)); }
         else if !solo && t.ends_with("_s") && d.rec("waves", t.trim_end_matches("_s")).is_some() { template_id = Some(t.trim_end_matches("_s").to_string()); }
     }
+    boss_template(d, setup, round, template_id)
+}
+
+/// Expand the template selected at round start, including the paired field in co-op.
+pub(crate) fn selected_boss_wave(g: &Game) -> WaveJs {
+    let wave = g.boss_wave.as_ref().expect("leader round requires a wave");
+    boss_template(g.d, &g.setup, g.round, wave.template_id.clone())
+}
+
+fn boss_template(d: &Data, setup: &crate::waves::Setup, round: i64, template_id: Option<String>) -> WaveJs {
     let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
     let tpl = match tpl { Some(t) => t, None => return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit: f64::INFINITY, overrides: json!({}), actions: vec![], leader: false } };
     let pick = setup.picks.get(round as usize).cloned().flatten();
@@ -1169,9 +1179,14 @@ pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
     let mut layers = Map::new();
     for (b, v) in &g.layers { layers.insert(d.bond(*b).id.clone(), jn(*v)); }
     let dm: Vec<Value> = g.deploy_map_now().iter().map(|(k, m)| json!([key_str(*k), if *m { "melee" } else { "ranged" }])).collect();
-    json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
+    let mut state = json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
         "lvl": g.shop.level, "cap": g.deploy_cap(), "band": g.band_id, "P": null, "pieces": pieces, "bonds": bonds, "layers": layers, "deployMap": dm,
-        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes } })
+        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes } });
+    if let (true, Some((side, offset))) = (boss, g.coop_boss_side) {
+        state["side"] = json!(side);
+        state["colOffset"] = json!(offset);
+    }
+    state
 }
 
 /// prepPositional(ps, gd, pieces, plan): the positional prep-phase layers of a layout
@@ -1479,7 +1494,7 @@ pub(crate) fn sig_of(plan: &Plan) -> String {
 /// refinement rounds around the top 6), scored by the server; a normal round keeps the start unless the predicted gain
 /// exceeds the gate. Ok(None): nothing to pick (no wave, no board, no operator on it).
 pub fn pick_noeval(g: &mut Game, trnd: &mut TeachRng, pc: &PickCfg) -> Result<Option<PickOut>, String> {
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    let boss = crate::placement::is_leader(g);
     if (!boss && g.wave.is_none()) || g.board.v.is_empty() { return Ok(None); }
     let map = g.deploy_map_now();
     let chess_on: Vec<(u32, u16)> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| (x.1.uid, x.1.id)).collect();
@@ -1526,11 +1541,7 @@ pub fn pick_noeval(g: &mut Game, trnd: &mut TeachRng, pc: &PickCfg) -> Result<Op
         for _ in 0..k { if let Some(x) = edit(&c, rnd) { c = x; } }
         c
     };
-    let wave = if boss {
-        let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
-        let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-        boss_wave(g.d, &g.setup, g.round, &bid)
-    } else { normal_wave(g.d, &g.setup, g.round) };
+    let wave = if boss { selected_boss_wave(g) } else { normal_wave(g.d, &g.setup, g.round) };
     let st = state_of(g, &wave, boss);
     let start = board_plan(g);
     let port = pc.ports[(g.seed as usize) % pc.ports.len()];
@@ -1607,7 +1618,7 @@ fn js_str(v: &Value) -> String {
 /// one) when set, else ECON_GEN_RS
 #[cfg(feature = "native-placement")]
 fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
-    legacy_model(g.wave.is_none())
+    legacy_model(crate::placement::round_kind(g)?)
 }
 #[cfg(feature = "native-placement")]
 fn legacy_model(boss: bool) -> Option<&'static crate::gen::GenRs> {
@@ -1682,7 +1693,8 @@ pub fn gen_check(g: &mut Game, plan: &[Value]) -> Option<String> {
 
 /// The compatibility path for command-line environments. Explicit providers need no process globals.
 pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
-    crate::placement::decide(g, &mut Generator::legacy(gc, g.wave.is_none()))
+    let Some(boss) = crate::placement::round_kind(g) else { return Ok(None) };
+    crate::placement::decide(g, &mut Generator::legacy(gc, boss))
 }
 
 pub struct Generator<'a> {
@@ -1813,7 +1825,7 @@ pub fn gen_measure_on() -> bool { gen_measure_cfg().is_some() }
 pub fn gen_measure(g: &mut Game, gc: &GenCfg) {
     let (k, sp, sm) = match gen_measure_cfg() { Some(x) => x, None => return };
     if g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    let boss = crate::placement::is_leader(g);
     if !boss && g.wave.is_none() { return; }
     let h = (g.seed.wrapping_mul(2654435761) ^ (g.round as u32).wrapping_mul(0x9e3779b9)) as f64 / u32::MAX as f64;
     let pn: f64 = std::env::var("ECON_GEN_MEASURE_PN").ok().and_then(|x| x.parse().ok()).unwrap_or(0.3);
@@ -1922,8 +1934,8 @@ fn gen_label_boss(g: &mut Game, gc: &GenCfg, k: usize, sn: usize) {
 }
 pub fn gen_label(g: &mut Game, gc: &GenCfg) {
     let (k, sn) = match gen_label_cfg() { Some(x) => x, None => return };
-    if g.wave.is_none() && g.boss_wave.is_some() { if gen_label_leader() { gen_label_boss(g, gc, k, sn); } return; }
-    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+    if crate::placement::is_leader(g) { if gen_label_leader() { gen_label_boss(g, gc, k, sn); } return; }
+    let normal = crate::placement::round_kind(g) == Some(false);
     if !normal || g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
     if g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) { return; }
     let h = (g.seed.wrapping_mul(2246822519) ^ (g.round as u32).wrapping_mul(0x85eb_ca6b)) as f64 / u32::MAX as f64;
@@ -2018,21 +2030,19 @@ fn gen_search_normal(g: &mut Game, gc: &GenCfg, k: usize, m: usize) -> Result<Op
 }
 pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
     if let Some((k, m)) = gen_search_normal_cfg() {
-        let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+        let normal = crate::placement::round_kind(g) == Some(false);
         if normal && !g.board.v.is_empty() && g.board.v.iter().any(|x| x.1.kind == Kind::Chess) && !g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) {
             return gen_search_normal(g, gc, k, m);
         }
     }
     let (k, m) = match gen_search_cfg() { Some(x) => x, None => return gen_pick(g, gc) };
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    let boss = crate::placement::is_leader(g);
     if !boss || g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return gen_pick(g, gc); }
     // ECON_GEN_SEARCH_DIY=1: search boards with a 自选 piece too (the game thread's 自选 data view is live, as in fachain's captures)
     let diy_ok = std::env::var("ECON_GEN_SEARCH_DIY").map(|v| v == "1").unwrap_or(false);
     if !diy_ok && g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) { return gen_pick(g, gc); }
     let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
-    let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let wave = boss_wave(g.d, &g.setup, g.round, &bid);
-    let st = state_of(g, &wave, true);
+    let st = state_of(g, &selected_boss_wave(g), true);
     let start = board_plan(g);
     let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
     let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
@@ -2047,6 +2057,10 @@ pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, St
     let sim = crate::env::sim_ctx();
     let br = sim.data.raw["game"]["bossRules"].clone();
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
+    // ECON_GEN_SEARCH explicitly opts into a single-board rollout for ranking.
+    // The generator request above still sees the actual field.
+    let bid = if hidden { &g.setup.hidden_boss_id } else { &g.boss_id };
+    let wave = boss_wave(g.d, &g.setup, g.round, bid.as_deref().unwrap_or_default());
     let ts = boss_time_scale(&br, g.d.is_solo());
     let seeds: Vec<u32> = (0..m as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(1).wrapping_mul(104729)) ^ 0x5eed_1e5).collect();
     let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: m, lam: 0.5, boss_low_lp: 0.0 }, false);

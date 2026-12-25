@@ -38,6 +38,7 @@ impl<'d> Game<'d> {
             uid_seq: 0,
             wave: None,
             boss_wave: None,
+            coop_boss_side: None,
             hidden_layer_sum: 0.0,
             dispatch_depth: 0,
             band_id: None,

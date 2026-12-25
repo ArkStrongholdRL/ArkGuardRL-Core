@@ -142,7 +142,9 @@ fn worker(env: usize, base: Cfg, rx: mpsc::Receiver<Cmd>, tx: mpsc::Sender<Sent>
         let ev = match r {
             Ok(o) => {
                 let real: Value = o.real.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
-                Event::Done(json!({ "seed": seed, "band": cfg.band, "core": cfg.core, "decisions": n, "result": real, "diy": o.diy, "rounds": o.detail, "placements": d.job.policy.replayable().then_some(d.job.layouts) }).to_string())
+                let layouts = d.job.policy.replayable().then_some(d.job.layouts);
+                let fallbacks = layouts.as_deref().map(stronghold_rs::placement::fallback_count);
+                Event::Done(json!({ "seed": seed, "band": cfg.band, "core": cfg.core, "decisions": n, "result": real, "diy": o.diy, "rounds": o.detail, "placements": layouts, "placement_fallbacks": fallbacks }).to_string())
             }
             Err(e) if e.is::<Leave>() => continue,
             Err(e) => Event::Error(text(e)),

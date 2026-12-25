@@ -1,11 +1,15 @@
 """Record or compare CPU-only, full Act3Env episodes with scripted legal choices.
 
-    python tools/episode_parity.py record before.json.gz --data DATA [--leaders]
+    python tools/episode_parity.py record before.json.gz --data DATA [--leaders] [--placement default]
     python tools/episode_parity.py check before.json.gz --data DATA
 
 --leaders adds two fixed seed-137 matches from Final Assault through Hidden Core,
 keeping or rearranging the imported board. Check reuses the recorded cases and
 candidate indices, including for baselines recorded without --leaders.
+
+The default test policy is builtin. --placement default uses Core's normal
+reset path with its native model and records the weight digest too. An explicit
+--model NAME.genrs selects a bundle under DATA/models. Check follows the header.
 
 Version 2 checks the SHA-256 of each input file before replay. Use
 --allow-data-change on check to compare across known data changes.
@@ -37,6 +41,8 @@ def data_digests(root):
              and p.name.lower() != 'local-fx.json']
     paths.extend(Path(os.environ[k]) for k in (
         'SH_SIMDATA', 'SH_LOADOUT', 'SH_TABLES', 'SH_DIY', 'ECON_DIY_POOL', 'SH_ENEMY_BUFFS'))
+    if os.environ.get('ECON_GEN_RS'):
+        paths.append(Path(os.environ['ECON_GEN_RS']))
     # version::econ_path and econ/{tabs,score,gains}.rs. SH_LOADOUT overrides
     # the versioned loadout. The builtin placement path reads no model files.
     version = os.environ['ECON_VERSION']
@@ -132,13 +138,33 @@ def require(expected, actual, label):
         raise ValueError(difference(expected, actual, label))
 
 
-def play(env, case, expected, *, placements, baseline_placements):
+def configure_placement(ext, root, policy, model):
+    if policy == 'builtin' and model is None:
+        os.environ.pop('ECON_GEN_RS', None)
+        os.environ['ECON_CMD_CAND'] = '1'
+        return
+    if policy != 'default':
+        raise ValueError('expected builtin or default placement; --model requires default')
+    if not getattr(ext, 'HAS_NATIVE_PLACEMENT', True):
+        raise ValueError('default placement requires native-placement')
+    if model is not None:
+        if (not isinstance(model, str) or Path(model).name != model
+                or not model.endswith('.genrs') or '\\' in model or ':' in model):
+            raise ValueError('model must be a .genrs filename under DATA/models')
+        os.environ['ECON_GEN_RS'] = str(root.resolve() / 'models' / model)
+    if not os.environ.get('ECON_GEN_RS'):
+        raise ValueError('default placement has no native model configured')
+    if not Path(os.environ['ECON_GEN_RS']).is_file():
+        raise ValueError(f"missing placement model {os.environ['ECON_GEN_RS']}")
+
+
+def play(env, case, expected, *, placements, baseline_placements, policy):
     rng = random.Random(f"{case['band']}-{case['seed']}")
     args = {k: case[k] for k in ('band', 'seed', 'core', 'start')}
     # Before the placement API, clearing ECON_GEN_RS before pool creation
     # selected the same initial layout. Don't catch reset errors as API probes.
-    policy = {'placement': 'builtin'} if placements else {}
-    obs, game = env.reset(**args, **policy)
+    options = {'placement': 'builtin'} if placements and policy == 'builtin' else {}
+    obs, game = env.reset(**args, **options)
     steps, used, saved = [], Counter(), None
     rd = None
     while obs is not None:
@@ -183,8 +209,12 @@ def play(env, case, expected, *, placements, baseline_placements):
     run = dict(steps=steps, game=game)
     if expected is not None:
         require(len(expected['steps']), len(steps), 'decision count')
-        # Only omit the new field when the recorder explicitly lacked this API.
-        common = game if baseline_placements else {k: v for k, v in game.items() if k != 'placements'}
+        common = game.copy()
+        if not baseline_placements:
+            common.pop('placements', None)
+        # An older recorder could lack the derived fallback count.
+        if 'placement_fallbacks' not in expected['game']:
+            common.pop('placement_fallbacks', None)
         require(expected['game'], common, 'game')
     if case['restore']:
         if saved is None:
@@ -202,8 +232,12 @@ def play(env, case, expected, *, placements, baseline_placements):
 def strip_timing(game):
     for field in ('pickMs', 'probeMs'):
         game['result'].pop(field, None)
-    for layout in game.get('placements', ()):
+    for layout in game.get('placements') or ():
         layout.pop('ms', None)
+    if 'placement_fallbacks' in game:
+        count = None if game.get('placements') is None else sum(
+            row['fallback'] is not None for row in game['placements'])
+        require(count, game['placement_fallbacks'], 'placement fallback count')
 
 
 def replay(env, initial, steps, game, label):
@@ -218,9 +252,18 @@ def replay(env, initial, steps, game, label):
         raise ValueError(f'{label} unexpected extra decision')
     strip_timing(result)
     # The extension counts only decisions emitted since load().
-    # Only recorded placement reports proposal diagnostics. Keep them in the baseline.
-    picks = result['result'].pop('picks', None) if label == 'recorded' else None
-    require(dict(game, decisions=len(steps)), result, label)
+    expected = dict(game, decisions=len(steps))
+    picks = None
+    if label == 'recorded':
+        # Replay applies accepted plans directly. Native proposal diagnostics
+        # and rejections only belong to the original run, checked separately.
+        picks = result['result'].pop('picks', None)
+        expected['result'] = game['result'].copy()
+        expected['result'].pop('picks', None)
+        expected['placements'] = [dict(row, fallback=None) for row in game['placements']]
+        if 'placement_fallbacks' in game:
+            expected['placement_fallbacks'] = 0
+    require(expected, result, label)
     return picks
 
 
@@ -269,26 +312,29 @@ def main():
                         help='check only, warn and replay even when input digests differ')
     parser.add_argument('--seeds', type=int, nargs='+', help='record only, default 137')
     parser.add_argument('--bands', nargs='+', help='record only, default all ported bands')
+    parser.add_argument('--placement', choices=('builtin', 'default'),
+                        help='record only, use builtin (no model) or default (native model)')
+    parser.add_argument('--model', help='record only, override the default model with NAME.genrs under DATA/models')
     parser.add_argument('--leaders', action='store_true',
                         help='record only, append two fixed R14–15 cases with lineup and layout details')
     args = parser.parse_args()
     recording = args.mode == 'record'
     if recording and args.allow_data_change:
         parser.error('--allow-data-change is only valid for check')
-    if not recording and (args.seeds or args.bands or args.leaders):
+    if not recording and (args.seeds or args.bands or args.leaders or args.placement or args.model is not None):
         parser.error('check uses the cases in the baseline')
     os.environ['CUDA_VISIBLE_DEVICES'] = ''
     os.environ.pop('ARK_PLACEMENT_TIMING', None)
     os.environ.pop('ARK_LEGACY_COMMAND_ENCODING', None)
     ext = load(args.data)
-    os.environ.pop('ECON_GEN_RS', None)
-    os.environ['ECON_CMD_CAND'] = '1'
-    digests = data_digests(args.data)
-    fingerprint = hashlib.sha256(json.dumps(digests, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:12]
     leader_env = None
     actions = Counter()
     counts = Counter()
     started = time.monotonic()
+    # Check the requested model before creating a new output file.
+    if recording:
+        header = dict(version=2, placement=args.placement or 'builtin', model=args.model)
+        configure_placement(ext, args.data, header['placement'], args.model)
     # Omit the output filename and timestamp from the gzip header as well.
     with (args.file.open('xb' if recording else 'rb') as raw,
           gzip.GzipFile(filename='', mode='wb' if recording else 'rb', fileobj=raw,
@@ -296,6 +342,20 @@ def main():
           io.TextIOWrapper(gz, encoding='utf-8', newline='\n') as stream):
         if not recording:
             header = read_row(stream, 'header')
+            configure_placement(ext, args.data, header.get('placement', 'builtin'), header.get('model'))
+        policy = header.get('placement', 'builtin')
+        # Different releases of the loader may select different rules even
+        # with the same model and data. Only log non-path options.
+        settings = {k: os.environ.get(k) for k in (
+            'SH_REAL_FIXES', 'SH_DEV_FIXES', 'SH_LIVE_LAYERS', 'SH_SOLO_MOVE', 'SH_EQUIP_BAN',
+            'ECON_GEN_MODE', 'ECON_REAL_PICK', 'ECON_CMD_CAND')}
+        if recording:
+            header['settings'] = settings
+        elif 'settings' in header:
+            require(header['settings'], settings, 'simulation settings')
+        digests = data_digests(args.data)
+        fingerprint = hashlib.sha256(json.dumps(digests, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:12]
+        if not recording:
             check_data(header, digests, args.allow_data_change)
         env = Act3Env(args.data)
         if recording:
@@ -310,7 +370,7 @@ def main():
             raise ValueError('baseline requires a nonempty list of cases')
         placements = 'placement' in inspect.signature(env.reset).parameters
         if recording:
-            header = dict(version=2, data_sha256=digests, cases=matrix, placements=placements)
+            header.update(data_sha256=digests, cases=matrix, placements=placements)
             stream.write(json.dumps(header) + '\n')
         # Original v1 and v2 files always contained placements.
         baseline_placements = header.get('placements', True)
@@ -327,7 +387,7 @@ def main():
                 leader_env = Act3Env(args.data)
             try:
                 run = play(leader_env if case.get('leader') else env, case, expected,
-                           placements=placements, baseline_placements=baseline_placements)
+                           placements=placements, baseline_placements=baseline_placements, policy=policy)
             except Exception as error:
                 print(f"{case['band']} seed={case['seed']} start={case['start']}: {error}", file=sys.stderr)
                 if recording:
@@ -338,13 +398,14 @@ def main():
                 stream.write(json.dumps(run, separators=(',', ':'), allow_nan=False) + '\n')
             counts['games'] += 1
             counts['rounds'] += len(run['game']['rounds'])
+            counts['placements'] += len(run['game'].get('placements') or [])
             counts['restores'] += case['restore']
             counts['recorded_replays'] += 'recorded_picks' in run
             counts['decisions'] += len(run['steps'])
             actions.update(step['action'][0] for step in run['steps'])
         if not recording and stream.read(1):
             raise ValueError('extra baseline rows')
-    print(dict(counts), dict(actions), f'data={fingerprint}', f'{time.monotonic() - started:.2f}s')
+    print(dict(counts), dict(actions), f'placement={policy}', f'data={fingerprint}', f'{time.monotonic() - started:.2f}s')
     return int(bool(counts['failed']))
 
 
