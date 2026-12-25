@@ -4,14 +4,28 @@
 
 ## 固定参考服
 
-参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。[对拍代码](../crates/act3/src/command.rs)检查提交、数据树及参考代码和数据的工作区状态。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_1.sha256)。
+参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。对拍与数据准备共用[版本清单](../crates/act3/data/reference.json)。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_1.sha256)。
+
+## 准备训练数据
+
+需要 Git、Node.js 和 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 Git 检出目录。使用独立的参考服检出目录，输出路径必须尚不存在。
 
 ```sh
 export SP_REPO=/path/to/Stronghold-Protocol
 export DATA=/path/to/act3-data
 git -C "$SP_REPO" switch --detach 8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4
+python3 tools/prepare_data.py "$DATA" --alphaark /path/to/alpha-ark
+python3 tools/prepare_data.py --check "$DATA"
+```
+
+迁移已有训练包时，在生成命令后加 `--source /path/to/old-data`，沿用原技能、模组、自选池、经济表和敌方增益记录。工具从参考服复制 16 份游戏表，用固定版本的 AlphaArk 脚本重建布阵表、自选表和战斗数据。可选的 `models/*.genrs` 按原名复制，权重不计入校验。准备完成后，把 `$DATA` 传给 `Act3Env`。运行模拟器无需两个上游仓库。
+
+## 运行 Rust 测试
+
+```sh
 export ECON_VERSION=act3autochess@V3_1_1
-export SH_DATA_DIR="$SP_REPO/data/versions/act3autochess-v3_1_1"
+export SH_DATA_DIR="$DATA/data/stronghold-protocol/act3autochess-v3_1_1"
+export SH_SOLO_MOVE=training
 export SH_TABLES="$DATA/engine/tables_v3_1_1.json"
 export SH_LOADOUT="$DATA/data/loadout_v3_1_1.json"
 export SH_ECON_DIR="$DATA/training/econ"
@@ -23,7 +37,7 @@ cargo test --locked -p stronghold_rs --lib
 ## 数据更新
 
 ```sh
-python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
+python3 tools/coverage.py "$SH_DATA_DIR" --upstream "$SP_REPO" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
 cargo test --locked -p stronghold_rs --lib garrison_audit -- --nocapture
 ```
 

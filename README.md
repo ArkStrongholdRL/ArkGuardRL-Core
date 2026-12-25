@@ -12,7 +12,7 @@ cd ArkGuardRL-Core
 python -m pip install .
 ```
 
-请自备 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 `data/`、`engine/`、`training/econ/`，另把游戏数据放在 `data/stronghold-protocol/act3autochess-v3_1_1/`。默认布阵还需要 `models/placement-v0.2.0.genrs`。使用内置规则、外部布阵或回放时无需权重。
+按[数据准备](docs/commander.md#准备训练数据)从固定参考服和 AlphaArk v0.3.2 生成数据目录。默认布阵还需要 `models/placement-v0.2.0.genrs`。使用内置规则、外部布阵或回放时无需权重。
 
 [布阵与回放](docs/placement.md) · [规则维护与对拍](docs/commander.md)
 
