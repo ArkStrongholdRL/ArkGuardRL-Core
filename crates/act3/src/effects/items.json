@@ -1,0 +1,19 @@
+{
+  "equip_destory_gain_random_coin": "RandomCoin",
+  "use_equip_bond_layer": "BondLayer",
+  "use_equip_take_shop": "TakeShop",
+  "gain_coin_when_round_start": "RoundCoin",
+  "equip_destory_first_bond_char": "FirstBondChar",
+  "use_equip_next_gold": "NextGold",
+  "prep_end_act_bond": "PrepEndBond",
+  "equip_destory_gain_coin": "Passbook",
+  "use_equip_spe_goods_first_bond": "FirstBondOffer",
+  "use_equip_spe_goods_equip": "EquipmentOffer",
+  "equip_tier_recr_gift": "RecruitGift",
+  "use_equip_reward_same_tier": "SameTier",
+  "equip_round_start_upgrade_char": "PromoteNextRound",
+  "use_equip_upgrade_char": "PromoteNow",
+  "equip_destory_skill_pool": "SkillDraft",
+  "equip_use_main_bond": "MainBondShop",
+  "equip_use_deploy": "DeployCap"
+}

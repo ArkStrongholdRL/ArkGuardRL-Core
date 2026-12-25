@@ -141,6 +141,7 @@ pub struct Data {
     pub inactive_enemies: Vec<String>,
     pub fixed_gift_items: Vec<IId>,
     pub econ: crate::econ::tables::EconTables,
+    pub(crate) item_handlers: std::sync::OnceLock<crate::effects::items::Handlers>,
     pub(crate) commanders: std::sync::OnceLock<crate::band::Catalog>,
     /// cands.rs base_index (lazy)
     pub base_index_cache: std::sync::OnceLock<Vec<CId>>,
@@ -255,7 +256,7 @@ impl Data {
         let fixed_gift_items: Vec<IId> = garrisons.iter().filter(|g| g.effect_key == "SERVER_GAIN_EQUIP").filter_map(|g| g.raw.get("bbStr").and_then(|b| b.get("chess")).and_then(|x| x.as_str()).and_then(|s| item_ix.get(s).copied())).collect();
         let mut econ = crate::econ::tables::EconTables::load(&chess_ix, chess.len(), &token_ix, token_ids.len());
         econ.is_diy = chess.iter().map(|c| c.is_diy).collect();
-        Data { raw, chess, chess_ix, items, item_ix, bonds, bond_ix, garrisons, garrison_ix, token_ix, token_ids, mode_id: mode_id.to_string(), config, mode, economy, visible_chess, shop_items_by_tier, bond_ids, mode_inactive_bonds, inactive_enemies, fixed_gift_items, econ, commanders: Default::default(), base_index_cache: Default::default() }
+        Data { raw, chess, chess_ix, items, item_ix, bonds, bond_ix, garrisons, garrison_ix, token_ix, token_ids, mode_id: mode_id.to_string(), config, mode, economy, visible_chess, shop_items_by_tier, bond_ids, mode_inactive_bonds, inactive_enemies, fixed_gift_items, econ, item_handlers: Default::default(), commanders: Default::default(), base_index_cache: Default::default() }
     }
 
     pub fn econ(&self) -> &crate::econ::tables::EconTables { &self.econ }
