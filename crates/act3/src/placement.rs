@@ -3,7 +3,36 @@
 use crate::game::{Board, Dir, Game, Kind, Piece};
 use crate::teach::{self, Plan};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+/// The same wave selection drives provider lookup and the request it receives.
+/// A normal wave takes precedence if both fields are populated.
+pub fn round_kind(g: &Game) -> Option<bool> {
+    if g.wave.is_some() { Some(false) } else { g.boss_wave.as_ref().map(|_| true) }
+}
+
+pub fn is_leader(g: &Game) -> bool {
+    round_kind(g) == Some(true)
+}
+
+pub fn recorded_plans(rows: &[Value]) -> Result<BTreeMap<i64, Plan>, String> {
+    let mut plans = BTreeMap::new();
+    for row in rows {
+        let r = row["round"].as_i64().filter(|&r| r > 0).ok_or("missing layout round")?;
+        if plans.insert(r, parse_plan(&row["plan"])?).is_some() {
+            return Err(format!("duplicate layout in round {r}"));
+        }
+    }
+    Ok(plans)
+}
+
+/// Derive the counter from accepted history so save/restore never counts a round twice.
+pub fn fallback_count(rows: &[Value]) -> usize {
+    rows.iter().filter(|row| !row["fallback"].is_null()).count()
+}
+
+static LOG_PLANS: LazyLock<bool> = LazyLock::new(|| std::env::var("SH_PLANS").as_deref() == Ok("1"));
 
 pub struct Request<'a> {
     pub round: i64,
@@ -103,8 +132,8 @@ fn apply(g: &mut Game, plan: &Plan) -> Result<(), String> {
 }
 
 pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Option<Value>, String> {
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
-    if (!boss && g.wave.is_none()) || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) {
+    let Some(boss) = round_kind(g) else { return Ok(None) };
+    if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) {
         return Ok(None);
     }
     let start = teach::board_plan(g);
@@ -144,7 +173,7 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
     provider.applied(g.round, if applied { &answer.plan } else { &start }, &answer.fallback);
     let mut rec = json!([g.round, changed as u8, applied as u8, answer.gain,
                          answer.mode, answer.source, answer.fallback]);
-    if std::env::var("SH_PLANS").as_deref() == Ok("1") {
+    if *LOG_PLANS {
         let fields = rec.as_array_mut().unwrap();
         fields.push(teach::plan_out(&answer.plan));
         fields.push(json!(g.board.v.iter().filter(|x| x.1.kind == Kind::Token).count()));
@@ -155,6 +184,33 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_round_requires_a_wave_and_prefers_normal() {
+        let d = crate::data::Data::load(&crate::data::version_dir(), "mode_single_20");
+        let mut g = Game::new(&d, 137);
+        g.wave = None;
+        g.boss_wave = None;
+        assert_eq!(round_kind(&g), None);
+        assert!(!is_leader(&g));
+        let wave = crate::waves::Wave { template_id: None, spawns: vec![], time_limit: 60.0, pick: None };
+        g.boss_wave = Some(wave.clone());
+        assert!(is_leader(&g));
+        g.wave = Some(wave);
+        assert_eq!(round_kind(&g), Some(false));
+        g.boss_wave = None;
+        assert_eq!(round_kind(&g), Some(false));
+    }
+
+    #[test]
+    fn replay_rejects_ambiguous_rounds_and_counts_only_fallbacks() {
+        let good = json!({"round": 1, "plan": [], "fallback": null});
+        let bad = json!({"round": 2, "plan": [], "fallback": "illegal: missing piece"});
+        assert_eq!(fallback_count(&[good.clone(), bad.clone()]), 1);
+        assert_eq!(recorded_plans(&[good.clone(), bad]).unwrap().len(), 2);
+        assert!(recorded_plans(&[good.clone(), good]).is_err());
+        assert!(recorded_plans(&[json!({"round": 0, "plan": []})]).is_err());
+    }
 
     #[test]
     fn summon_rows_consume_the_original_uids_and_keep_fixed_pieces() {

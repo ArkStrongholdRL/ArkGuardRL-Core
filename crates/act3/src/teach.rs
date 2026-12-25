@@ -1479,7 +1479,7 @@ pub(crate) fn sig_of(plan: &Plan) -> String {
 /// refinement rounds around the top 6), scored by the server; a normal round keeps the start unless the predicted gain
 /// exceeds the gate. Ok(None): nothing to pick (no wave, no board, no operator on it).
 pub fn pick_noeval(g: &mut Game, trnd: &mut TeachRng, pc: &PickCfg) -> Result<Option<PickOut>, String> {
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    let boss = crate::placement::is_leader(g);
     if (!boss && g.wave.is_none()) || g.board.v.is_empty() { return Ok(None); }
     let map = g.deploy_map_now();
     let chess_on: Vec<(u32, u16)> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| (x.1.uid, x.1.id)).collect();
@@ -1607,7 +1607,7 @@ fn js_str(v: &Value) -> String {
 /// one) when set, else ECON_GEN_RS
 #[cfg(feature = "native-placement")]
 fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
-    legacy_model(g.wave.is_none())
+    legacy_model(crate::placement::round_kind(g)?)
 }
 #[cfg(feature = "native-placement")]
 fn legacy_model(boss: bool) -> Option<&'static crate::gen::GenRs> {
@@ -1682,7 +1682,8 @@ pub fn gen_check(g: &mut Game, plan: &[Value]) -> Option<String> {
 
 /// The compatibility path for command-line environments. Explicit providers need no process globals.
 pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
-    crate::placement::decide(g, &mut Generator::legacy(gc, g.wave.is_none()))
+    let Some(boss) = crate::placement::round_kind(g) else { return Ok(None) };
+    crate::placement::decide(g, &mut Generator::legacy(gc, boss))
 }
 
 pub struct Generator<'a> {
@@ -1813,7 +1814,7 @@ pub fn gen_measure_on() -> bool { gen_measure_cfg().is_some() }
 pub fn gen_measure(g: &mut Game, gc: &GenCfg) {
     let (k, sp, sm) = match gen_measure_cfg() { Some(x) => x, None => return };
     if g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    let boss = crate::placement::is_leader(g);
     if !boss && g.wave.is_none() { return; }
     let h = (g.seed.wrapping_mul(2654435761) ^ (g.round as u32).wrapping_mul(0x9e3779b9)) as f64 / u32::MAX as f64;
     let pn: f64 = std::env::var("ECON_GEN_MEASURE_PN").ok().and_then(|x| x.parse().ok()).unwrap_or(0.3);
@@ -1922,8 +1923,8 @@ fn gen_label_boss(g: &mut Game, gc: &GenCfg, k: usize, sn: usize) {
 }
 pub fn gen_label(g: &mut Game, gc: &GenCfg) {
     let (k, sn) = match gen_label_cfg() { Some(x) => x, None => return };
-    if g.wave.is_none() && g.boss_wave.is_some() { if gen_label_leader() { gen_label_boss(g, gc, k, sn); } return; }
-    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+    if crate::placement::is_leader(g) { if gen_label_leader() { gen_label_boss(g, gc, k, sn); } return; }
+    let normal = crate::placement::round_kind(g) == Some(false);
     if !normal || g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
     if g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) { return; }
     let h = (g.seed.wrapping_mul(2246822519) ^ (g.round as u32).wrapping_mul(0x85eb_ca6b)) as f64 / u32::MAX as f64;
@@ -2018,13 +2019,13 @@ fn gen_search_normal(g: &mut Game, gc: &GenCfg, k: usize, m: usize) -> Result<Op
 }
 pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
     if let Some((k, m)) = gen_search_normal_cfg() {
-        let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+        let normal = crate::placement::round_kind(g) == Some(false);
         if normal && !g.board.v.is_empty() && g.board.v.iter().any(|x| x.1.kind == Kind::Chess) && !g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) {
             return gen_search_normal(g, gc, k, m);
         }
     }
     let (k, m) = match gen_search_cfg() { Some(x) => x, None => return gen_pick(g, gc) };
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    let boss = crate::placement::is_leader(g);
     if !boss || g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return gen_pick(g, gc); }
     // ECON_GEN_SEARCH_DIY=1: search boards with a 自选 piece too (the game thread's 自选 data view is live, as in fachain's captures)
     let diy_ok = std::env::var("ECON_GEN_SEARCH_DIY").map(|v| v == "1").unwrap_or(false);

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use stronghold_rs::env::Cfg;
 #[cfg(feature = "native-placement")]
 use stronghold_rs::gen::{GenRs, ScorerRs};
-use stronghold_rs::placement::{parse_plan, PlacementProvider, Proposal, Request};
+use stronghold_rs::placement::{recorded_plans, PlacementProvider, Proposal, Request};
 use stronghold_rs::teach::{self, plan_out, Generator, Plan};
 #[cfg(feature = "native-placement")]
 use stronghold_rs::teach::GenCfg;
@@ -62,14 +62,7 @@ pub(super) enum Policy {
 impl Policy {
     pub(super) fn recorded(raw: &str) -> PyResult<Self> {
         let rows: Vec<Value> = serde_json::from_str(raw).map_err(bad)?;
-        let mut plans = BTreeMap::new();
-        for row in rows {
-            let r = row["round"].as_i64().filter(|&r| r > 0).ok_or_else(|| bad("missing layout round"))?;
-            let plan = parse_plan(&row["plan"]).map_err(bad)?;
-            if plans.insert(r, plan).is_some() {
-                return Err(bad(format!("duplicate layout in round {r}")));
-            }
-        }
+        let plans = recorded_plans(&rows).map_err(bad)?;
         Ok(Self::Recorded(Arc::new(plans)))
     }
 

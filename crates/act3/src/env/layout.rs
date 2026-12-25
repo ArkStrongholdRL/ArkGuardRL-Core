@@ -3,6 +3,7 @@
 //! teacher labels can replace the board before its score is recorded.
 use super::{enemies_now, no_autosell, prep::builtin_layout, RoundState, Session};
 use crate::game::{Game, Kind};
+use crate::placement;
 use crate::jsmath::{fixed_num, min};
 use crate::teach::{self, jn};
 use serde_json::{json, Value};
@@ -49,7 +50,7 @@ impl<'d> RoundState<'d> {
         if !real {
             return;
         }
-        if g.wave.is_none() && r == run.sh.d.boss_round() {
+        if placement::is_leader(g) && r == run.sh.d.boss_round() {
             report.fa_lp = Some(g.lp);
         }
         if let Some(last) = report.lp_real.last_mut() {
@@ -69,7 +70,7 @@ impl<'d> RoundState<'d> {
             if let Some(pc) = cfg
                 .pick
                 .as_ref()
-                .filter(|pc| pc.all || self.g.wave.is_none())
+                .filter(|pc| placement::round_kind(&self.g).is_some_and(|boss| pc.all || boss))
             {
                 let start = Instant::now();
                 let result = teach::pick_noeval(&mut self.g, &mut self.trnd, pc).map(|pick| {
@@ -98,12 +99,11 @@ impl<'d> RoundState<'d> {
         if !cfg.real {
             return;
         }
-        if !keep && !skip {
+        if let Some(boss) = placement::round_kind(&self.g).filter(|_| !keep && !skip) {
             let start = Instant::now();
-            let boss = self.g.wave.is_none();
             let result =
                 if let Some(provider) = run.seat.as_deref_mut().and_then(|s| s.placement(boss)) {
-                    crate::placement::decide(&mut self.g, provider)
+                    placement::decide(&mut self.g, provider)
                 } else if let Some(gc) = cfg.gen.as_ref().filter(|gc| gc.all || boss) {
                     teach::gen_pick_or_search(&mut self.g, gc)
                 } else {
