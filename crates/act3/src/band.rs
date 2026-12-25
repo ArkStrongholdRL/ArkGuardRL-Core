@@ -2,7 +2,7 @@
 //! Resolve a command before spending, then commit the prepared effect once.
 use crate::data::{BId, CId, IId};
 use crate::ev::{Ev, Hook};
-use crate::game::{in_field, Command, CommandRecord, Game, Kind, R};
+use crate::game::{in_field, Command, CommandRecord, Game, Kind, Phase, R};
 use crate::jsv;
 use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
@@ -117,16 +117,27 @@ impl<'d> Game<'d> {
     }
 
     pub(crate) fn activate_command_effect(&mut self, skill: &Value) {
+        self.activate_skill(skill, false);
+    }
+
+    fn activate_skill(&mut self, skill: &Value, fresh: bool) {
         let Some(effect) = st(skill, "effectId") else { return };
         let Some(cmd) = self.command.as_mut() else { return };
         cmd.current_effect_id = Some(effect.to_owned());
+        let new_record = || CommandRecord {
+            effect_id: effect.to_owned(),
+            current_cost: skill.get("cost").and_then(Value::as_f64).unwrap_or_default(),
+            used: 0, round: self.round, ready_round: 0, total_used: 0,
+        };
         if let Some(record) = cmd.records.iter_mut().find(|r| r.effect_id == effect) {
-            if record.round != self.round { record.round = self.round; record.used = 0; }
+            if fresh {
+                *record = new_record();
+            } else if record.round != self.round {
+                record.round = self.round;
+                record.used = 0;
+            }
         } else {
-            cmd.records.push(CommandRecord {
-                effect_id: effect.to_owned(), current_cost: skill.get("cost").and_then(Value::as_f64).unwrap_or_default(),
-                used: 0, round: self.round, ready_round: 0, total_used: 0,
-            });
+            cmd.records.push(new_record());
         }
     }
 
@@ -160,7 +171,7 @@ impl<'d> Game<'d> {
             self.activate_command_effect(first);
         }
         // Activation records every intermediate upgrade, carrying over only
-        // uses this round. Drafting back into a skill preserves its own stock.
+        // uses this round. Only a draft pick resets an existing record.
         for _ in 0..74 {
             let Some(cur) = self.command_skill() else { break };
             let Some(next) = self.unlocked_next(cur) else { break };
@@ -187,10 +198,60 @@ impl<'d> Game<'d> {
         self.command_marks.retain(|m| mark_active(m, self.round));
     }
 
+    // bandCommands.js draftStart (#1023). Only 昆图斯's empty round gate
+    // is skipped for drafts. The opening command still has to unlock it.
+    fn draft_start(chain: &[Value]) -> Option<&Value> {
+        let first = chain.first()?;
+        if st(first, "type") == Some("NONE")
+            && st(first, "unlockType") == Some("band_skill_load_by_round")
+            && buffs(first).is_empty()
+        {
+            if let Some(next) = chain.iter().find(|r| st(r, "effectId") == st(first, "next")) {
+                if st(next, "type") == Some("ACTIVE")
+                    && buffs(next).iter().any(|b| st(b, "key") == Some("skill_transform_char_up_tier"))
+                {
+                    return Some(next);
+                }
+            }
+        }
+        Some(first)
+    }
+
+    fn round_grant_missed(&self, buff: &Value) -> bool {
+        let due = jsv::to_number(Params(buff).get("round"));
+        if !due.is_finite() { return false; }
+        // Both Followers and dice open after this round's prep grants.
+        let prep_started = matches!(self.phase, Phase::Prep | Phase::Combat | Phase::Settle
+            | Phase::FinalAssault | Phase::HiddenCore | Phase::Result);
+        let now = self.round as f64;
+        now > due || (now == due && prep_started)
+    }
+
+    fn draftable(&self, row: &Value) -> bool {
+        let effects = buffs(row);
+        if st(row, "type") == Some("PASSIVE") && effects.is_empty() { return false; }
+        let replace = |b: &Value| st(b, "key") == Some("auto_chess_effect_replace");
+        if effects.iter().any(|b| st(b, "key") == Some("gain_band_skill_from_pool_in_prep")) {
+            return false;
+        }
+        // A replacement may only accompany grants from playable bonds (歌蕾蒂娅).
+        if effects.iter().any(replace) {
+            let mut grants = effects.iter().filter(|b| !replace(b)).peekable();
+            return grants.peek().is_some() && grants.all(|b| {
+                st(b, "key") == Some("skill_gain_bond_char")
+                    && Params(b).bond(self).is_some_and(|id| self.bond_playable(id))
+            });
+        }
+        // Keep a timed grant as long as at least one payout remains.
+        effects.is_empty() || effects.iter().any(|b| {
+            st(b, "key") != Some("preparation_start_gain_chess_from_round") || !self.round_grant_missed(b)
+        })
+    }
+
     fn draft_row(&self, band: &'d Value, held: &str) -> Option<&'d str> {
         let chain = rows(band, "skills");
         if chain.iter().any(|r| st(r, "effectId") == Some(held)) { return None; }
-        let mut cur = chain.first()?;
+        let mut cur = Self::draft_start(chain)?;
         let mut seen = vec![];
         for _ in 0..74 {
             let Some(next) = self.unlocked_next(cur) else { break };
@@ -199,9 +260,7 @@ impl<'d> Game<'d> {
             cur = next;
         }
         if !matches!(st(cur, "type"), Some("ACTIVE" | "PASSIVE")) { return None; }
-        if buffs(cur).iter().any(|b| matches!(st(b, "key"), Some("auto_chess_effect_replace" | "gain_band_skill_from_pool_in_prep"))) {
-            return None;
-        }
+        if !self.draftable(cur) { return None; }
         st(cur, "effectId")
     }
 
@@ -229,7 +288,7 @@ impl<'d> Game<'d> {
         let skill = self.command_drafts.first().and_then(|d| rows(d, "cards").get(idx))
             .and_then(Value::as_str).and_then(|id| self.skill_row(id));
         let Some(skill) = skill else { return false };
-        self.activate_command_effect(skill);
+        self.activate_skill(skill, true);
         self.command.as_mut().unwrap().swapped = true;
         self.command_drafts.remove(0);
         self.sync_command();
@@ -721,6 +780,30 @@ impl<'d> Game<'d> {
         }
     }
 
+    /// Unspent 萨尔贡 progress survives level-ups. Clear a completed discount
+    /// only after leaving its level, including when the skill was swapped out.
+    fn shop_discount_progress(&mut self, gain: Option<Params<'_>>) {
+        const COUNT: &str = "command:discount";
+        const DONE_LEVEL: &str = "command:discount:doneLevel";
+        let level = self.shop.level as f64;
+        let done = self.counter(DONE_LEVEL);
+        if done > 0.0 && done < level {
+            self.set_counter(COUNT, 0.0);
+            self.set_counter(DONE_LEVEL, 0.0);
+        }
+        let Some(p) = gain else { return };
+        if done == level { return; }
+        let threshold = p.num("count", f64::INFINITY);
+        let next = self.counter(COUNT) + 1.0;
+        if next >= threshold {
+            self.set_counter(COUNT, threshold);
+            self.set_counter(DONE_LEVEL, level);
+            self.shop.upgrade_price = (self.shop.upgrade_price - p.num("value", 0.0)).max(0.0);
+        } else {
+            self.set_counter(COUNT, next);
+        }
+    }
+
     fn apply_band_buff(&mut self, row: &Value, buff: &Value, hook: Hook, ev: &mut Ev) {
         let p = Params(buff);
         let key = st(buff, "key").unwrap_or_default();
@@ -788,12 +871,11 @@ impl<'d> Game<'d> {
                     r.current_cost = (r.current_cost - p.num("delta", 0.0)).max(0.0);
                 }
             }
+            (Hook::LevelUp, "gain_bond_cnt_shop_up_discount") => self.shop_discount_progress(None),
             (Hook::Gain, "gain_bond_cnt_shop_up_discount") if ev.kind == Some("chess") => {
                 let (Some(piece), Some(bond)) = (ev.piece.as_ref(), p.bond(self)) else { return };
-                if !self.d.ch(piece.id).bonds.contains(&bond) { return; }
-                let count = self.inc_counter(&format!("command:discount:{level}"), 1.0);
-                if count == p.num("count", 0.0) {
-                    self.shop.upgrade_price = (self.shop.upgrade_price - p.num("value", 0.0)).max(0.0);
+                if level < self.d.max_shop_level() && self.d.ch(piece.id).bonds.contains(&bond) {
+                    self.shop_discount_progress(Some(p));
                 }
             }
             (Hook::Price, "round_buy_bond_char_price" | "first_buy_in_round_char_price_change") if matches_slot(self) => {
@@ -869,7 +951,15 @@ impl<'d> Game<'d> {
                     if let Some(id) = self.roll_item_id(None, None, (level + 1).min(6), level, &ids) { ids.push(id); }
                 }
                 if !ids.is_empty() {
-                    for _ in 0..p.int("select_count", 0) { self.push_item_offer(&ids, "command", None, None, None); }
+                    // ctx.offerItems attributes a drafted skill to the opening band.
+                    let Some(band_id) = self.band_id.as_deref() else { return };
+                    let source = format!("band:{band_id}");
+                    let label = self.opening_band().and_then(|b| {
+                        st(b, "effectName").filter(|s| !s.is_empty()).or_else(|| st(b, "name"))
+                    }).map(str::to_owned);
+                    for _ in 0..p.int("select_count", 0) {
+                        self.push_item_offer(&ids, &source, None, label.clone(), None);
+                    }
                 }
             }
             (Hook::Sold, "sell_char_swap_shop_char") => {

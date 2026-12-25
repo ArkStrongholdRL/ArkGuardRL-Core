@@ -217,6 +217,52 @@ impl<'d> Game<'d> {
         for s in self.shop.slots.iter_mut().flatten() { s.frozen = false; }
         self.recompute();
     }
+    pub(crate) fn finish_round_start(&mut self) {
+        let mut ev = Ev { round: Some(self.round), ..Default::default() };
+        self.dispatch(Hook::RoundStart, &mut ev);
+        self.recompute();
+    }
+
+    pub(crate) fn enter_prep(&mut self) {
+        self.phase = Phase::Prep;
+        self.ready = false;
+        self.begin_command_prep();
+        self.check_item_merges(true);
+        self.recompute();
+        let mut ev = Ev { round: Some(self.round), ..Default::default() };
+        self.dispatch(Hook::PrepStart, &mut ev);
+        self.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
+        self.recompute();
+    }
+
+    /// Called after resolve_stash. Capture offers before due rewards expire.
+    pub(crate) fn finish_prep(&mut self, record_offers: bool) -> Option<Value> {
+        let mut ev = Ev { round: Some(self.round), ..Default::default() };
+        self.dispatch(Hook::PrepEnd, &mut ev);
+        let offers_pre = record_offers.then(|| offers_detail(self));
+        self.ps_end_prep();
+        offers_pre
+    }
+
+    pub(crate) fn start_empty_battle(&mut self) {
+        self.phase = Phase::Combat;
+        self.deploy_map_now();
+        if self.legality_stale { self.recompute(); }
+        let mut ev = Ev { battle_kind: Some("normal"), round: Some(self.round), ..Default::default() };
+        self.dispatch(Hook::BattleStart, &mut ev);
+    }
+
+    pub(crate) fn settle_empty_battle(&mut self) {
+        self.phase = Phase::Settle;
+        self.stats.perfect_rounds += 1;
+        self.stats.perfect_streak += 1;
+        for b in self.bounties.iter_mut() { b.rounds_left -= 1; }
+        self.bounties.retain(|b| b.rounds_left > 0);
+        let mut ev = Ev { lp_loss: 0.0, perfect: true, ..Default::default() };
+        self.dispatch(Hook::BattleResult, &mut ev);
+        self.recompute();
+    }
+
     /// PlayerState.endPrep
     pub(crate) fn ps_end_prep(&mut self) {
         self.resolve_stash();
@@ -626,9 +672,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             g.ps_start_round(r);
             if !real { g.econ_inject(&sh.gains, &mut wrs); }
             g.wrs_s = wrs.s;
-            let mut ev = Ev { round: Some(r), ..Default::default() };
-            g.dispatch(Hook::RoundStart, &mut ev);
-            g.recompute();
+            g.finish_round_start();
             // ---- SP_DRAFT
             if here.is_none() && d.sp_rounds().contains(&r) {
                 if let Some((_family, cards)) = crate::choices::generate_draft(&mut g, r) {
@@ -650,15 +694,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
                 }
             }
             // ---- PREP
-            g.phase = Phase::Prep;
-            g.ready = false;
-            g.begin_command_prep();
-            g.check_item_merges(true);
-            g.recompute();
-            let mut ev = Ev { round: Some(r), ..Default::default() };
-            g.dispatch(Hook::PrepStart, &mut ev);
-            g.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
-            g.recompute();
+            g.enter_prep();
             // prepBegin
             st = if let Some(v) = here.as_ref() {
                 entry = RoundEntry::ImportedPrep { keep_layout: crate::seat::keep(v) };
@@ -852,10 +888,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         g.resolve_stash();
         // layercap's live collection: the bond layers before / after the prep end (traits that trigger there)
         let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
-        let mut ev = Ev { round: Some(r), ..Default::default() };
-        g.dispatch(Hook::PrepEnd, &mut ev);
-        let offers_pre = if detail_on() && real { Some(offers_detail(&g)) } else { None };
-        g.ps_end_prep();
+        let offers_pre = g.finish_prep(detail_on() && real);
         if detail_on() && real {
             let mut v = round_detail(&g, r, std::mem::take(&mut det_acts));
             if let (Some(o), Some(off)) = (v.as_object_mut(), offers_pre) { o.insert("offers".into(), off); }
@@ -966,22 +999,10 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             continue;
         }
         // ---- COMBAT (empty battle)
-        g.phase = Phase::Combat;
-        g.deploy_map_now();
-        if g.legality_stale { g.recompute(); }
-        let mut ev = Ev { battle_kind: Some("normal"), round: Some(r), ..Default::default() };
-        g.dispatch(Hook::BattleStart, &mut ev);
+        g.start_empty_battle();
         g.econ_snap = Some(g.econ_snapshot(&sh.gains));
         g.battle_living_chess = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).count() as i64;
-        // ---- SETTLE
-        g.phase = Phase::Settle;
-        g.stats.perfect_rounds += 1;
-        g.stats.perfect_streak += 1;
-        for b in g.bounties.iter_mut() { b.rounds_left -= 1; }
-        g.bounties.retain(|b| b.rounds_left > 0);
-        let mut ev = Ev { lp_loss: 0.0, perfect: true, ..Default::default() };
-        g.dispatch(Hook::BattleResult, &mut ev);
-        g.recompute();
+        g.settle_empty_battle();
     }
     if cfg.teach.is_some() {
         // env_full.mjs: R over the scored rounds up to the Final Assault; the match outcome on every labelled state

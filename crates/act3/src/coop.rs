@@ -1019,14 +1019,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         // ---- PREP: every seat's prep start, then each seat's steps in seat order, then every seat's prep end
         for &i in &alive {
             let g = c.take(i);
-            g.phase = Phase::Prep; g.ready = false;
-            g.begin_command_prep();
-            g.check_item_merges(true);
-            g.recompute();
-            let mut ev = Ev { round: Some(r), ..Default::default() };
-            g.dispatch(Hook::PrepStart, &mut ev);
-            g.temp_layers = None;
-            g.recompute();
+            g.enter_prep();
         }
         // the seats' decisions interleaved one at a time (interleave_prep); the shared state, the seat's net and its teammates (the
         // round-start snapshot: the others' moves in this prep are not in it) are handed over before every single decision
@@ -1049,9 +1042,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             if cap_on { cap_prep[i] = Some(cap_clone(g)); }
             g.set_ready(true).expect("co-op prep ended before the seat could ready");
             g.resolve_stash();
-            let mut ev = Ev { round: Some(r), ..Default::default() };
-            g.dispatch(Hook::PrepEnd, &mut ev);
-            g.ps_end_prep();
+            g.finish_prep(false);
         }
         for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
         if boss_round {
@@ -1256,12 +1247,9 @@ pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<
     let _blend = crate::teach::BlendGuard::new(g.seed);
     crate::diy::put_view(seat_view(&g));
     if !crate::teach::apply_plan(&mut g, &crate::teach::plan_out(plan), 8) { return Err("the plan did not apply".into()); }
-    let r = g.round;
     g.set_ready(true).map_err(|e| format!("replay seat cannot ready: {e:?}"))?;
     g.resolve_stash();
-    let mut ev = Ev { round: Some(r), ..Default::default() };
-    g.dispatch(Hook::PrepEnd, &mut ev);
-    g.ps_end_prep();
+    g.finish_prep(false);
     g.phase = Phase::Combat;
     combat_sh.put(&mut g);
     let pp = run_normal_seat_s(&mut g, sim, seat, root);

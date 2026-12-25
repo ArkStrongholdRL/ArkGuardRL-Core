@@ -35,9 +35,28 @@ fn mask() -> u32 {
     })
 }
 
+// A parity replay may temporarily reproduce the JS rules. Only these two
+// evidence-backed deviations can be disabled, and only on this test thread.
+#[cfg(test)]
+thread_local! {
+    static REFERENCE_LAYERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_reference_layers<T>(replay: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { REFERENCE_LAYERS.set(self.0); }
+    }
+    let _restore = Restore(REFERENCE_LAYERS.replace(true));
+    replay()
+}
+
 /// is the fix `bit` (DIFFLV, …) on
 #[inline]
 pub fn on(bit: u32) -> bool {
+    #[cfg(test)]
+    if matches!(bit, DIFFLV | TOPLAYER) && REFERENCE_LAYERS.get() { return false; }
     #[cfg(feature = "audit-switches")]
     { mask() & bit != 0 }
     #[cfg(not(feature = "audit-switches"))]

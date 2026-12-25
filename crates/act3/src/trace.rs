@@ -12,7 +12,9 @@ impl<'d> Game<'d> {
         }
     }
     pub fn id_str(&self, p: &Piece) -> String { match p.kind { Kind::Chess => self.d.ch(p.id).id.clone(), Kind::Item => self.d.it(p.id).id.clone(), Kind::Token => self.d.token_ids[p.id as usize].clone() } }
-    pub fn state_json(&mut self, _tabs: &Tabs) -> Value {
+    pub fn state_json(&mut self, _tabs: &Tabs) -> Value { self.state_value() }
+    /// the state record itself (it reads no table)
+    pub fn state_value(&mut self) -> Value {
         let d = self.d;
         let slots: Vec<Value> = self.shop.slots.clone().iter().map(|s| match s { None => Value::Null, Some(s) => { let price = self.price_of(s); json!([s.kind.as_str(), if s.kind == Kind::Chess { d.ch(s.id).id.clone() } else { d.it(s.id).id.clone() }, if s.sold { 1 } else { 0 }, price, {"basePrice": s.base_price, "frozen": s.frozen}]) } }).collect();
         let board: Vec<Value> = self.board.v.iter().map(|(k, p)| { let mut v = vec![json!(key_str(*k))]; if let Value::Array(a) = self.piece_json(&Some(p.clone())) { v.extend(a); } Value::Array(v) }).collect();
