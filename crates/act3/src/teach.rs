@@ -717,6 +717,9 @@ pub fn settle_normal_stay(g: &mut Game, pp: &Value, survivors: Option<f64>, up: 
     commit_battle_layer_gains(g, pp);
     apply_temp_layers(g, pp);
     g.battle_living_chess = living_chess(g, pp);
+    // The own field already removed touched chests before 联防 built its inputs.
+    // A surviving chest can still be lost on the helper's 联防 field.
+    if let Some(unite) = up { reconcile_command_chests(g, unite); }
     let mut ev = crate::ev::Ev { lp_loss: loss, perfect: counted == 0.0 && perfect_flag, ..Default::default() };
     g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
     // 0.4.1: the temp layers stay until the next onPrepStart (match/prep.js deletes them there)
@@ -1422,10 +1425,38 @@ pub fn finish_final_seat(g: &mut Game, victory: bool, pp: &Value) {
         // perfect: !!pp.perfect, boss: true }, recompute
         commit_battle_layer_gains(g, pp);
         g.battle_living_chess = pp.get("unitsEnd").and_then(|x| x.as_array()).map(|a| a.iter().filter(|u| u.get("alive") == Some(&json!(true)) && u.get("defId").and_then(|d| d.as_str()).map(|d| g.d.cid(d).is_some()).unwrap_or(false)).count() as i64).unwrap_or(0);
+        // Boss fields skip normal combat settlement. A touched chest must not enter Hidden Core.
+        reconcile_command_chests(g, pp);
         let mut ev = crate::ev::Ev { lp_loss: 0.0, perfect: pp.get("perfect") == Some(&json!(true)), ..Default::default() };
         g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
         g.recompute();
     }
+}
+
+#[test]
+fn treasure_chests_persist_only_while_untouched_across_fields() {
+    let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+    let mut g = Game::new(&d, 42);
+    g.band_id = Some("band_treasure".into());
+    g.round = d.boss_round() - 1;
+    g.phase = crate::game::Phase::Settle;
+    g.sync_command();
+    let chest = |id| json!({"id": id, "enemyId": "enemy_9038_achest", "persistent": true});
+    g.command_marks = vec![chest(1), chest(2), chest(3)];
+
+    let mut unite = empty_per_player();
+    unite["commandChests"] = json!([
+        {"id": 1, "alive": false}, {"id": 2, "alive": true}, {"id": 3, "alive": true}
+    ]);
+    settle_normal_stay(&mut g, &empty_per_player(), None, Some(&unite));
+    assert_eq!(g.command_marks, [chest(2), chest(3)]);
+
+    g.round = d.boss_round();
+    g.phase = crate::game::Phase::FinalAssault;
+    let mut boss = empty_per_player();
+    boss["commandChests"] = json!([{"id": 2, "alive": false}, {"id": 3, "alive": true}]);
+    finish_final_seat(&mut g, true, &boss);
+    assert_eq!(g.command_marks, [chest(3)]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
