@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Many 规程20 matches driven from Python. Each environment is one thread running the engine's own game loop; it blocks at a
 //! decision until `act`, and serves save / describe requests while it waits.
-use numpy::{ndarray::Array2, IntoPyArray};
+use numpy::{ndarray::{Array2, ArrayD}, IntoPyArray};
 use pyo3::{exceptions::{PyRuntimeError, PyValueError}, prelude::*, types::PyDict};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use stronghold_rs::econ::{attn::AttnNet, cands::{dyn_w, Cand, BONDS}, tokens::{Toks, TF, TI}};
+use stronghold_rs::econ::{cands::{dyn_w, Cand, BONDS}, tokens::{Toks, TF, TI}};
 use stronghold_rs::env::{act_detail, round_detail, run_game_seat, Cfg, RoundState, Shared, PORTED_BANDS};
 use stronghold_rs::game::Game;
-use stronghold_rs::gen::GenRs;
+use stronghold_rs::gen::{Inputs, Placement};
+use stronghold_rs::live::Place;
 use stronghold_rs::seat::{From as Origin, Seat, SendState};
 
 #[global_allocator]
@@ -238,46 +239,84 @@ impl Act3Pool {
     }
 }
 
-/// Decisions on a match played elsewhere (stronghold_rs::live): requests and answers are JSON. Calls share nothing but the
-/// data and the net, so they may come from any thread.
+/// The inputs and rules of a placement network (stronghold_rs::gen::Placement). The network is the caller's: `decode` takes the
+/// inputs as a dict of arrays and gives every slot's deploy-tile index and facing.
 #[pyclass(frozen)]
-struct Act3Live { sh: &'static Shared, net: Option<AttnNet>, gen: Option<GenRs> }
+struct Act3Placement { tables: Placement, decode: Py<PyAny> }
+
+#[pymethods]
+impl Act3Placement {
+    #[new]
+    fn new(py: Python<'_>, vocabulary: &str, decode: Py<PyAny>) -> PyResult<Self> {
+        let tables = py.detach(|| {
+            let v: Value = serde_json::from_str(vocabulary).map_err(|e| e.to_string())?;
+            catch_unwind(|| Placement::read(&v)).map_err(text).and_then(|r| r)
+        }).map_err(|e| bad(format!("placement vocabulary: {e}")))?;
+        Ok(Self { tables, decode })
+    }
+}
+impl Act3Placement {
+    fn ask(&self, x: Inputs) -> PyResult<(Vec<i32>, Vec<i32>)> {
+        Python::attach(|py| {
+            let d = PyDict::new(py);
+            for (k, shape, v) in x.ints { d.set_item(k, ArrayD::from_shape_vec(shape, v).map_err(bad)?.into_pyarray(py))?; }
+            for (k, shape, v) in x.floats { d.set_item(k, ArrayD::from_shape_vec(shape, v).map_err(bad)?.into_pyarray(py))?; }
+            self.decode.bind(py).call1((d,))?.extract()
+        })
+    }
+}
+
+/// A match played elsewhere (stronghold_rs::live): requests and answers are JSON, the inputs of a network arrays. Calls share
+/// nothing but the data, so they may come from any thread.
+#[pyclass(frozen)]
+struct Act3Live { sh: &'static Shared }
 
 impl Act3Live {
-    fn run(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
+    fn compute<T: Send>(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &Value) -> Result<T, String> + Send + Sync) -> PyResult<T> {
         let req: Value = serde_json::from_str(req).map_err(bad)?;
-        py.detach(|| catch_unwind(AssertUnwindSafe(|| f(self.sh, &req))).map_err(text).and_then(|r| r)).map(|v| v.to_string()).map_err(PyRuntimeError::new_err)
+        py.detach(|| catch_unwind(AssertUnwindSafe(|| f(self.sh, &req))).map_err(text).and_then(|r| r)).map_err(PyRuntimeError::new_err)
     }
-    fn generate(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &GenRs, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
-        let gen = self.gen.as_ref().ok_or_else(|| bad("no placement generator was loaded"))?;
-        self.run(py, req, |sh, q| f(sh, gen, q))
+    fn run(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
+        self.compute(py, req, f).map(|v| v.to_string())
+    }
+    /// `run` with a placement; what its `decode` raises reaches the caller as it is
+    fn place(&self, py: Python<'_>, req: &str, p: &Act3Placement, f: impl Fn(&Shared, Place, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
+        let raised = Mutex::new(None);
+        let r = self.run(py, req, |sh, q| f(sh, &|s| p.tables.respond(s, &|x| p.ask(x).map_err(|e| { let why = e.to_string(); *raised.lock().unwrap() = Some(e); why })), q));
+        match raised.into_inner().unwrap() { Some(e) => Err(e), None => r }
     }
 }
 
 #[pymethods]
 impl Act3Live {
-    /// `net`: an exported attention economy net, for `decide`; `generator`: a placement generator bundle, for `layout`;
     /// `mode`: the game mode, mode_single_* or mode_multi_*
     #[new]
-    #[pyo3(signature = (net=None, generator=None, mode=SOLO))]
-    fn new(py: Python<'_>, net: Option<String>, generator: Option<String>, mode: &str) -> PyResult<Self> {
+    #[pyo3(signature = (mode=SOLO))]
+    fn new(py: Python<'_>, mode: &str) -> PyResult<Self> {
         py.detach(|| {
             let sh = shared(mode)?;
-            let net = net.map(|p| catch_unwind(|| AttnNet::load(&p)).map_err(|e| format!("{p}: {}", text(e)))).transpose()?;
-            if let Some(n) = net.as_ref().filter(|n| n.dyn_w != dyn_w()) { return Err(format!("the net reads {} candidate features, the engine writes {}", n.dyn_w, dyn_w())); }
-            let gen = generator.map(|p| catch_unwind(|| GenRs::load_current(&p)).map_err(|e| format!("{p}: {}", text(e))).and_then(|r| r)).transpose()?;
             // reading the data leaves some 40 MB of freed pages with the allocator, and a live match never needs them again
             unsafe { mi_collect(true) };
-            Ok(Act3Live { sh, net, gen })
+            Ok::<_, String>(Act3Live { sh })
         }).map_err(PyRuntimeError::new_err)
     }
-    fn decide(&self, py: Python<'_>, request: &str) -> PyResult<String> {
-        let net = self.net.as_ref().ok_or_else(|| bad("no net was loaded"))?;
-        self.run(py, request, |sh, q| stronghold_rs::live::decide(sh, net, q))
+    /// (what the economy net reads, the action of each candidate as JSON). The arrays are named as in `recv`, and all integers are int64.
+    fn inputs<'py>(&self, py: Python<'py>, request: &str) -> PyResult<(Bound<'py, PyDict>, String)> {
+        let x = self.compute(py, request, stronghold_rs::live::decision)?;
+        let (n, k, dw) = (x.tok.n(), x.cands.len(), dyn_w());
+        let b = PyDict::new(py);
+        macro_rules! mat { ($n:expr, $v:expr, $r:expr, $w:expr) => { b.set_item($n, Array2::from_shape_vec(($r, $w), $v).map_err(bad)?.into_pyarray(py))?; } }
+        macro_rules! cand { ($n:expr, $f:expr) => { b.set_item($n, x.cands.iter().map($f).collect::<Vec<i64>>().into_pyarray(py))?; } }
+        mat!("ti", x.tok.i.iter().map(|&v| v as i64).collect(), n, TI);
+        mat!("tf", x.tok.f.clone(), n, TF);
+        mat!("ptr", x.tok.ptr.iter().flatten().map(|&v| v as i64).collect(), k, 2);
+        mat!("cd", x.cands.iter().flat_map(|c| c.dyv().iter().copied()).collect::<Vec<f32>>(), k, dw);
+        cand!("ct", |c| c.t as i64); cand!("cy", |c| c.y as i64); cand!("ca", |c| c.a as i64); cand!("cb", |c| c.b as i64); cand!("ci", |c| c.i as i64);
+        Ok((b, Value::Array(x.acts).to_string()))
     }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
-    fn layout(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.generate(py, request, stronghold_rs::live::layout) }
-    fn evaluate(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.generate(py, request, stronghold_rs::live::evaluate) }
+    fn layout(&self, py: Python<'_>, request: &str, placement: &Act3Placement) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
+    fn evaluate(&self, py: Python<'_>, request: &str, placement: &Act3Placement) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
     fn preview(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::preview) }
     fn kill_chance(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::kill_chance) }
     fn weakest(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::weakest) }
@@ -289,6 +328,7 @@ fn _act3(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Act3Pool>()?;
     m.add_class::<Act3State>()?;
     m.add_class::<Act3Live>()?;
+    m.add_class::<Act3Placement>()?;
     m.add("BONDS", BONDS.to_vec())?;
     m.add("BANDS", PORTED_BANDS.to_vec())?;
     m.add("PHASES", PHASES.to_vec())?;

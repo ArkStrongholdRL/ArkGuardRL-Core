@@ -203,44 +203,8 @@ impl GenRs {
         if net.sumemb.is_some() != net.gate.is_some() { return Err(format!("ECON_GEN_RS {}: sumemb.weight and gate go together", path)); }
         if net.lpg.is_some() != net.lpp.is_some() { return Err(format!("ECON_GEN_RS {}: lpg.weight and lpp.weight go together", path)); }
         let t = &head["tab"];
-        let bond = strs(&t["bond"]);
-        let mut chess = HashMap::new();
-        for (cid, c) in t["chess"].as_object().unwrap() {
-            chess.insert(cid.clone(), ChessRec { sid: c["sid"].as_u64().unwrap() as usize, tier: c["tier"].as_f64(), position: c["position"].as_str().map(|s| s.to_string()),
-                hitfly: c["hitfly"].as_bool().unwrap_or(false), bonds: strs(&c["bonds"]), gk: c["gk"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect(),
-                rg: pairs(&c["rg"]), pcls: c["pcls"].as_u64().unwrap() as u8 });
-        }
-        let mut stages = HashMap::new();
-        for (sid, st) in t["stages"].as_object().unwrap() {
-            stages.insert(sid.clone(), st.as_object().unwrap().iter().map(|(k, v)| (k.clone(), pairs(v))).collect());
-        }
-        let mut tab_chess = HashMap::new();
-        for (cid, c) in t["tab_chess"].as_object().unwrap() {
-            tab_chess.insert(cid.clone(), TabChess { place: c["place"].as_str().unwrap_or("all").to_string(), tokens: strs(&c["tokens"]), owner: pairs(&c["owner"]) });
-        }
-        let idx = |v: &Value| -> HashMap<String, usize> { v.as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.as_u64().unwrap() as usize)).collect() };
-        let stages_idx = strs(&t["stages_idx"]);
-        // the terrain table in the rows of stages_idx (a stage the table lacks: no terrain)
-        let terrain: Vec<Vec<u8>> = match t.get("terrain").and_then(terrain_field) {
-            Some((names, rows)) => stages_idx.iter().map(|s| names.iter().position(|x| x == s).map(|i| rows[i].clone()).unwrap_or_else(|| vec![0u8; G + 1])).collect(),
-            None if net.teremb.is_some() => return Err(format!("ECON_GEN_RS {}: a terrain tensor without the terrain table", path)),
-            None => vec![],
-        };
-        if let Some(te) = &net.teremb { let n = te.len() / d; if terrain.iter().any(|r| r.iter().any(|&x| x as usize >= n)) { return Err(format!("ECON_GEN_RS {}: terrain ids past the embedding", path)); } }
-        let lp = match (t.get("lp").filter(|x| x.is_object()), net.lpg.is_some()) {
-            (Some(v), true) => Some(crate::lpfeat::LpTab::from_json(v).map_err(|e| format!("ECON_GEN_RS {}: {}", path, e))?),
-            (None, true) => return Err(format!("ECON_GEN_RS {}: lp weights without the lp table", path)),
-            _ => None,
-        };
-        let tab = Tab { bi: bond.iter().enumerate().map(|(i, b)| (b.clone(), i)).collect(), nbond: bond.len(), ngk: t["ngk"].as_u64().unwrap() as usize,
-            basei: idx(&t["basei"]), eki: idx(&t["eki"]), ne: t["ne"].as_u64().unwrap() as usize,
-            sti: stages_idx.into_iter().enumerate().map(|(i, s)| (s, i)).collect(), bosses: strs(&t["bosses"]), chess, stages, tab_chess,
-            tab_tokens: t["tab_tokens"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("all").to_string())).collect(),
-            tok_inside: strs(&t["tok_inside"]).into_iter().collect(), tok_outside: strs(&t["tok_outside"]).into_iter().collect(), adj_token: t["adj_token"].as_str().unwrap().to_string(),
-            log1p: t["log1p"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap() as f32).collect()).unwrap_or_default(), terrain, lp,
-            sumrow: strs(&t["sumids"]).into_iter().enumerate().filter(|(i, _)| i + 1 < SUMMON_ROWS).map(|(i, k)| (k, i + 1)).collect(),
-            tok_range: t.get("tok_range").and_then(|x| x.as_object()).map(|m| m.iter().map(|(k, v)| (k.clone(), (pairs(&v["g"]),
-                v["v"].as_object().map(|o| o.iter().map(|(ok, ov)| (ok.clone(), pairs(ov))).collect()).unwrap_or_default()))).collect()).unwrap_or_default() };
+        let tab = Tab::read(t, net.teremb.is_some(), net.lpg.is_some()).map_err(|e| format!("ECON_GEN_RS {}: {}", path, e))?;
+        if let Some(te) = &net.teremb { let n = te.len() / d; if tab.terrain.iter().any(|r| r.iter().any(|&x| x as usize >= n)) { return Err(format!("ECON_GEN_RS {}: terrain ids past the embedding", path)); } }
         if net.gate.is_some() && t.get("sumids").is_none() { return Err(format!("ECON_GEN_RS {}: the summon phase without tab.sumids", path)); }
         if net.fs != 8 + tab.nbond + tab.ngk || net.fg != 8 + 3 * tab.nbond || net.fe != tab.ne { return Err("ECON_GEN_RS: the tables do not match the weights".into()); }
         Ok(GenRs { net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
@@ -295,6 +259,15 @@ struct Feats {
     /// (0 none, 1 inside, 2 outside) / the summoner's range grid, per slot the summon embedding row and its plan row
     sm_on: bool, #[allow(dead_code)] pieces: Vec<Value>, late: Vec<bool>, sm_own: Vec<i32>, sm_rule: Vec<u8>, sm_grid: Vec<Vec<(i32, i32)>>, smid: Vec<usize>, rows: Vec<Row>,
 }
+impl Feats {
+    /// online.Batch.init_cur: the summons, items and pinned owners stand where they are, the operators to place are off the board
+    fn start(&self) -> (Vec<i32>, Vec<i32>) {
+        let mut cur_t: Vec<i32> = (0..self.sn).map(|s| if self.kind[s] == K_TOKEN { self.tok[s] } else { -1 }).collect();
+        let mut cur_d: Vec<i32> = (0..self.sn).map(|s| if self.kind[s] == K_TOKEN { self.tokd[s] } else { 0 }).collect();
+        for (q, &s) in self.fsl.iter().enumerate() { if self.pinned[q] { cur_t[s] = self.ys[s]; cur_d[s] = self.ds[s]; } }
+        (cur_t, cur_d)
+    }
+}
 /// online.feats' rows: how a slot enters the plan
 #[derive(Clone)]
 enum Row { None, Fix(Value, String, String), Op(Value), Sm(Value) }
@@ -326,6 +299,46 @@ fn is_kind(p: &Value) -> bool { truthy(p.get("kind")) }
 fn at_of(p: &Value) -> Option<&str> { if truthy(p.get("at")) { p.get("at").and_then(|x| x.as_str()) } else { None } }
 
 impl Tab {
+    /// an export's `tab`; `terrain` / `lp`: the network reads that input, so its table must be there
+    fn read(t: &Value, terrain: bool, lp: bool) -> Result<Tab, String> {
+        let bond = strs(&t["bond"]);
+        let mut chess = HashMap::new();
+        for (cid, c) in t["chess"].as_object().unwrap() {
+            chess.insert(cid.clone(), ChessRec { sid: c["sid"].as_u64().unwrap() as usize, tier: c["tier"].as_f64(), position: c["position"].as_str().map(|s| s.to_string()),
+                hitfly: c["hitfly"].as_bool().unwrap_or(false), bonds: strs(&c["bonds"]), gk: c["gk"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect(),
+                rg: pairs(&c["rg"]), pcls: c["pcls"].as_u64().unwrap() as u8 });
+        }
+        let mut stages = HashMap::new();
+        for (sid, st) in t["stages"].as_object().unwrap() {
+            stages.insert(sid.clone(), st.as_object().unwrap().iter().map(|(k, v)| (k.clone(), pairs(v))).collect());
+        }
+        let mut tab_chess = HashMap::new();
+        for (cid, c) in t["tab_chess"].as_object().unwrap() {
+            tab_chess.insert(cid.clone(), TabChess { place: c["place"].as_str().unwrap_or("all").to_string(), tokens: strs(&c["tokens"]), owner: pairs(&c["owner"]) });
+        }
+        let idx = |v: &Value| -> HashMap<String, usize> { v.as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.as_u64().unwrap() as usize)).collect() };
+        let stages_idx = strs(&t["stages_idx"]);
+        // the terrain table in the rows of stages_idx (a stage the table lacks: no terrain)
+        let cells: Vec<Vec<u8>> = match t.get("terrain").and_then(terrain_field) {
+            Some((names, rows)) => stages_idx.iter().map(|s| names.iter().position(|x| x == s).map(|i| rows[i].clone()).unwrap_or_else(|| vec![0u8; G + 1])).collect(),
+            None if terrain => return Err("a terrain tensor without the terrain table".into()),
+            None => vec![],
+        };
+        let lp = match (t.get("lp").filter(|x| x.is_object()), lp) {
+            (Some(v), true) => Some(crate::lpfeat::LpTab::from_json(v).map_err(|e| e.to_string())?),
+            (None, true) => return Err("lp weights without the lp table".into()),
+            _ => None,
+        };
+        Ok(Tab { bi: bond.iter().enumerate().map(|(i, b)| (b.clone(), i)).collect(), nbond: bond.len(), ngk: t["ngk"].as_u64().unwrap() as usize,
+            basei: idx(&t["basei"]), eki: idx(&t["eki"]), ne: t["ne"].as_u64().unwrap() as usize,
+            sti: stages_idx.into_iter().enumerate().map(|(i, s)| (s, i)).collect(), bosses: strs(&t["bosses"]), chess, stages, tab_chess,
+            tab_tokens: t["tab_tokens"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("all").to_string())).collect(),
+            tok_inside: strs(&t["tok_inside"]).into_iter().collect(), tok_outside: strs(&t["tok_outside"]).into_iter().collect(), adj_token: t["adj_token"].as_str().unwrap().to_string(),
+            log1p: t["log1p"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap() as f32).collect()).unwrap_or_default(), terrain: cells, lp,
+            sumrow: strs(&t["sumids"]).into_iter().enumerate().filter(|(i, _)| i + 1 < SUMMON_ROWS).map(|(i, k)| (k, i + 1)).collect(),
+            tok_range: t.get("tok_range").and_then(|x| x.as_object()).map(|m| m.iter().map(|(k, v)| (k.clone(), (pairs(&v["g"]),
+                v["v"].as_object().map(|o| o.iter().map(|(ok, ov)| (ok.clone(), pairs(ov))).collect()).unwrap_or_default()))).collect()).unwrap_or_default() })
+    }
     fn rec_of<'a>(&self, p: &'a Value) -> Option<&'a Value> { p.get("rec").filter(|r| r.as_object().map(|o| !o.is_empty()).unwrap_or(false)) }
     /// online.piece_class
     fn piece_class(&self, p: &Value) -> u8 {
@@ -1021,34 +1034,41 @@ fn logsigmoid(x: f32) -> f32 { x.min(0.0) - (-(x.abs())).exp().ln_1p() }
 /// the 8 cells around a tile in layerpot GRIDS x-4 order (without the centre): lpfeat.O8
 const O8: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)];
 
+/// model.geometry: per fielded piece, deploy tile and facing [P][NT][4][GEO], the route its range covers
+fn geometry(f: &Feats) -> Vec<f32> {
+    let nt = f.tiles.len();
+    let mut geo = vec![0f32; f.fsl.len() * nt * 4 * GEO];
+    for (p, &s) in f.fsl.iter().enumerate() {
+        let off = &f.rg[s];
+        let n = off.len();
+        for j in 0..nt {
+            let (tr, tc) = (f.tiles[j] / NC, f.tiles[j] % NC);
+            let sv = f.route[f.tiles[j] as usize];
+            for d in 0..4 {
+                let (mut cov_g, mut wsum, mut prog, mut cov_f) = (0f32, 0f32, 0f32, 0f32);
+                for &(dr, dc) in off {
+                    let (a, b) = match d { 0 => (dc, -dr), 1 => (dr, dc), 2 => (-dc, dr), _ => (-dr, -dc) };
+                    let (rr, cc) = (tr + a, tc + b);
+                    if !(0..NR).contains(&rr) || !(0..NC).contains(&cc) { continue; }
+                    let v = f.route[(rr * NC + cc) as usize];
+                    if v[0] > 0.0 { cov_g += 1.0; }
+                    wsum += v[0];
+                    if v[1] > prog { prog = v[1]; }
+                    if v[2] > 0.0 { cov_f += 1.0; }
+                }
+                let g = &mut geo[((p * nt + j) * 4 + d) * GEO..((p * nt + j) * 4 + d + 1) * GEO];
+                g.copy_from_slice(&[cov_g / 8.0, wsum / 16.0, prog, cov_f / 8.0, if sv[0] > 0.0 { 1.0 } else { 0.0 }, sv[1], n as f32 / 20.0]);
+            }
+        }
+    }
+    geo
+}
+
 impl GenRs {
     fn ctx<'a>(&self, f: &'a Feats) -> Ctx<'a> {
         let nt = f.tiles.len();
         let fpcls: Vec<u8> = f.fsl.iter().map(|&s| f.pcls[s]).collect();
-        let mut geo = vec![0f32; f.fsl.len() * nt * 4 * GEO];
-        for (p, &s) in f.fsl.iter().enumerate() {
-            let off = &f.rg[s];
-            let n = off.len();
-            for j in 0..nt {
-                let (tr, tc) = (f.tiles[j] / NC, f.tiles[j] % NC);
-                let sv = f.route[f.tiles[j] as usize];
-                for d in 0..4 {
-                    let (mut cov_g, mut wsum, mut prog, mut cov_f) = (0f32, 0f32, 0f32, 0f32);
-                    for &(dr, dc) in off {
-                        let (a, b) = match d { 0 => (dc, -dr), 1 => (dr, dc), 2 => (-dc, dr), _ => (-dr, -dc) };
-                        let (rr, cc) = (tr + a, tc + b);
-                        if !(0..NR).contains(&rr) || !(0..NC).contains(&cc) { continue; }
-                        let v = f.route[(rr * NC + cc) as usize];
-                        if v[0] > 0.0 { cov_g += 1.0; }
-                        wsum += v[0];
-                        if v[1] > prog { prog = v[1]; }
-                        if v[2] > 0.0 { cov_f += 1.0; }
-                    }
-                    let g = &mut geo[((p * nt + j) * 4 + d) * GEO..((p * nt + j) * 4 + d + 1) * GEO];
-                    g.copy_from_slice(&[cov_g / 8.0, wsum / 16.0, prog, cov_f / 8.0, if sv[0] > 0.0 { 1.0 } else { 0.0 }, sv[1], n as f32 / 20.0]);
-                }
-            }
-        }
+        let geo = geometry(f);
         let mut lut = vec![nt; G + 1];
         for (j, &t) in f.tiles.iter().enumerate() { lut[t as usize] = j; }
         let ter: Vec<usize> = if self.net.teremb.is_some() { f.tiles.iter().map(|&t| self.tab.terrain.get(f.stage).map(|r| r[t as usize] as usize).unwrap_or(0)).collect() } else { vec![] };
@@ -1438,10 +1458,8 @@ impl GenRs {
     #[inline(always)]
     unsafe fn decode<I: Isa>(&self, c: &Ctx, greedy: bool, u: &[f32]) -> (Vec<i32>, Vec<i32>) {
         let f = c.f;
-        let (sn, pn) = (f.sn, f.fsl.len());
-        let mut cur_t: Vec<i32> = (0..sn).map(|s| if f.kind[s] == K_TOKEN { f.tok[s] } else { -1 }).collect();
-        let mut cur_d: Vec<i32> = (0..sn).map(|s| if f.kind[s] == K_TOKEN { f.tokd[s] } else { 0 }).collect();
-        for (q, &s) in f.fsl.iter().enumerate() { if f.pinned[q] { cur_t[s] = f.ys[s]; cur_d[s] = f.ds[s]; } }
+        let pn = f.fsl.len();
+        let (mut cur_t, mut cur_d) = f.start();
         for k in 0..pn {
             let so = self.step::<I>(c, &cur_t, &cur_d);
             if !so.sel.iter().any(|x| *x) { break; }
@@ -1565,13 +1583,7 @@ fn start_of(s: &Value) -> Vec<Value> {
     s["pieces"].as_array().map(|a| a.iter().filter(|p| at_of(p).is_some()).map(|p| json!([p["uid"], at_of(p).unwrap(), pdir(p)])).collect()).unwrap_or_default()
 }
 
-impl GenRs {
-    /// `load`, refusing a bundle exported for another version than this run's
-    pub fn load_current(path: &str) -> Result<GenRs, String> {
-        let (g, want) = (GenRs::load(path)?, crate::version::version());
-        if g.version != want { return Err(format!("{}: exported for {}, this run is {}", path, g.version, want)); }
-        Ok(g)
-    }
+impl Tab {
     /// online.plan_of: None when an operator was left unplaced
     fn plan_of(&self, s: &Value, f: &Feats, cur_t: &[i32], cur_d: &[i32]) -> Option<Vec<Value>> {
         let mut plan = vec![];
@@ -1639,18 +1651,18 @@ impl GenRs {
             let tok = json!({ "id": sget(&u).and_then(|m| pstr(m, "id")).unwrap_or(""), "kind": "token" });
             let p = bget(&u).unwrap_or(&tok);
             if is_kind(p) && pstr(p, "kind") != Some("token") { continue; }
-            let pl = self.tab.piece_place(p);
+            let pl = self.piece_place(p);
             let t = match dm.get(k) { None => return Some(format!("{} off the deploy map at {}", u, k)), Some(t) => t };
             if pl == "melee" && t != "melee" { return Some(format!("{} melee on {}", u, k)); }
             if pl == "high" && t == "melee" { return Some(format!("{} high on {}", u, k)); }
             if pstr(p, "kind") != Some("token") { continue; }
             let tid = pstr(p, "id").unwrap_or("");
             let own = own_of(&u);
-            let (inside, outside) = (self.tab.tok_inside.contains(tid), self.tab.tok_outside.contains(tid));
+            let (inside, outside) = (self.tok_inside.contains(tid), self.tok_outside.contains(tid));
             let w = match wh.iter().find(|x| x.0 == own) { Some(w) if inside || outside => w, _ => continue };
             let ((r, c), (tr, tc)) = (rc_of(&w.1)?, rc_of(k)?);
             let oid = bget(&own).and_then(|o| pstr(o, "id")).unwrap_or("");
-            if self.tab.owner_cells(oid, tid, r, c, &w.2).contains(&(tr, tc)) != inside { return Some(format!("summon {} out of its owner's range rule", u)); }
+            if self.owner_cells(oid, tid, r, c, &w.2).contains(&(tr, tc)) != inside { return Some(format!("summon {} out of its owner's range rule", u)); }
         }
         None
     }
@@ -1679,24 +1691,32 @@ impl GenRs {
         for (u, k, _) in &wh {
             let p = &pieces[byi(u).unwrap()];
             if is_kind(p) && pstr(p, "kind") != Some("token") { continue; }
-            let pl = self.tab.piece_place(p);
+            let pl = self.piece_place(p);
             let t = match dm.get(k) { None => return Some(format!("{} off the deploy map at {}", u, k)), Some(t) => t };
             if pl == "melee" && t != "melee" { return Some(format!("{} melee on {}", u, k)); }
             if pl == "high" && t == "melee" { return Some(format!("{} high on {}", u, k)); }
         }
         let where_ = |p: &Value| -> Option<(i32, i32, String)> { let u = uid_str(p); let w = wh.iter().find(|x| x.0 == u)?; let (r, c) = rc_of(&w.1)?; Some((r, c, w.2.clone())) };
-        for (ti, own, how) in self.tab.token_owners(pieces) {
+        for (ti, own, how) in self.token_owners(pieces) {
             if how == 0 { continue; }
             let t = &pieces[ti];
             let tid = pstr(t, "id").unwrap_or("");
             let (tr, tc, _) = where_(t)?;
-            let inside = self.tab.tok_inside.contains(tid);
-            let ok_any = own.iter().any(|&o| { let op = &pieces[o]; match where_(op) { Some((r, c, d)) => self.tab.owner_cells(pstr(op, "id").unwrap_or(""), tid, r, c, &d).contains(&(tr, tc)) == inside, None => false } });
+            let inside = self.tok_inside.contains(tid);
+            let ok_any = own.iter().any(|&o| { let op = &pieces[o]; match where_(op) { Some((r, c, d)) => self.owner_cells(pstr(op, "id").unwrap_or(""), tid, r, c, &d).contains(&(tr, tc)) == inside, None => false } });
             if !ok_any { return Some(format!("summon {} out of its owner's range rule", uid_str(t))); }
         }
         None
     }
+}
 
+impl GenRs {
+    /// `load`, refusing a bundle exported for another version than this run's
+    pub fn load_current(path: &str) -> Result<GenRs, String> {
+        let (g, want) = (GenRs::load(path)?, crate::version::version());
+        if g.version != want { return Err(format!("{}: exported for {}, this run is {}", path, g.version, want)); }
+        Ok(g)
+    }
     /// serve_gen.py process() for one request (see the module notes) → its reply; Err: a request this port does not serve
     pub fn respond(&self, req: &Value) -> Result<Value, String> {
         let t0 = std::time::Instant::now();
@@ -1723,9 +1743,9 @@ impl GenRs {
         }
         let dec = self.decode_rows(&c, &rows);
         // proposals: (plan or None, why)
-        let props: Vec<(Option<Vec<Value>>, Option<String>)> = dec.iter().map(|(ct, cd)| match self.plan_of(s, &f, ct, cd) {
+        let props: Vec<(Option<Vec<Value>>, Option<String>)> = dec.iter().map(|(ct, cd)| match self.tab.plan_of(s, &f, ct, cd) {
             None => (None, Some("unplaced".to_string())),
-            Some(p) => match self.plan_legal(s, &p) { None => (Some(p), None), Some(w) => (None, Some(w)) },
+            Some(p) => match self.tab.plan_legal(s, &p) { None => (Some(p), None), Some(w) => (None, Some(w)) },
         }).collect();
         let nill = props.iter().filter(|x| x.0.is_none()).count();
         if mode == "b" {
@@ -1740,6 +1760,64 @@ impl GenRs {
         let (plan, src) = match &props[0].0 { Some(p) => (p.clone(), "greedy"), None => (start.clone(), "start") };
         let fb = if cand.len() > 1 || nill == 0 { Value::Null } else { json!(format!("no legal proposal ({})", props.iter().find_map(|x| x.1.clone()).unwrap_or_default())) };
         Ok(reply(&plan, src, fb, nill, json!(cand)))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// placement by a network of the caller
+
+/// What model.forward reads, for one state: `ints` and `floats` hold (name, shape, values). Slots are padded to T; the fielded
+/// ones are listed in `fsl` (P). `tiles` are the NT deploy tiles as board cells (G of them, and one off the board).
+pub struct Inputs { pub ints: Vec<(&'static str, Vec<usize>, Vec<i64>)>, pub floats: Vec<(&'static str, Vec<usize>, Vec<f32>)> }
+
+/// the tables behind a generator's inputs and the checks of its layouts, without its weights
+pub struct Placement { tab: Tab, version: String }
+
+impl Placement {
+    /// `tab`: the `tab` object of an export_gen_rs.py bundle's header
+    pub fn read(tab: &Value) -> Result<Placement, String> {
+        Ok(Placement { tab: Tab::read(tab, true, true)?, version: tab["version"].as_str().unwrap_or("?").to_string() })
+    }
+    fn inputs(&self, f: &Feats) -> Inputs {
+        let (p, nt) = (f.fsl.len(), f.tiles.len());
+        let pad = |v: Vec<i64>, x: i64| { let mut v = v; v.resize(T, x); v };
+        let (cur_t, cur_d) = f.start();
+        let wide = |v: &[i32]| v.iter().map(|&x| x as i64).collect::<Vec<_>>();
+        let bytes = |v: &[u8]| v.iter().map(|&x| x as i64).collect::<Vec<_>>();
+        let index = |v: &[usize]| v.iter().map(|&x| x as i64).collect::<Vec<_>>();
+        let mut sf = f.sf.clone();
+        sf.resize(T * sf.len() / f.sn, 0.0);
+        let terrain = self.tab.terrain.get(f.stage).map(|r| bytes(r)).unwrap_or_else(|| vec![0; G + 1]);
+        Inputs {
+            ints: vec![("sid", vec![T], pad(index(&f.sid), 0)), ("kind", vec![T], pad(bytes(&f.kind), K_PAD as i64)), ("pcls", vec![T], pad(bytes(&f.pcls), C_ANY as i64)),
+                ("smask", vec![T], pad(vec![1; f.sn], 0)), ("cur_t", vec![T], pad(wide(&cur_t), -1)), ("cur_d", vec![T], pad(wide(&cur_d), 0)),
+                ("stage", vec![], vec![f.stage.min(15) as i64]), ("bossid", vec![], vec![f.bossid.min(19) as i64]), ("terrain", vec![G + 1], terrain),
+                ("tiles", vec![nt], wide(&f.tiles)), ("tcls", vec![nt], bytes(&f.tcls)), ("fsl", vec![p], index(&f.fsl)), ("lpk", vec![p], bytes(&f.lpk)),
+                ("prio", vec![p], f.prio.iter().map(|&x| x as i64).collect()),
+                ("xmask", vec![p, nt, 4], f.xm.as_ref().map(|x| x.iter().map(|&x| x as i64).collect()).unwrap_or_else(|| vec![1; p * nt * 4]))],
+            floats: vec![("sf", vec![T, sf.len() / T], sf), ("gl", vec![f.gl.len()], f.gl.clone()), ("ecnt", vec![f.ecnt.len()], f.ecnt.clone()),
+                ("route", vec![G + 1, 3], f.route.iter().flatten().copied().collect()), ("geo", vec![p, nt, 4, GEO], geometry(f)), ("lpv", vec![p, p], f.lpv.clone())],
+        }
+    }
+    /// The layout of the pieces on the state's board (teach::state_of): {"plan": [[uid, "row,col", dir]], "changed", "fallback"}.
+    /// `decode` gives every slot's deploy-tile index and facing from the inputs. A layout that breaks a rule is replaced by the
+    /// board as it stands, with the reason as `fallback`. The summons already standing stay, as in `GenRs::respond` without "summons".
+    pub fn respond(&self, s: &Value, decode: &dyn Fn(Inputs) -> Result<(Vec<i32>, Vec<i32>), String>) -> Result<Value, String> {
+        let want = crate::version::version();
+        if self.version != want { return Err(format!("the placement vocabulary is for {}, this run is {}", self.version, want)); }
+        let start = start_of(s);
+        let stay = |why: String| json!({ "plan": start, "changed": false, "fallback": why });
+        let f = match self.tab.feats(s, false) { Ok(f) => f, Err(why) => return Ok(stay(format!("feats: {}", why))) };
+        let (cur_t, cur_d) = decode(self.inputs(&f))?;
+        let fits = |v: &[i32], n: usize| v.len() >= f.sn && v.iter().all(|&x| x < n as i32);
+        if !fits(&cur_t, f.tiles.len()) || !fits(&cur_d, 4) || cur_d.iter().any(|&d| d < 0) { return Err("the placement network's answer is out of range".into()); }
+        Ok(match self.tab.plan_of(s, &f, &cur_t, &cur_d) {
+            None => stay("greedy unplaced".into()),
+            Some(p) => match self.tab.plan_legal(s, &p) {
+                Some(why) => stay(format!("greedy {}", why)),
+                None => { let changed = sig(&p) != sig(&start); json!({ "plan": p, "changed": changed, "fallback": null }) }
+            },
+        })
     }
 }
 

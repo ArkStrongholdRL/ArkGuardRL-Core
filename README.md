@@ -51,25 +51,27 @@ obs, result = env.reset(1, core="yanShip", start={
 
 ## 实战决策
 
-`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选、特征和前向给出一步决策，在 Python 进程内运行：
+`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选和特征给出模型输入与合法动作，在 Python 进程内运行。它不含模型，推理由调用方完成：
 
 ```python
-from arkguardrl_core.live import LiveEngine
+from arkguardrl_core.live import LiveEngine, Placement
 
-engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1", "/path/to/econ-net",
-                    generator="/path/to/placement-v0.2.0.genrs")
-engine.decide(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
-# {"value": …, "probability": …, "count": 12, "action": {"kind": "buy", "idx": 2}}
-engine.layout(state)                 # 回合末的站位：{"plan": [[uid, "行,列", 朝向], …], "changed": …, "fallback": …}
+engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1")
+inputs, actions = engine.inputs(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
+# inputs 是各列数组，列名同下文「观测」；actions 与候选一一对应：[{"kind": "buy", "idx": 2}, …]
+
+# vocabulary 是 .genrs 文件头里的 tab（JSON 字符串），decode(inputs) 返回每个棋子的部署格序号和朝向
+placement = Placement(vocabulary, decode)
+engine.layout(state, placement)      # 回合末的站位：{"plan": [[uid, "行,列", 朝向], …], "changed": …, "fallback": …}
 engine.placement(state)              # 站位生成器的输入
 ```
 
-不带模型的对局也可以用它回答引擎问题，这时不传 `net`：
+它还回答对局中的引擎问题：
 
 ```python
 engine.preview(3, ["enemy_1007_slime", …], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
-engine.layout(state, fill=True)      # 先补满空位、装上被动装备，再给站位
-engine.evaluate(state, [{"name": "buy", "slot": 2}])   # 假设买卖后打一场，给出扣血和漏怪
+engine.layout(state, placement, fill=True)   # 先补满空位、装上被动装备，再给站位
+engine.evaluate(state, placement, [{"name": "buy", "slot": 2}])   # 假设买卖后打一场，给出扣血和漏怪
 engine.kill_chance(state, card)      # 当前阵容击杀悬赏目标的概率
 engine.weakest(state)                # 整备区满时，按训练规则该卖掉的干员
 engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex": 2}})   # 自选干员的棋子记录
