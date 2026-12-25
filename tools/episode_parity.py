@@ -1,7 +1,11 @@
 """Record or compare CPU-only, full Act3Env episodes with scripted legal choices.
 
-    python tools/episode_parity.py record before.json.gz --data DATA
+    python tools/episode_parity.py record before.json.gz --data DATA [--leaders]
     python tools/episode_parity.py check before.json.gz --data DATA
+
+--leaders adds two fixed seed-137 matches from Final Assault through Hidden Core,
+keeping or rearranging the imported board. Check reuses the recorded cases and
+candidate indices, including for baselines recorded without --leaders.
 
 Use a fresh Python process per build. Keep the data, host architecture and Python
 version fixed. This compares engine versions, not the reference JS server.
@@ -100,21 +104,32 @@ def play(env, case, expected):
             used.clear()
         if case['restore'] and saved is None and rd >= 2 and used and state['phase'] == 'econ':
             saved = i, env.save()
-        index = choose(state, rng, used)
-        action = state['candidates'][index]
-        used[action[0]] += 1
-        step = dict(round=rd, phase=state['phase'], inputs=observe(obs),
-                    index=index, action=action, state=state)
         if expected is not None:
             prev = [s['action'] for s in steps[-4:]]
             label = f"R{rd} step {i} after {prev}"
             if i >= len(expected['steps']):
                 raise ValueError(f'{label} unexpected decision')
+            index = expected['steps'][i]['index']
+            if type(index) is not int or not 0 <= index < len(state['candidates']):
+                raise ValueError(f'{label} recorded index {index} unavailable')
+        elif case.get('leader'):
+            index = next((j for j, a in enumerate(state['candidates']) if a[0] == 'end'), 0)
+        else:
+            index = choose(state, rng, used)
+        action = state['candidates'][index]
+        used[action[0]] += 1
+        step = dict(round=rd, phase=state['phase'], inputs=observe(obs),
+                    index=index, action=action, state=state)
+        if expected is not None:
             require(expected['steps'][i], step, label)
         steps.append(step)
         obs, game = env.step(index)
     if not game['rounds'] or not game['placements'] or not game['result']:
         raise ValueError('missing round details, placements or final result')
+    if case.get('leader'):
+        require([14, 15], [r['r'] for r in game['rounds']], 'leader rounds')
+        require(15, game['result']['round'], 'final round')
+        require(True, game['result']['hid'], 'reached Hidden Core')
     strip_timing(game)
     run = dict(steps=steps, game=game)
     if expected is not None:
@@ -170,6 +185,29 @@ def cases(ext, bands, seeds):
                 yield dict(seed=seed, band=band, core=None, start=start, restore=True)
 
 
+def leader_cases():
+    ids = ('5_02', '5_25', '6_16', '4_03', '4_04', '3_25', '3_03', '2_20')
+    start = dict(disabled=[], mid=True, round=14, level=4, deploy=8, funds=0, lp=28,
+                 pieces=[dict(id=f'chess_char_{i}_a', at='field', golden=True) for i in ids],
+                 layers={'ursusShip': 700, 'arcaneShip': 150, 'swiftShip': 122})
+    for keep in (True, False):
+        yield dict(seed=137, band='band_bonus', core='ursusShip',
+                   start=dict(start, keep=keep), restore=False, leader=True)
+
+
+def read_row(stream, label):
+    line = stream.readline()
+    if not line:
+        raise ValueError(f'truncated baseline, missing {label}')
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise ValueError(f'invalid baseline {label}, {error}') from error
+    if not isinstance(row, dict):
+        raise ValueError(f'expected an object in baseline {label}')
+    return row
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('mode', choices=['record', 'check'])
@@ -177,9 +215,11 @@ def main():
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--seeds', type=int, nargs='+', help='record only, default 137')
     parser.add_argument('--bands', nargs='+', help='record only, default all ported bands')
+    parser.add_argument('--leaders', action='store_true',
+                        help='record only, append two fixed R14–15 cases with lineup and layout details')
     args = parser.parse_args()
     recording = args.mode == 'record'
-    if not recording and (args.seeds or args.bands):
+    if not recording and (args.seeds or args.bands or args.leaders):
         parser.error('check uses the cases in the baseline')
     os.environ['CUDA_VISIBLE_DEVICES'] = ''
     os.environ.pop('ARK_PLACEMENT_TIMING', None)
@@ -188,21 +228,32 @@ def main():
     os.environ.pop('ECON_GEN_RS', None)
     os.environ['ECON_CMD_CAND'] = '1'
     env = Act3Env(args.data)
+    leader_env = None
     actions = Counter()
     counts = Counter()
     started = time.monotonic()
     with gzip.open(args.file, 'xt' if recording else 'rt', compresslevel=1) as stream:
         if recording:
             matrix = list(cases(ext, args.bands or ext.BANDS, args.seeds or [137]))
-            stream.write(json.dumps(dict(version=1, cases=matrix)) + '\n')
+            if args.leaders:
+                matrix.extend(leader_cases())
         else:
-            header = json.loads(next(stream))
-            require(1, header['version'], 'baseline format')
-            matrix = header['cases']
-        for case in matrix:
-            expected = None if recording else json.loads(next(stream))
+            header = read_row(stream, 'header')
+            require(1, header.get('version'), 'baseline format')
+            matrix = header.get('cases')
+        if not isinstance(matrix, list) or not matrix:
+            raise ValueError('baseline requires a nonempty list of cases')
+        if recording:
+            stream.write(json.dumps(dict(version=1, cases=matrix)) + '\n')
+        for i, case in enumerate(matrix, 1):
+            expected = None if recording else read_row(stream, f'game {i} of {len(matrix)}')
+            # The pool captures the lineup flag at creation. Enable it only for the
+            # appended leader cases, leaving ordinary episode records unchanged.
+            if case.get('leader') and leader_env is None:
+                os.environ.update(ECON_LINEUP14='1', ECON_LAYOUT14='1')
+                leader_env = Act3Env(args.data)
             try:
-                run = play(env, case, expected)
+                run = play(leader_env if case.get('leader') else env, case, expected)
             except Exception as error:
                 print(f"{case['band']} seed={case['seed']} start={case['start']}: {error}", file=sys.stderr)
                 if recording:
@@ -216,11 +267,14 @@ def main():
             counts['restore_and_replay'] += case['restore']
             counts['decisions'] += len(run['steps'])
             actions.update(step['action'][0] for step in run['steps'])
-        if not recording and stream.read():
+        if not recording and stream.read(1):
             raise ValueError('extra baseline rows')
     print(dict(counts), dict(actions), f'{time.monotonic() - started:.2f}s')
     return int(bool(counts['failed']))
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, EOFError, OSError) as error:
+        sys.exit(str(error))
