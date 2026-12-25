@@ -52,6 +52,10 @@ def check_game(folder, source=False):
 
 def fingerprint(root):
     check_game(root / GAME)
+    definitions = json.loads((root / SIM).read_bytes())['diy']
+    for key in battle_picks(root):
+        if not definitions.get(key):
+            raise ValueError(f'Missing DIY battle definition: {key}')
     files = INPUTS + [ECON + 'loadout.json', TABLES, DIY, DIY_ALL, SIM, *BOSS_RULES.values()]
     return dict(version=VERSION, reference=REFERENCE, generator=ALPHA,
                 sha256={name: digest(root / name) for name in files})
@@ -80,6 +84,25 @@ def checked_loadout(repo, chess, loadout):
     if result.returncode:
         raise ValueError(f'Loadout validation failed: {result.stderr.strip()}')
     return json.loads(result.stdout)
+
+
+def battle_picks(root):
+    # The live roster uses default modules. Training may select another legal
+    # module (including none) for the same operator and skill.
+    chess = json.loads((root / GAME / 'chess.json').read_bytes())
+    picks = {}
+    for path in (DIY_ALL, DIY):
+        table = json.loads((root / path).read_bytes())
+        for tier, group in table['tiers'].items():
+            for slot in group['slots'][:table['bringLimits'][tier]]:
+                for candidate in group['cands']:
+                    pick = candidate['forms'][0]['kept']
+                    potential = 6 if candidate['proto'] else 1
+                    module = pick.get('uniEquipId') or ''
+                    for form in (slot, chess[slot]['goldenId']):
+                        key = f"{form}|diy|{pick['charId']}|{pick['skillIndex']}|{module}|p{potential}"
+                        picks[key] = dict(pick, chessId=form, potential=potential)
+    return picks
 
 
 def build(source, alpha, repo, out):
@@ -123,8 +146,12 @@ def build(source, alpha, repo, out):
                 if rules['modeId'] != mode or not rules['poolHpN']:
                     raise ValueError(f'Wrong boss rules for {mode}')
                 (out / filename).write_text(json.dumps(rules) + '\n')
-            args.extend(['--diy', DIY_ALL, '--potential', '1'])
+            pick_file = out / 'battle_picks.json'
+            pick_file.write_text(json.dumps(list(battle_picks(out).values())))
+            args.extend(['--diy', pick_file.name, '--potential', '1'])
         subprocess.run(args, check=True, cwd=out, env=env | {'ECON_DIY_POOL': 'all'} if target == DIY_ALL else env)
+        if name == 'simdata':
+            pick_file.unlink()
         if name == 'diy':
             data = json.loads((out / target).read_bytes())
             if data['version'] != VERSION or (target == DIY_ALL and data['pool'] != 'all'):
