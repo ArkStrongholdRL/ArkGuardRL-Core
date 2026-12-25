@@ -4,7 +4,7 @@
 
 ## 固定参考服
 
-参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。[对拍代码](../crates/act3/src/command.rs)检查提交、数据树及参考代码和数据的工作区状态。升级时一并审查提交号、数据树和 [SHA-256 清单](reference/act3autochess-v3_1_1.sha256)。
+参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。[对拍代码](../crates/act3/src/command.rs)检查提交、数据树及参考代码和数据的工作区状态。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_1.sha256)。
 
 ```sh
 export SP_REPO=/path/to/Stronghold-Protocol

@@ -1,0 +1,66 @@
+# 布阵与回放
+
+默认构建包含 `native-placement`。只编译不含原生布阵推理的扩展可用 `cargo build --locked -p arkguard-act3-python --no-default-features`。这条命令只编译，安装后的能力可用 `load(data).HAS_NATIVE_PLACEMENT` 查看。
+
+旧版经济策略网络、联机策略、推理服务和分析工具放在 `stronghold_rs` 的可选特性 `legacy-tools` 中。需要复现旧实验时运行 `cargo build --locked -p stronghold_rs --features legacy-tools --bin sh_env`。使用 Rust 接口直接加载经济权重、调用 `run_game` 或 `run_game_cap` 也需要启用该特性。
+
+## 每局选择布阵方式
+
+先按 [使用示例](../README.md#使用) 创建 `env`，再在 `reset` 传入 `placement`。省略时沿用旧版环境变量配置。显式选择时，同一池里的各局可以用不同策略。
+
+| `placement` | 行为 |
+| --- | --- |
+| `"builtin"` | 保留引擎的初始布阵。 |
+| `"external"` | 经济决策结束后，调用方用 `env.place(plan)` 提交完整阵型。 |
+| `"recorded"` | 按回合应用 `layouts` 里的布阵。缺少所需回合或方案不合法会报错。 |
+| 注册名 | 用 `env.register_placement(name, leader, normal=None, scorer=None)` 或同名池方法注册权重路径。首领回合用 `leader`，普通回合用 `normal`（省略时用 `leader`），可选评分器只用于普通回合。调用方根据任务选择注册名，`core` 不自动切换模型。 |
+
+引擎先执行初始布阵和链接，再请求方案。场上没有干员或导入当回合指定 `keep=True` 时跳过请求。示例沿用请求中的初始阵型，然后按同样的经济动作回放。
+
+```python
+start = {"mid": True, "round": 4, "diy": [], "disabled": [],
+         "pieces": [{"id": "chess_char_4_03_a", "at": "field"}]}
+obs, result = env.reset(1, start=start, placement="external")
+while obs is not None:
+    if "placement" in obs:
+        request = obs["placement"]
+        obs, result = env.place(request["current"])
+    else:
+        obs, result = env.step(0)
+
+obs, replay = env.reset(1, start=start, placement="recorded", layouts=result["placements"])
+while obs is not None:
+    obs, replay = env.step(0)
+```
+
+请求含 `state`、`summons`、`current`、`round`、`boss`、`core` 和独立采样用的 `seed`。方案每行为 `[uid, "行,列", "RIGHT"]`，朝向可取 `UP/RIGHT/DOWN/LEFT`。每名已上场干员必须出现一次，召唤物按可用数量填写。格式错误可修正后重新提交。格式正确但不合法的外部方案会保留初始阵型，原因记入 `fallback`。
+
+`result["placements"]` 按回合记录实际采用的 `plan` 和 `fallback`。存档的 `state.layouts` 是已完成回合的 JSON 字符串，也能直接传给 `env.reset(..., layouts=...)`。重放需要相同开局和经济动作。仅续打请用 `env.load(state)`。旧版战斗搜索无法提供完整记录时，两者均为 `None`。
+
+### 并行采样
+
+`pool.recv(min=1)` 返回一部分已就绪的环境。经济观测和布阵请求可以单独出现，也可以在同一批出现，需分别处理。池接口的请求、方案及 `reset` 的 `start` 和 `layouts` 使用 JSON 字符串。每个方案要带上对应请求的 `request_id`，以免环境重开或读档后误用旧结果。
+
+```python
+import json
+
+pool = load(data).Act3Pool(2)
+for i, policy in enumerate(["external", "builtin"]):
+    pool.reset(i, i + 1, start=json.dumps(start), placement=policy)
+remaining = 2
+while remaining:
+    batch, done, errors = pool.recv()
+    if errors:
+        raise RuntimeError(errors)
+    remaining -= len(done)
+    if batch is None:
+        continue
+    if "env" in batch:
+        ids = batch["env"].tolist()
+        pool.act(ids, [0] * len(ids))
+    if "placements" in batch:
+        ids, requests = zip(*batch["placements"])
+        rows = [json.loads(req) for req in requests]
+        plans = [json.dumps(row["current"]) for row in rows]
+        pool.place(list(ids), plans, [row["request_id"] for row in rows])
+```
