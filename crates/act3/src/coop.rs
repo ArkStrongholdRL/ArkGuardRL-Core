@@ -678,7 +678,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         let fid = format!("b{}", fi + 1);
         let seed = derive_seed(c.seats[0].seed, &format!("{}:{}", fid, round));
         let spec = json!({
-            "fieldId": fid, "kind": kind, "seed": seed, "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
+            "fieldId": fid, "kind": kind, "seed": seed, "matchSeed": c.seats[0].seed, "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
             "timeLimit": null, "players": inputs, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": wave.routes,
             "flags": dp_flags(d, &[("layerGainsEnabled", json!(d.boss_layer_gains_enabled())), ("enemyScale", crate::teach::boss_flag_scale(d, &br, round))]),
             "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid, "boss": { "poolHp": jn(max_hp), "poolMax": jn(max_hp) },
@@ -749,7 +749,7 @@ fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active
 
 /// one seat's state through an interleaved prep (env.rs run_game_cap's PREP loop locals)
 #[derive(Default)]
-struct PrepSt { steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, benched: Vec<u32>, linked: Vec<u32>, done: bool }
+struct PrepSt { refused: Vec<crate::band::CommandTarget>, steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, benched: Vec<u32>, linked: Vec<u32>, done: bool }
 
 /// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
 fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
@@ -792,22 +792,28 @@ fn prep_begin(g: &mut Game, sh: &Shared, sr: &mut SeatRun, r: i64) {
 
 /// one decision of a seat's prep (one candidate chosen and applied); sets ps.done at End, at 160 decisions or after 13 failures
 fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut PrepSt, bans_on: bool, diy_obs: bool, obs_dim: usize) {
-    if ps.done || ps.steps_n >= 160 { ps.done = true; return; }
-    let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
+    if ps.done || (ps.steps_n >= 160 && g.command_drafts.is_empty()) { ps.done = true; return; }
     let ctx = g.cctx(&sh.tabs);
-    let cands: Vec<Cand> = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze: ps.froze, fielded: &ps.fielded, benched: &ps.benched, linked: &ps.linked }) };
-    let k = decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None);
+    let (phase, cands) = g.prep_candidates(sh, &ctx,
+        &EnumExtra { froze: ps.froze, fielded: &ps.fielded, benched: &ps.benched, linked: &ps.linked }, &ps.refused);
+    let k = if phase == "card" && cands.len() == 1 { 0 } else { decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None) };
     let act = cands[k].act.clone();
+    if phase == "card" {
+        g.settle_draft(&act);
+        ps.refused.clear();
+        return;
+    }
     ps.steps_n += 1; sr.st.steps += 1;
     if act == Act::End { ps.done = true; return; }
     let ok = g.apply_cand(&act);
+    if ok { ps.refused.clear(); } else if let Act::Command(t) = &act { ps.refused.push(*t); }
     if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
     if ok {
         match act { Act::Freeze => ps.froze = true, Act::Field(u) => ps.fielded.push(u), Act::Bench(u) => ps.benched.push(u), Act::Link(s, _) => ps.linked.push(s),
             Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
-        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
+        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::Command(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
     } else { ps.fails += 1; if ps.fails > 12 { ps.done = true; return; } }
-    if ps.steps_n >= 160 { ps.done = true; }
+    if ps.steps_n >= 160 && g.command_drafts.is_empty() { ps.done = true; }
 }
 
 /// the end of a seat's prep after its decisions: layoutOnly (the built-in layout), the layout tools, the temp row, autosell, the
@@ -1041,7 +1047,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         for &i in &alive {
             let g = c.take(i);
             if cap_on { cap_prep[i] = Some(cap_clone(g)); }
-            let _ = g.set_ready(true);
+            g.set_ready(true).expect("co-op prep ended before the seat could ready");
             g.resolve_stash();
             let mut ev = Ev { round: Some(r), ..Default::default() };
             g.dispatch(Hook::PrepEnd, &mut ev);
@@ -1251,7 +1257,7 @@ pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<
     crate::diy::put_view(seat_view(&g));
     if !crate::teach::apply_plan(&mut g, &crate::teach::plan_out(plan), 8) { return Err("the plan did not apply".into()); }
     let r = g.round;
-    let _ = g.set_ready(true);
+    g.set_ready(true).map_err(|e| format!("replay seat cannot ready: {e:?}"))?;
     g.resolve_stash();
     let mut ev = Ev { round: Some(r), ..Default::default() };
     g.dispatch(Hook::PrepEnd, &mut ev);

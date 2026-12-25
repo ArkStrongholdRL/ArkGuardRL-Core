@@ -1,161 +1,261 @@
-//! bandCommands.js / bandCommandEffects.js (upstream dev 8772b8fc): the 规程 command (指令) helpers beyond syncCommand
-//! (env.rs) — the live row, keepsFunds, commandView's block reason, useCommand for a NO_TARGET row, and the band's prep
-//! keys read from the live row (bands/meta.js through commandMetaHandler). Only the use plans of the ported bands run:
-//! skill_gain_gold_cd_by_gold (小贾斯汀); any other plan key refuses (COMMAND_NOT_PORTED), it never applies half a plan.
-use crate::game::*;
-use serde_json::{Map, Value};
-
-const ERR_BAD_TARGET: &str = "BAD_TARGET";
-const ERR_NO_FUNDS: &str = "NO_FUNDS";
-pub const ERR_NOT_PORTED: &str = "COMMAND_NOT_PORTED";
-/// the commandPlan keys of the remake (each returns a plan); only PLAN_PORTED run here
-const PLAN_KEYS: &[&str] = &["skill_mark_char_inst_tag", "skill_mark_pos_grow_use_cnt", "skill_add_pos_effect_enemy", "skill_next_equip_buy_discount",
-    "skill_transform_char_same_tier", "skill_copy_char_with_equip", "skill_act_bond_grow_garr_cnt", "skill_upgrade_char", "skill_gain_gold_cd_by_gold",
-    "skill_trigger_garr_event", "skill_garr_event_extra_exec", "skill_transform_char_up_tier", "skill_drop_hp_to_low_gain_coin", "skill_take_shop_char",
-    "skill_gain_all_shop_char", "skill_sell_char_bond_layer", "skill_refresh_shop_high_tier", "skill_refresh_shop_bond_char", "skill_refresh_shop_board_char",
-    "skill_change_shop_equip", "skill_mark_shop_equip_tag", "skill_layer_limit_grow_round", "skill_remove_gain_bond_char", "skill_gain_bond_char"];
-const PLAN_PORTED: &[&str] = &["skill_gain_gold_cd_by_gold"];
-
-/// paramsOf(b) = { ...b.bb, ...b.bbStr }
-pub fn params_of(b: &Value) -> Map<String, Value> {
-    let mut p = b.get("bb").and_then(|x| x.as_object()).cloned().unwrap_or_default();
-    for (k, v) in b.get("bbStr").and_then(|x| x.as_object()).cloned().unwrap_or_default() { p.insert(k, v); }
-    p
-}
-fn buffs(s: &Value) -> &[Value] { s.get("buffs").and_then(|x| x.as_array()).map(|v| v.as_slice()).unwrap_or(&[]) }
-fn st<'a>(s: &'a Value, k: &str) -> Option<&'a str> { s.get(k).and_then(|x| x.as_str()) }
-
-impl<'d> Game<'d> {
-    /// skillRows(ps).find(effectId): the opening band's rows first (effect ids are unique across bands), then every band's
-    pub fn skill_row(&self, eff: &str) -> Option<&'d Value> {
-        let d = self.d;
-        let hit = |b: &'d Value| b.get("skills").and_then(|x| x.as_array()).and_then(|a| a.iter().find(|s| st(s, "effectId") == Some(eff)));
-        if let Some(r) = self.band_id.as_ref().and_then(|b| d.rec("bands", b)).and_then(hit) { return Some(r); }
-        d.file("bands").and_then(|x| x.as_object()).and_then(|o| crate::jsv::js_entries(o).into_iter().find_map(|(_, b)| hit(b)))
-    }
-    /// commandSkill(ps): the live row
-    pub fn command_skill(&self) -> Option<&'d Value> {
-        let eff = self.command.as_ref()?.current_effect_id.as_deref()?;
-        self.skill_row(eff)
-    }
-    /// keepsFunds(ps): the live row has coin_carry_over (no command: gd.leftoverKeptBands — none of the ported bands)
-    pub fn keeps_funds(&self) -> bool {
-        match self.command_skill() { Some(s) => buffs(s).iter().any(|b| st(b, "key") == Some("coin_carry_over")), None => false }
-    }
-    /// the prep keys of the band handler (commandMetaHandler → bandMetaHandler(owner, live row)): the params of every buff
-    /// of `key` on the live row, or on the band record when there is no command
-    pub fn band_meta_params(&self, key: &str) -> Vec<Map<String, Value>> {
-        let rec = match self.command_skill() { Some(s) => Some(s), None => self.band_id.as_ref().and_then(|b| self.d.rec("bands", b)) };
-        rec.map(|r| buffs(r).iter().filter(|b| st(b, "key") == Some(key)).map(params_of).collect()).unwrap_or_default()
-    }
-    /// bands/meta.js K.prep_finish_char_bond_add_layer (华法琳 重点监护, onPrepEnd; `layer` of the live row: 1 / 2 / 3): the
-    /// board operators (ctx.board(): boardOrder) grouped by tier, the tiers ascending; per tier ctx.rng.pick (m.rngMeta) of
-    /// that tier's operators; each of the picked one's bonds (metaBonds → ctx.pieceBonds) +layer, reason 'band',
-    /// requireActive only under 规程 (data.config.version.family). The text's 「已激活」 is not checked outside 规程 (remake).
-    pub(crate) fn band_prep_end(&mut self) {
-        let ps = self.band_meta_params("prep_finish_char_bond_add_layer");
-        let p = match ps.first() { Some(p) => p, None => return };
-        // int(v, 0) = trunc(num(v, 0))
-        let n = crate::effects::bnum(p.get("layer"), 0.0).trunc();
-        if !(n > 0.0) { return; }
-        let d = self.d;
-        let mut by_tier: Vec<(i64, Vec<Piece>)> = vec![];
-        for v in self.board_views() {
-            if v.kind != Kind::Chess { continue; }
-            // p.tier (pieceView: the record's integer tier) ?? gd.tierOf(p.id)
-            let t = d.chess_tier(v.id);
-            let piece = self.piece(v.uid).unwrap().clone();
-            match by_tier.iter_mut().find(|x| x.0 == t) { Some(x) => x.1.push(piece), None => by_tier.push((t, vec![piece])) }
-        }
-        by_tier.sort_by_key(|x| x.0);
-        let ra = d.regulation_layers();
-        for (_, list) in by_tier {
-            let i = self.rng_meta.pick_idx(list.len()).unwrap();
-            let pc = &list[i];
-            for b in self.meta_bonds_uid(pc.uid, Some(pc)) { self.add_layers(b, n, ra, "band"); }
-        }
-    }
-    fn command_record(&self, eff: &str) -> Option<&CommandRecord> { self.command.as_ref()?.records.iter().find(|r| r.effect_id == eff) }
-    /// commandView(ps).reason: locked / passive / cooldown / exhausted / specialRecruit / funds, None = usable (gate aside)
-    pub fn command_reason(&self, s: &Value) -> Option<&'static str> {
-        let state = self.command_record(st(s, "effectId")?)?;
-        let used = if state.round == self.round { state.used } else { 0 };
-        let count = crate::jsv::to_number(s.get("availCount"));
-        let uses_left = match st(s, "availType") {
-            Some("ALL_LIMIT") => Some((count - state.total_used as f64).max(0.0)),
-            Some("ROUND_RESET") => Some((count - used as f64).max(0.0)),
-            _ => None,
-        };
-        let cooldown = (state.ready_round - self.round).max(0);
-        let special = crate::jsv::truthy(s.get("unusableAtSpecialRecruit")) && !self.offers.is_empty();
-        let ty = st(s, "type");
-        if ty == Some("NONE") { Some("locked") } else if ty != Some("ACTIVE") { Some("passive") }
-        else if cooldown > 0 { Some("cooldown") } else if uses_left == Some(0.0) { Some("exhausted") } else if special { Some("specialRecruit") }
-        else if self.funds < state.current_cost { Some("funds") } else { None }
-    }
-    /// the econ candidate's test (ECON_CMD_CAND): the live row is a usable (commandView.usable) NO_TARGET command whose use
-    /// plan is ported here → its effect id
-    pub fn command_usable_no_target(&self) -> Option<&'d str> {
-        if self.gate().is_err() { return None; }
-        let s = self.command_skill()?;
-        if st(s, "targetType") != Some("NO_TARGET") || self.command_reason(s).is_some() { return None; }
-        // the plan commandPlan would pick (the first buff with a plan key) must be a ported one
-        let k = buffs(s).iter().filter_map(|b| st(b, "key")).find(|k| PLAN_KEYS.contains(k))?;
-        if !PLAN_PORTED.contains(&k) { return None; }
-        st(s, "effectId")
-    }
-    /// bandCommands.js useCommand(ps, effectId, {}, ctx) for a NO_TARGET row (PlayerCommands.useCommand: ctx = makeCtx(…,
-    /// 'onCommand'), its rng = m.rngMeta): validate, draw the plan, pay, count the use, set the cooldown, apply, onSpend, recompute
-    pub fn use_command_effect(&mut self, effect_id: &str) -> R {
-        self.gate()?;
-        self.sync_command();
-        let s = match self.command_skill() { Some(s) => s, None => return Err(ERR_BAD_TARGET) };
-        if st(s, "effectId") != Some(effect_id) { return Err(ERR_BAD_TARGET); }
-        if let Some(r) = self.command_reason(s) { return Err(if r == "funds" { ERR_NO_FUNDS } else { ERR_BAD_TARGET }); }
-        // commandTargets: NO_TARGET → [{}]; the target {} matches only that (the other target types are not ported)
-        if st(s, "targetType") != Some("NO_TARGET") { return Err(ERR_BAD_TARGET); }
-        // commandPlan: the first buff with a plan key; seeded rolls only
-        let mut plan: Option<(Option<i64>, f64)> = None;
-        for b in buffs(s) {
-            let k = st(b, "key").unwrap_or("");
-            if !PLAN_KEYS.contains(&k) { continue; }
-            if k != "skill_gain_gold_cd_by_gold" { return Err(ERR_NOT_PORTED); }
-            let p = params_of(b);
-            let (lo, hi) = (crate::jsv::to_number(p.get("mingold")), crate::jsv::to_number(p.get("maxgold")));
-            let gold = lo + self.rng_meta.int(hi - lo + 1.0);
-            plan = Some((Some(gold as i64), gold));
-            break;
-        }
-        let (cd, gold) = match plan { Some(x) => x, None => return Err(ERR_BAD_TARGET) };
-        let eff = effect_id.to_string();
-        let cost = self.command_record(&eff).map(|r| r.current_cost).unwrap_or(0.0);
-        self.spend(cost);
-        let round = self.round;
-        let avail_cooldown = st(s, "availType") == Some("COOLDOWN");
-        let avail_count = crate::jsv::to_number(s.get("availCount")) as i64;
-        let base_cost = crate::jsv::to_number(s.get("cost"));
-        let grow: f64 = buffs(s).iter().filter(|b| st(b, "key") == Some("skill_cost_grow_per_use")).map(|b| crate::jsv::to_number(params_of(b).get("count"))).sum();
-        let reset = buffs(s).iter().any(|b| matches!(st(b, "key"), Some("skill_cost_round_grow_reset_on_use") | Some("skill_cost_reduce_on_buy_bond")));
-        if let Some(state) = self.command.as_mut().and_then(|c| c.records.iter_mut().find(|r| r.effect_id == eff)) {
-            state.used += 1;
-            state.total_used += 1;
-            if avail_cooldown { state.ready_round = round + cd.unwrap_or(avail_count); }
-            // (buff order: a reset and a grow on one row do not occur together in the data)
-            if reset { state.current_cost = base_cost; }
-            state.current_cost += grow;
-        }
-        // plan.apply: ps.addFunds(gold, { reason: 'command' })
-        self.add_funds(gold);
-        self.after_spend(cost, "command");
-        self.recompute();
-        Ok(())
-    }
-}
+//! Compatibility exports and the existing commander parity suite.
+pub use crate::band::{params_of, ERR_NOT_PORTED};
 
 #[cfg(test)]
 mod tests {
     use crate::data::{BId, CId, Data};
     use crate::game::*;
+
+    // Opt-in, real upstream reference. Keep the fixture inside this module so
+    // the normal Rust suite needs neither a JS checkout nor a Node runtime.
+    #[test]
+    #[ignore = "requires SP_REPO and V3_1_1 tables/loadout"]
+    fn commander_js_parity() {
+        use crate::band::CommandTarget;
+        use crate::ev::{Ev, Hook};
+        use crate::teach::{battle_input, jn, SeatTables};
+        use serde_json::{json, Value};
+
+        let root = std::env::var_os("SP_REPO").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Stronghold-Protocol"));
+        let dir = root.join("data/versions/act3autochess-v3_1_1");
+        assert!(dir.is_dir(), "set SP_REPO to a Stronghold-Protocol checkout with V3_1_1");
+        let cases: Vec<_> = [
+            ("band_lmlee", 1, "income"), ("band_lmlee", 2, "income"), ("band_lmlee", 3, "income"),
+            ("band_jesica", 7, "prep"), ("band_fang", 8, "prep"), ("band_damaztic", 5, "prep"),
+            ("band_equipment", 3, "merge"), ("band_victoria", 3, "buy"),
+            ("band_random", 3, "prep"), ("band_kazimier", 3, "shop"), ("band_closeout", 3, "shop"),
+            ("band_closeout", 3, "empty"), ("band_fund", 3, "shop"), ("band_yan", 3, "frozen"),
+            ("band_limit", 4, "unit"), ("band_evolve", 4, "unit"), ("band_pudd", 4, "unit"),
+            ("band_upgrade", 4, "unit"), ("band_jenga", 4, "unit"), ("band_breakaway", 4, "unit"),
+        ].into_iter().map(|(band, round, op)| json!({"band":band,"round":round,"op":op,"seed":137})).collect();
+        let js = r#"
+import { makeMatch } from './test/match/harness.js';
+import { loadData } from './server/data.js';
+import { setGameData } from './server/sim/content/support/index.js';
+import { SharedPool } from './server/match/pool.js';
+import { createRegistry } from './server/match/effectsMeta.js';
+import { createRng, deriveSeed } from './server/sim/rng.js';
+import { beginCommandPrep, commandBattleInput, commandView } from './server/match/bandCommands.js';
+
+const data = loadData('data/versions/act3autochess-v3_1_1', {log:{warn(){}}});
+setGameData(data);
+const chess = Object.values(data.chess).find(c => !c.isGolden && !c.isDiy && c.tier === 4).chessId;
+const item = Object.values(data.items).find(i => i.itemType === 'EQUIP' && i.isGolden && !/装备时销毁/.test(i.desc)).id;
+const victoria = Object.values(data.chess).find(c => c.bonds.includes('victoriaShip')).chessId;
+const cases = JSON.parse(process.argv[1]);
+for (const c of cases) {
+  const {band, round, seed} = c;
+  const h = makeMatch({data, mode:'solo', modeId:'mode_single_20', fake:true, seed, registry:createRegistry()}).start();
+  const m = h.m, ps = h.ps('p_0');
+  try {
+    m.phase = 'PREP'; m.round = round; m.bondChoice = null;
+    m.disabledBonds = []; m.bannedChess = []; m.pool = new SharedPool(m.gd);
+    m.rngShop = createRng(deriveSeed(seed, 'shop'));
+    m.rngMeta = createRng(deriveSeed(seed, 'meta'));
+    ps.bandId = band; ps.ready = false; ps.funds = 20; ps.shop.level = 6;
+    ps.shop.slots = []; ps.offers = []; ps.commandDrafts = [];
+    if (c.op === 'income') {
+      if (round > 1) beginCommandPrep(ps);
+      const ev = {round, income: m.gd.income(round), pending:0};
+      m.dispatch(ps, 'onIncome', ev);
+      c.result = {income:ev.income};
+    } else {
+      beginCommandPrep(ps);
+      if (c.op === 'merge') {
+        for (let i=0; i<2; i++) m.dispatch(ps, 'onMerge', {kind:'item'});
+        c.result = ps.offers.map(o => ({due:o.due, ids:o.slots.map(s=>s.id)}));
+      } else if (c.op === 'buy') {
+        for (let i=0; i<3; i++) m.dispatch(ps, 'onBuy', {kind:'chess', slot:{id:victoria}});
+        c.result = [...ps.hand,...ps.temp].filter(p=>p?.kind==='item').map(p=>p.id);
+      } else if (c.op === 'prep') {
+        if (band === 'band_random') {
+          ps.commandDrafts.push({id:'fixed', cards:[data.bands.band_smith.skills[0].effectId]});
+          if (!ps.pickCommand('fixed', 0).ok) throw Error('cannot equip 奥达');
+        }
+        m.dispatch(ps, 'onPrepStart', {round});
+        c.result = {items:[...ps.hand,...ps.temp].filter(p=>p?.kind==='item').map(p=>p.id),
+                    drafts:ps.commandDrafts.map(d=>d.cards)};
+      } else {
+        let target = {}, p;
+        if (c.op === 'unit') {
+          p = ps.acquireChess(chess, {silent:true});
+          ps._detach(ps.find(p.uid)); ps.board.set('10,5',p);
+          target = {uid:p.uid};
+          if (band === 'band_pudd') { ps.shop.slots = [{kind:'item', id:item}]; target = {slot:0}; }
+          if (band === 'band_upgrade') ps.promote(p);
+          if (band === 'band_jenga') ps.bonds = {};
+        } else if (c.op === 'frozen') {
+          ps.shop.layout = {chess:0,item:1};
+          ps.shop.slots = [{kind:'item',id:item,frozen:true}];
+        } else if (band === 'band_closeout' && c.op !== 'empty') ps.shop.slots = [{kind:'chess',id:chess}];
+        const ok = !!ps.useCommand(ps.command.currentEffectId, target).ok;
+        const v = commandView(ps);
+        c.result = {ok, funds:ps.funds, cost:v.currentCost, left:v.usesLeft, cooldown:v.cooldown,
+                    owned:[...ps.board.values(),...ps.hand,...ps.temp].filter(p=>p?.kind==='chess').length};
+        if (c.op === 'frozen') c.result.kept = ps.shop.slots.some(s => s?.id === item);
+        if (p) {
+          const u = {uid:p.uid,kind:'chess',chessId:p.id,items:[],row:10,col:5};
+          if (band === 'band_breakaway') {
+            const hand = ps.acquireChess(chess, {silent:true});
+            const tile = [...ps.deployMap().keys()].map(k=>k.split(',').map(Number))
+              .find(([r,c]) => (r !== 10 || c !== 5) && ps._legal(hand,r,c));
+            [u.row,u.col] = tile;
+            u.dir = 'LEFT';
+            c.preview = {tile, stage:m.stageId};
+          }
+          const input = commandBattleInput(ps,[u]);
+          if (band === 'band_breakaway') {
+            const [r] = input.commandReserves;
+            c.result.reserve = [r.chessId,r.row,r.col,r.dir,r.commandReserveFor === p.uid];
+          }
+          Object.assign(c.result,{base:p.id, fight:u.chessId, cap:u.commandLayerCapBonus ?? 0, items:u.items});
+        }
+      }
+    }
+    if (m.errorCount) throw Error(JSON.stringify(h.logs.error));
+  } finally { m.dispose(); }
+}
+console.log(JSON.stringify({chess,item,victoria,cases}));
+"#;
+        let out = std::process::Command::new("node").current_dir(&root)
+            .args(["--input-type=module", "-e", js]).arg(json!(cases).to_string())
+            .output().expect("cannot start Node for commander parity");
+        assert!(out.status.success(), "JS reference failed: {}", String::from_utf8_lossy(&out.stderr));
+        let reference: Value = serde_json::from_slice(&out.stdout).expect("invalid JS fixture output");
+        let expected = reference["cases"].as_array().unwrap();
+        assert_eq!(expected.len(), cases.len());
+        let d = Data::load(dir.to_str().unwrap(), "mode_single_20");
+        let cid = d.cid(reference["chess"].as_str().unwrap()).unwrap();
+        let iid = d.iid(reference["item"].as_str().unwrap()).unwrap();
+        let seat = SeatTables::from_simdata(&json!({"loadouts":{}, "cultivation":{}}));
+        // Cover the whole reference table, including the two reported hash collisions.
+        let mut codes = std::collections::HashMap::new();
+        for band in d.file("bands").unwrap().as_object().unwrap().values() {
+            for skill in band["skills"].as_array().into_iter().flatten() {
+                let id = skill["effectId"].as_str().unwrap();
+                let digits = crate::econ::cands::command_digits(id).expect("unencoded command ID");
+                if let Some(other) = codes.insert(digits.map(f32::to_bits), id) {
+                    assert_eq!(id, other, "command encoding collision");
+                }
+            }
+        }
+        let mut mid = Game::new(&d, 137);
+        crate::live::restore_shop_level(&mut mid, &json!({"level":4}));
+        crate::live::restore_stats(&mut mid, &json!({"refreshes":3,"buys":2,"sells":1}));
+        assert_eq!(mid.shop.layout.unwrap().0, 5);
+        assert_eq!((mid.rc.refreshes,mid.rc.buys,mid.rc.sells), (3,2,1));
+        let mut diffs = vec![];
+        for (case, result) in cases.iter().zip(expected) {
+            let band = case["band"].as_str().unwrap();
+            let round = case["round"].as_i64().unwrap();
+            let seed = case["seed"].as_u64().unwrap() as u32;
+            let mut g = Game::new(&d, seed);
+            g.phase = Phase::Prep;
+            g.round = round;
+            g.bond_choice = None;
+            g.disabled_bonds.clear();
+            g.banned_chess.clear();
+            g.pool = crate::pool::SharedPool::new(&d, &[]);
+            g.band_id = Some(band.into());
+            g.funds = 20.0;
+            g.shop.level = 6;
+            let mut ev = Ev { round: Some(round), income: d.income(round), ..Default::default() };
+            let got = if case["op"] == "income" {
+                if round > 1 { g.sync_command(); }
+                g.dispatch(Hook::Income, &mut ev);
+                json!({"income":jn(ev.income)})
+            } else if case["op"] == "merge" {
+                g.begin_command_prep();
+                for _ in 0..2 { g.dispatch(Hook::Merge, &mut Ev { kind: Some("item"), ..Default::default() }); }
+                json!(g.offers.iter().map(|o| json!({"due":o.due, "ids":o.slots.iter()
+                    .map(|s| &d.it(s.id).id).collect::<Vec<_>>()})).collect::<Vec<_>>())
+            } else if case["op"] == "buy" {
+                g.begin_command_prep();
+                let id = d.cid(reference["victoria"].as_str().unwrap()).unwrap();
+                for _ in 0..3 {
+                    let slot = Slot { kind: Kind::Chess, id, base_price: 0.0, frozen: false, sold: true };
+                    g.dispatch(Hook::Buy, &mut Ev { kind: Some("chess"), slot: Some(slot), ..Default::default() });
+                }
+                json!(g.item_cards().iter().map(|p| &d.it(p.id).id).collect::<Vec<_>>())
+            } else if case["op"] == "prep" {
+                g.begin_command_prep();
+                if band == "band_random" {
+                    let smith = &d.rec("bands", "band_smith").unwrap()["skills"][0]["effectId"];
+                    g.command_drafts.push(json!({"id":"fixed","cards":[smith]}));
+                    assert!(!g.pick_command_draft(1));
+                    assert_eq!(g.command_drafts.len(), 1);
+                    assert!(g.pick_command_draft(0));
+                }
+                g.dispatch(Hook::PrepStart, &mut ev);
+                json!({"items":g.item_cards().iter().map(|p| &d.it(p.id).id).collect::<Vec<_>>(),
+                       "drafts":g.command_drafts.iter().map(|q| &q["cards"]).collect::<Vec<_>>()})
+            } else {
+                g.begin_command_prep();
+                let mut target = CommandTarget::None;
+                if case["op"] == "unit" {
+                    let uid = g.acquire_chess(cid, "fixture", true, true).unwrap();
+                    let piece = g.detach(g.find(uid).unwrap());
+                    g.board.set((10,5), piece);
+                    target = CommandTarget::Chess(uid);
+                    if band == "band_upgrade" { assert!(g.promote(uid)); }
+                    if band == "band_jenga" { g.bonds.fill(None); }
+                    if band == "band_pudd" {
+                        g.shop.slots.push(Some(Slot { kind: Kind::Item, id: iid, base_price: 0.0, frozen: false, sold: false }));
+                        target = CommandTarget::Shop(0);
+                    }
+                } else if case["op"] == "frozen" {
+                    g.shop.layout = Some((0, 1));
+                    g.shop.slots.push(Some(Slot { kind: Kind::Item, id: iid, base_price: 0.0, frozen: true, sold: false }));
+                } else if band == "band_closeout" && case["op"] != "empty" {
+                    g.shop.slots.push(Some(Slot { kind: Kind::Chess, id: cid, base_price: 0.0, frozen: false, sold: false }));
+                }
+                let ok = g.use_command(target);
+                let skill = g.command_skill().unwrap();
+                let cmd = g.command.as_ref().unwrap();
+                let st = cmd.records.iter().find(|r| Some(&r.effect_id) == cmd.current_effect_id.as_ref()).unwrap();
+                let limit = skill["availCount"].as_i64().unwrap_or(0);
+                let left = match skill["availType"].as_str() {
+                    Some("ALL_LIMIT") => Some(limit - st.total_used),
+                    Some("ROUND_RESET") => Some(limit - st.used),
+                    _ => None,
+                };
+                let mut state = json!({"ok":ok, "funds":jn(g.funds), "cost":jn(st.current_cost),
+                    "left":left, "cooldown":(st.ready_round-round).max(0), "owned":g.all_chess().len()});
+                if case["op"] == "frozen" {
+                    state["kept"] = json!(g.shop.slots.iter().flatten().any(|s| s.kind == Kind::Item && s.id == iid));
+                }
+                if case["op"] == "unit" {
+                    let mut preview = g.board.clone();
+                    if band == "band_breakaway" {
+                        g.acquire_chess(cid, "fixture", true, true).unwrap();
+                        g.stage_id = result["preview"]["stage"].as_str().map(str::to_owned);
+                        let tile = &result["preview"]["tile"];
+                        let mut p = preview.delete((10,5)).unwrap();
+                        p.dir = Some(Dir::Left);
+                        preview.set((tile[0].as_i64().unwrap() as i32, tile[1].as_i64().unwrap() as i32), p);
+                    }
+                    let input = battle_input(&g, &seat, &preview, &g.bonds);
+                    if band == "band_breakaway" {
+                        let r = &input["commandReserves"][0];
+                        state["reserve"] = json!([r["chessId"],r["row"],r["col"],r["dir"],
+                            r["commandReserveFor"] == input["units"][0]["uid"]]);
+                    }
+                    let u = &input["units"][0];
+                    state["base"] = json!(d.ch(g.board.get((10,5)).unwrap().id).id);
+                    state["fight"] = u["chessId"].clone();
+                    state["cap"] = json!(u["commandLayerCapBonus"].as_i64().unwrap_or(0));
+                    state["items"] = u["items"].clone();
+                }
+                state
+            };
+            if got != result["result"] {
+                diffs.push(format!("{band} R{round} {} seed={seed}\n  JS   {}\n  Rust {got}", case["op"], result["result"]));
+            }
+        }
+        assert!(diffs.is_empty(), "{} / {} mismatches:\n{}", diffs.len(), cases.len(), diffs.join("\n"));
+        eprintln!("{} commander cases matched JS", cases.len());
+    }
 
     fn data() -> Option<&'static Data> {
         if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }

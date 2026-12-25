@@ -104,6 +104,19 @@ pub fn lg(x: f64) -> f64 { crate::jsmath::log1p(crate::jsmath::max(0.0, x) / 100
 /// hashY: FNV-1a over UTF-16 code units → 1 + h % 63
 pub fn hash_y(s: &str) -> u8 { let mut h: u32 = 2166136261; for ch in s.encode_utf16() { h ^= ch as u32; h = h.wrapping_mul(16777619); } (1 + (h % 63)) as u8 }
 
+/// Retain the 63-bucket embedding. Four otherwise unused command-card
+/// floats carry the exact numeric effect ID as base-16 digits, low first.
+/// Both 48- and 92-wide checkpoints still load.
+pub(crate) fn command_digits(id: &str) -> Option<[f32; 4]> {
+    let n = id.strip_prefix("aceffect_band_")?.parse::<u16>().ok()?;
+    Some(std::array::from_fn(|i| ((n >> (4 * i)) & 15) as f32 / 16.0))
+}
+
+fn legacy_command_encoding() -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| std::env::var("ARK_LEGACY_COMMAND_ENCODING").as_deref() == Ok("1"))
+}
+
 pub struct EnumExtra<'a> { pub froze: bool, pub fielded: &'a [u32], pub benched: &'a [u32], pub linked: &'a [u32] }
 
 impl<'d> Game<'d> {
@@ -229,6 +242,11 @@ impl<'d> Game<'d> {
             else {
                 let key = [k.get("id"), k.get("key"), k.get("kind")].into_iter().find_map(|v| v.filter(|x| crate::jsv::truthy(Some(x))).map(|x| match x { Value::String(s) => s.clone(), o => o.to_string() })).unwrap_or_default();
                 c.y = hash_y(&key);
+                if k["kind"] == "command" && !legacy_command_encoding() {
+                    if let Some(digits) = command_digits(&key) {
+                        c.dy[MISC + 1..MISC + 5].copy_from_slice(&digits);
+                    }
+                }
             }
             let tier = crate::jsv::to_number(k.get("tier"));
             c.dy[MISC + 5] = ((if tier != 0.0 && !tier.is_nan() { tier } else { 1.0 }) / 6.0) as f32;
