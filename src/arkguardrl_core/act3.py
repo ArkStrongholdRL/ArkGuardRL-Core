@@ -17,7 +17,7 @@ def load(data):
         if _loaded[1] != root:
             raise RuntimeError(f'the engine already runs on {_loaded[1]}')
         return _loaded[0]
-    for k in [k for k in os.environ if k.startswith(('SH_', 'ECON_'))]:
+    for k in [k for k in os.environ if k.startswith(('SH_', 'ECON_')) and k != 'ECON_GEN_RS_CORE']:
         del os.environ[k]
     os.environ.update({
         'ECON_VERSION': 'act3autochess@V3_1_1',

@@ -156,7 +156,7 @@ impl<'d> Game<'d> {
         false
     }
 
-    fn activate_command_effect(&mut self, skill: &Value) {
+    pub(crate) fn activate_command_effect(&mut self, skill: &Value) {
         let Some(effect) = skill.get("effectId").and_then(|x| x.as_str()).map(|x| x.to_string()) else { return; };
         let Some(cmd) = self.command.as_mut() else { return; };
         cmd.current_effect_id = Some(effect.clone());

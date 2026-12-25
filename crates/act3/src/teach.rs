@@ -1688,14 +1688,28 @@ fn js_str(v: &Value) -> String {
     }
 }
 
-/// one generator request → (status, reply body, the reply parsed): answered in process by ECON_GEN_RS when it serves the
-/// request (crate::gen::GenRs::respond), else POSTed to a serve_gen server (ECON_GEN; the match seed picks the port)
-/// the in-process generator that answers this prep's request: ECON_GEN_RS_NORMAL at a normal round's prep (as gen_label tells
-/// one) when set, else ECON_GEN_RS
-fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
-    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
-    if normal { crate::gen::rs_normal().or_else(crate::gen::rs) } else { crate::gen::rs() }
+/// the active core bond with the most members on the board
+fn main_core<'a>(g: &'a Game) -> Option<&'a str> {
+    let mut best: Option<(f64, &str)> = None;
+    for &b in &g.d.bond_ids {
+        if !g.d.bond(b).is_core { continue; }
+        if let Some(s) = g.bonds[b as usize].as_ref().filter(|s| s.active) {
+            if best.map_or(true, |x| s.count > x.0) { best = Some((s.count, &g.d.bond(b).id)); }
+        }
+    }
+    best.map(|x| x.1)
 }
+
+/// Normal and leader layouts have separate overrides. Ties use bond table order.
+fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
+    if g.wave.is_some() {
+        crate::gen::rs_normal().or_else(crate::gen::rs)
+    } else {
+        main_core(g).and_then(crate::gen::rs_core).or_else(crate::gen::rs)
+    }
+}
+
+/// Use the selected in-process generator, falling back to the configured server.
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     let m = gen_model(g);
     if let Some(m) = m {
