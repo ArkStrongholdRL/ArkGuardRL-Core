@@ -32,7 +32,6 @@ pub mod teach;
 pub mod gen;
 pub mod lpfeat;
 pub mod fixes;
-pub mod devfix;
 pub mod realfix;
 pub mod livefix;
 

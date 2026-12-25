@@ -773,7 +773,7 @@ fn atk_of(b: &mut Battle, u: usize) -> f64 { let a = b.units[u].s().atk; if a.is
 fn revived_by(c: &Ctx) -> bool { c.extra.get("revivedBy").map(|x| crate::jsv::truthy(Some(x))).unwrap_or(false) }
 /// support isGroundOp(u): a melee-position operator
 fn is_ground_op(b: &Battle, u: usize) -> bool { b.units[u].kind == Kind::Op && b.units[u].def.op().position == "MELEE" }
-/// support isRangedOp(u) (origin/dev 8772b8fc, SH_DEV_FIXES=precision): 「远程干员」 — an operator of position RANGED, or one
+/// support isRangedOp(u) (origin/dev 8772b8fc): 「远程干员」 — an operator of position RANGED, or one
 /// that may also stand on a ranged tile (simdata `placeOnRanged`, else shared/highGround.js meleeOnHighGround of its record)
 fn is_ranged_op(b: &Battle, u: usize) -> bool {
     if b.units[u].kind != Kind::Op { return false; }
@@ -791,9 +791,8 @@ fn melee_on_high_ground(rec: &Value) -> bool {
 
 /// regulation.js installYan2: members ATK +(base + per·L); 6: every non-rider hit of a member adds a random element's
 /// gauge (ATK × scale); 6 (enemy): every 0.5 s the enemies' burst locks run (rate) faster
-/// RandomSetter over [1, 6) floored: 1 SANITY 神经, 2 WATER 侵蚀, 3 FIRE 灼燃, 4 DARK 凋亡, 5 ANGER 狂躁 (necrosis stands in —
-/// still at a3944330, though the engine has the `rampage` gauge since V3_1_1: JS left it for the maintainer)
-const YAN_ELEMENTS: [&str; 5] = ["neural", "erosion", "burn", "apoptosis", "necrosis"];
+/// RandomSetter [1, 6): SANITY 神经, WATER 侵蚀, FIRE 灼燃, DARK 凋亡, ANGER 狂躁 (upstream 7572afaa).
+const YAN_ELEMENTS: [&str; 5] = ["neural", "erosion", "burn", "apoptosis", "rampage"];
 fn install_yan2(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>) {
     let bb = bb_of(b, "yanShip", eff, "act3autochess_bond_eff_yan");
     let enemy = bb_of(b, "yanShip", eff, "act3autochess_bond_eff_yan[enemy]");
@@ -814,9 +813,7 @@ fn install_yan2(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>) {
         let scale = scaled(&bb, "ex_atk_scale_base", "ex_atk_scale_per_stack", bond_layers(bt, &p, "yanShip"), "ex_atk_scale_max");
         if !(scale > 0.0) { return; }
         let roll = (bt.rng.next() * YAN_ELEMENTS.len() as f64).floor() as usize;
-        // SH_DEV_FIXES=rampage (upstream 7572afaa, PR #1074): ElementType 5 ANGER is the 狂躁 gauge (the same roll, the
-        // same rng draw). Off = a3944330's stand-in, necrosis.
-        let element = if roll == 4 && crate::devfix::on(crate::devfix::RAMPAGE) { "rampage" } else { YAN_ELEMENTS.get(roll).copied().unwrap_or("burn") };
+        let element = YAN_ELEMENTS.get(roll).copied().unwrap_or("burn");
         let amount = scale * atk_of(bt, u);
         // battle.dealElementDamage({ source: u, target: t, amount, element, tags })
         bt.deal_damage_req(Some(u), Some(u), t, crate::sim::attack::DmgOpts { amount, typ: "element".into(), element: Some(element.into()), tags: vec!["bond:yan".into()], ..Default::default() }, None);
@@ -1397,11 +1394,10 @@ fn install_egir_core(b: &mut Battle, pid: &str, bb: serde_json::Map<String, Valu
             k.borrow_mut().push(u);
             bat.borrow_mut().push(u);
         }
-        // SH_DEV_FIXES=undying (upstream 5e4c3fb4, the official reborn_mask): a member 不屈 has already claimed (its stand-up
-        // banked, indomPending) is skipped. Off = 0.4.1: no such member (不屈 redeployed it inside `death`).
-        let dev = crate::devfix::on(crate::devfix::UNDYING);
+        // (upstream 5e4c3fb4, the official reborn_mask): a member 不屈 has already claimed (its stand-up
+        // banked, indomPending) is skipped.
         let mut list: Vec<usize> = std::mem::take(&mut *bat.borrow_mut()).into_iter().filter(|&x| !bt.units[x].alive && !bt.units[x].removed
-            && !(dev && crate::jsv::truthy(bt.units[x].mem.get("indomPending")))).collect();
+            && !crate::jsv::truthy(bt.units[x].mem.get("indomPending"))).collect();
         // egirReviveScan: board-left first, bottom first inside a column, then id
         list.sort_by(|&a, &c| (board_col(bt, a), bt.units[a].tile_r, bt.units[a].id).cmp(&(board_col(bt, c), bt.units[c].tile_r, bt.units[c].id)));
         for u in list { if revs.get() >= max { break; } rv(bt, u); }
@@ -1567,9 +1563,9 @@ fn install_ursus(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>) {
         let extra = super::garrisons::ursus_temp_extra(bt, &p);
         add_temp(bt, &p, "ursusShip", n + if extra > 0.0 { extra } else { 0.0 });
       }), 0.0, Owner::None, false); }
-    // SH_DEV_FIXES=ursus (upstream 23a5d87a): the damage cut and its 10 s bleed are the 6-member tier's (`if (!six) return`
-    // moved above the `hit` listener) — the 3-member tier keeps ATK / HP and the kill layers only. Off = 0.4.1: every tier.
-    if !six && crate::devfix::on(crate::devfix::URSUS) { return; }
+    // (upstream 23a5d87a): the damage cut and its 10 s bleed are the 6-member tier's (`if (!six) return`
+    // moved above the `hit` listener) — the 3-member tier keeps ATK / HP and the kill layers only.
+    if !six { return; }
     { let (p, m, bb) = (pid.to_string(), members.clone(), bb.clone());
       let bleeds: Rc<std::cell::RefCell<Vec<(usize, crate::sim::hooks::SchedRef)>>> = Rc::new(std::cell::RefCell::new(vec![]));
       b.on("hit", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
@@ -1671,13 +1667,11 @@ fn apply_passives(b: &mut Battle, st: &AddonSt) {
         let wide = t >= 2.0;
         let mut mods = direct_mods(nb(&bb, "base_atk") + nb(&bb, "atk_per_stack") * bond_layers(b, &st.pid, "preciShip"), 0.0, 0.0);
         if wide { mods.push(("defIgnorePct".into(), nb(&bb, "power_def_penetrate"))); mods.push(("resIgnorePct".into(), nb(&bb, "power_magic_resist_penetrate"))); }
-        // SH_DEV_FIXES=precision (upstream #1093 a6eef3d7, r112 follow-up 8772b8fc, §37.515): tier 2's 「远程干员」 is
+        // (upstream #1093 a6eef3d7, r112 follow-up 8772b8fc, §37.515): tier 2's 「远程干员」 is
         // isRangedOp — position RANGED, or a MELEE operator whose branch trait lets it stand on a ranged tile (推击手 /
         // 钩索师: 温蒂, 崖心, 歌蕾蒂娅, 见行者), wherever it stands (in the official game's V3_1_1 panel 温蒂 on a road tile has the
-        // buff). Tier 2's silence (the `attack` hook further down) still reads position RANGED, as upstream's. Off = 0.4.1:
-        // position RANGED only.
-        let dev = crate::devfix::on(crate::devfix::PRECISION);
-        for &u in &st.ops { if st.members("preciShip").contains(&u) || (wide && if dev { is_ranged_op(b, u) } else { b.units[u].def.op().position == "RANGED" }) { passive_buff(b, u, "bond:preciShip", mods.clone()); } }
+        // buff). Tier 2's silence (the `attack` hook further down) still reads position RANGED, as upstream's.
+        for &u in &st.ops { if st.members("preciShip").contains(&u) || (wide && is_ranged_op(b, u)) { passive_buff(b, u, "bond:preciShip", mods.clone()); } }
     }
     if st.tier("steadShip") > 0.0 {
         let bb = st.bb("steadShip").clone();
@@ -1998,11 +1992,11 @@ fn install_addon(b: &mut Battle, pids: &[String]) {
         b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
             let u = match c.unit { Some(u) => u, None => return };
             let moved = c.extra.get("move").map(|x| crate::jsv::truthy(Some(x))).unwrap_or(false);
-            // SH_DEV_FIXES=undying (upstream 6ff591cf): 不屈's stand-up comes through the redeploy phase with its timer already
+            // (upstream 6ff591cf): 不屈's stand-up comes through the redeploy phase with its timer already
             // at 0; its free-deploy flag, still set here (this hook is registered before 不屈's, which spends it), marks it as a
-            // revive. Off = 0.4.1: only an exit before the respawn timer counts (不屈 redeployed inside `death` then).
+            // revive.
             let early = bt.units[u].respawn_at > bt.time + 1e-9
-                || (crate::devfix::on(crate::devfix::UNDYING) && bt.units[u].mem.get("indomFreeDeploy").and_then(|x| x.as_bool()) == Some(true));
+                || bt.units[u].mem.get("indomFreeDeploy").and_then(|x| x.as_bool()) == Some(true);
             if c.initial || moved || bt.units[u].remove_reason.as_deref() != Some("killed") || !early { return; }
             if r1.iter().any(|s| s.members("raidShip").contains(&u)) { let seq = bt.units[u].deploy_seq as f64; bt.units[u].mem.insert("raidReviveSeq".into(), seq.into()); }
         }), 0.0, Owner::None, false);
@@ -2035,7 +2029,7 @@ fn install_addon(b: &mut Battle, pids: &[String]) {
             if bt.units[u].kind == Kind::Token && st.tier("suntShip") >= 2.0 && bt.units[u].owner_unit.map(|o| is_elite_unit(bt, o)).unwrap_or(false) { let bb = st.bb("suntShip").clone(); sunt_sp_cost(bt, u, &bb); }
         }), 0.0, Owner::None, false);
     }
-    if has("indomShip") { // 不屈: a ground operator leaving (killed / retreat / merchant) → p chance of an immediate free redeploy
+    if has("indomShip") { // 不屈: a ground operator leaving (killed / retreat / merchant) → p chance to bank a free redeploy
         // (a 傀儡师 switch — hook `dollSwap` — banks the free deployment: u.mem.indomFreeDeploy)
         let sts: Rc<Vec<Rc<AddonSt>>> = states.clone();
         let sts2 = states.clone();
@@ -2056,22 +2050,21 @@ fn install_addon(b: &mut Battle, pids: &[String]) {
                     if sp > 0.0 { for &o in &st.ops { if bt.units[o].alive && bt.units[o].deployed && bt.units[o].skill.is_some() { bt.skill_gain_sp(o, sp, "bond", false, false); } } }
                 }
             }
-            // SH_DEV_FIXES=undying (upstream e0910eb6, PR #1069 / DESIGN §37.491; the official card buff UNTIL_NEXT_SPAWN with
+            // (upstream e0910eb6, PR #1069 / DESIGN §37.491; the official card buff UNTIL_NEXT_SPAWN with
             // respawn_time 0 and cost_scale 0): no same-tick lock and no redeploy inside `death` — a hit banks a free deploy
             // (indomFreeDeploy + indomPending), sets the respawn timer to now and claims the death (revivedBy), and the
             // redeploy phase (check_redeploys, cost 0) stands the unit up where it lies, waiting while its tile is taken; a
-            // second lethal hit in the same tick rolls again. Off = 0.4.1: an immediate free redeploy here, at most one a tick.
-            let dev = crate::devfix::on(crate::devfix::UNDYING);
-            if bt.units[u].alive || bt.units[u].removed || (!dev && bt.units[u].mem.get("indomShip").and_then(|x| x.as_f64()) == Some(bt.time)) { return; }
+            // second lethal hit in the same tick rolls again.
+            if bt.units[u].alive || bt.units[u].removed { return; }
             let go = banked || match &st { Some(st) => { let bb = st.bb("indomShip").clone(); let p = crate::jsmath::max(0.0, crate::jsmath::min(1.0, nb(&bb, "base_prob") + nb(&bb, "prob_per_stack") * bond_layers(bt, &st.pid, "indomShip"))); bt.rng.next() < p } None => false };
-            if go && dev {
+            if go {
                 let t = bt.time;
                 let un = &mut bt.units[u];
                 un.mem.insert("indomFreeDeploy".into(), true.into());
                 un.mem.insert("indomPending".into(), true.into());
                 un.respawn_at = crate::jsmath::min(un.respawn_at, t);
                 c.extra.insert("revivedBy".into(), "bond:indomShip".into());
-            } else if go { let t = bt.time; bt.units[u].mem.insert("indomShip".into(), t.into()); bt.redeploy(u, true, None, false); }
+            }
         }), 10.0, Owner::None, false);
         b.on("dollSwap", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
             let u = match c.unit { Some(u) => u, None => return };
@@ -2082,8 +2075,8 @@ fn install_addon(b: &mut Battle, pids: &[String]) {
             if bt.rng.next() < p { bt.units[u].mem.insert("indomFreeDeploy".into(), true.into()); }
         }), 0.0, Owner::None, false);
         b.on("deploy", Rc::new(|bt: &mut Battle, c: &mut Ctx| { if let Some(u) = c.unit {
-            // SH_DEV_FIXES=undying: the banked stand-up is this deploy — the revive's time goes on mem.indomShip here
-            if crate::devfix::on(crate::devfix::UNDYING) && crate::jsv::truthy(bt.units[u].mem.get("indomPending")) {
+            // the banked stand-up is this deploy — the revive's time goes on mem.indomShip here
+            if crate::jsv::truthy(bt.units[u].mem.get("indomPending")) {
                 let t = bt.time;
                 bt.units[u].mem.insert("indomPending".into(), false.into());
                 bt.units[u].mem.insert("indomShip".into(), t.into());

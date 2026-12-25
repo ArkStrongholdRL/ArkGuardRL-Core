@@ -1,12 +1,10 @@
 //! Inventory of intentional rule patches. Each family declares its bit numbers,
 //! switch names and documentation together. Callers keep using the constants
-//! in devfix, realfix and livefix, including builds without audit switches.
+//! in realfix and livefix, including builds without audit switches.
 
 /// The source of a rule determines which audit controls are meaningful.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// A change already present in the pinned reference server.
-    Upstream,
     /// Client tables, observed game behavior and device timing.
     Client,
     /// Prep-end bond layer rules established from recorded positions.
@@ -30,7 +28,6 @@ pub struct Group {
 /// A description of the available patches. The standard engine compiles its
 /// hot-path checks to constants, with a separate opt-out for solo movement.
 pub const LEDGER: &[Group] = &[
-    crate::devfix::GROUP,
     crate::realfix::GROUP,
     crate::livefix::GROUP,
 ];

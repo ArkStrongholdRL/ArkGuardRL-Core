@@ -6,7 +6,7 @@ use crate::econ::cands::{offer_wait, Act, Cand, Ctx, EnumExtra};
 use crate::econ::encode::St;
 use crate::econ::score::ScoreOut;
 use crate::game::{key_str, Dir, Game, Kind, Loc, Piece};
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// Local limits start fresh even if an imported position already has policy
 /// counters in `St`. Picking a command draft does not spend an action.
@@ -235,5 +235,24 @@ pub(crate) fn builtin_layout(
                 .to_string(),
             );
         }
+    }
+}
+
+/// Solo settles a full hand before placement, co-op afterwards.
+pub(crate) fn finish_hand(g: &mut Game, record: bool, full: &mut Vec<i64>, sold: &mut Vec<i64>) {
+    if !g.hand.iter().all(Option::is_some) { return; }
+    let rounds = if super::no_autosell() {
+        full
+    } else if g.sell_weakest_hand(true, false) {
+        sold
+    } else {
+        return;
+    };
+    if record && !rounds.contains(&g.round) { rounds.push(g.round); }
+}
+
+pub(crate) fn record_deploy(g: &Game, lp: &mut [Vec<Value>]) {
+    if let Some(row) = lp.last_mut().filter(|row| row[0] == json!(g.round)) {
+        row.extend([json!(g.shop.level), json!(g.deploy_count()), json!(g.deploy_cap())]);
     }
 }

@@ -1,7 +1,7 @@
 //! Layout, teacher sampling and scoring after the last prep decision.
 //! The order matters: inventory changes can alter the placement input, and
 //! teacher labels can replace the board before its score is recorded.
-use super::{enemies_now, no_autosell, prep::builtin_layout, RoundState, Session};
+use super::{enemies_now, prep::{builtin_layout, finish_hand, record_deploy}, RoundState, Session};
 use crate::game::{Game, Kind};
 use crate::placement;
 use crate::jsmath::{fixed_num, min};
@@ -36,32 +36,14 @@ impl<'d> RoundState<'d> {
             g.bot_fa_hunt = Some(r);
         }
         g.bot_resolve_temp();
-        // The bot traditionally sells its weakest piece to free a hand slot.
-        // SH_NO_AUTOSELL keeps the full hand and records it instead.
-        if g.hand.iter().all(Option::is_some) {
-            if no_autosell() {
-                if real && !report.auto_full.contains(&r) {
-                    report.auto_full.push(r);
-                }
-            } else if g.sell_weakest_hand(true, false) && real && !report.auto_sold.contains(&r) {
-                report.auto_sold.push(r);
-            }
-        }
+        finish_hand(g, real, &mut report.auto_full, &mut report.auto_sold);
         if !real {
             return;
         }
         if placement::is_leader(g) && r == run.sh.d.boss_round() {
             report.fa_lp = Some(g.lp);
         }
-        if let Some(last) = report.lp_real.last_mut() {
-            if last[0] == json!(r) {
-                last.extend([
-                    json!(g.shop.level),
-                    json!(g.deploy_count()),
-                    json!(g.deploy_cap()),
-                ]);
-            }
-        }
+        record_deploy(g, &mut report.lp_real);
     }
 
     fn place(&mut self, run: &mut Session<'d, '_, '_, '_>, keep: bool) {
@@ -73,16 +55,9 @@ impl<'d> RoundState<'d> {
                 .filter(|pc| placement::round_kind(&self.g).is_some_and(|boss| pc.all || boss))
             {
                 let start = Instant::now();
-                let result = teach::pick_noeval(&mut self.g, &mut self.trnd, pc).map(|pick| {
-                    pick.map(|p| {
-                        let applied = p.changed
-                            && teach::apply_plan(&mut self.g, &teach::plan_out(&p.pick), 4);
-                        json!([
-                            self.r,
-                            u8::from(p.changed),
-                            u8::from(applied),
-                            jn(fixed_num(p.v_pick - p.v_start, 3))
-                        ])
+                let result = placement::scorer_pick(&mut self.g, &mut self.trnd, pc).map(|pick| {
+                    pick.map(|(changed, applied, gain)| {
+                        json!([self.r, u8::from(changed), u8::from(applied), jn(fixed_num(gain, 3))])
                     })
                 });
                 self.record_pick(start, result);
@@ -126,13 +101,7 @@ impl<'d> RoundState<'d> {
         match result {
             Ok(Some(rec)) => self.report.picks.push(rec),
             Ok(None) => {}
-            Err(e) => self.report.picks.push(json!([
-                self.r,
-                -1,
-                0,
-                0,
-                e.chars().take(200).collect::<String>()
-            ])),
+            Err(e) => self.report.picks.push(placement::pick_failure(self.r, &e)),
         }
         self.report.pick_ms += start.elapsed().as_secs_f64() * 1000.0;
     }

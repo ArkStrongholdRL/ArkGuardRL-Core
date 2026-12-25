@@ -3,7 +3,7 @@
 //! A port of the remake's co-op path at the pinned 0.4.1 (server/match/Match.js, match/phases.js, match/spDraft.js,
 //! match/combat.js, unite.js + match/unitePhase.js, match/settle.js, finalAssault.js + match/bossRounds.js, waves.js
 //! buildUniteWave / buildBossWave), on top of the solo engine (crate::env) and its rule fixes, which apply per seat as
-//! they do solo (SH_DEV_FIXES, SH_REAL_FIXES, SH_LIVE_LAYERS, SH_ITEM_ROW, SH_OVERFLOW_STAY, SH_OFFER_LOCK, SH_NO_AUTOSELL,
+//! they do solo (SH_REAL_FIXES, SH_LIVE_LAYERS, SH_ITEM_ROW, SH_OVERFLOW_STAY, SH_OFFER_LOCK, SH_NO_AUTOSELL,
 //! ECON_OFFER_WAIT, the candidate fixes …).
 //!
 //! Each seat is its own `Game` (the player state and every economy rule of the solo port, unchanged). The match state the
@@ -25,8 +25,8 @@ use crate::econ::encode::{EncCache, St};
 use crate::econ::policy::Fwd;
 use crate::econ::score::ScoreOut;
 use crate::econ::team::{self, SeatSnap};
-use crate::env::prep::{builtin_layout, Prep, PrepResult};
-use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, PORTED_BANDS};
+use crate::env::prep::{builtin_layout, finish_hand, record_deploy, Prep, PrepResult};
+use crate::env::{decide, enemies_now, Cfg, GameOut, Shared, Step, PORTED_BANDS};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
 use crate::rng::{derive_seed, DoubleLcg, Rng};
@@ -935,11 +935,8 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64, l
     if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
     g.bot_resolve_temp();
     layout.place(g, &mut sr.trnd, &mut sr.picks)?;
-    if g.hand.iter().all(|x| x.is_some()) {
-        if !no_autosell() { if g.sell_weakest_hand(true, false) && !sr.auto_sold.contains(&r) { sr.auto_sold.push(r); } }
-        else if !sr.hand_full.contains(&r) { sr.hand_full.push(r); }
-    }
-    if let Some(last) = sr.lp_real.last_mut() { if last[0] == json!(r) { last.extend([json!(g.shop.level), json!(g.deploy_count()), json!(g.deploy_cap())]); } }
+    finish_hand(g, true, &mut sr.hand_full, &mut sr.auto_sold);
+    record_deploy(g, &mut sr.lp_real);
     let sc = g.score_lineup(&sh.tabs, &sh.score, enemies_now(g));
     sr.scores.push((r, sc.total, sc.dmg, sc.surv, sc.pen));
     sr.phi = cfg.phi * sc.total;

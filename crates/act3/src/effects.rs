@@ -904,14 +904,10 @@ impl<'d> Game<'d> {
             "SERVER_MOST_BOND" => {
                 let (live, me) = self.self_view(&piece);
                 if !self.row_condition(&bb, &bbs, me, copied_from.as_ref(), &event_type, &piece) { return; }
-                // SH_DEV_FIXES=mostbond (upstream f53a69e4): the count-only bonds (countMode BOARD_ALL_CHESS, 绝技 — no member
-                // operators to draw) are skipped on every trigger, the prep-start ones (机械师 garrison_174) too, so 4 elites on
-                // the board no longer make 机械师 pick 绝技 and grant nothing. Off = 0.4.1: skipped on the sale trigger (伊桑) only.
-                let sold = event_type == "SERVER_CHESS_SOLD";
-                let skip_count_only = sold || crate::devfix::on(crate::devfix::MOSTBOND);
+                // Count-only bonds have no operators to draw (upstream f53a69e4).
                 let mut best: Vec<BId> = vec![]; let mut bc = 0.0;
                 for &b in &self.d.bond_ids {
-                    if skip_count_only && self.d.bond(b).raw.get("countMode").and_then(|x| x.as_str()) == Some("BOARD_ALL_CHESS") { continue; }
+                    if self.d.bond(b).raw.get("countMode").and_then(|x| x.as_str()) == Some("BOARD_ALL_CHESS") { continue; }
                     let c = self.bond_count(b);
                     if c > bc { bc = c; best = vec![b]; } else if c == bc && c > 0.0 { best.push(b); }
                 }
@@ -1074,28 +1070,15 @@ impl<'d> Game<'d> {
                 if take > 0.0 { if let Some(bi) = self.d.bid(&pool) { self.add_layers(bi, take, false, ""); } }
             }
             "SERVER_ADD_BOND_BOARD_SELL_PRICE" => {
-                // SH_DEV_FIXES=thorns (upstream 811854b8, round 96): bbStr.bond may list several bonds (棘刺 V3_1_1 garrison_32:
-                // "iberiaShip,arcaneShip"); every listed bond gets the same capped total (sum of the board's sell prices ×
-                // multi, at most max), an inactive one is skipped on its own (addAll, requireActive per bond; reason = the
-                // source key). Off = 0.4.1: the whole string is looked up as one bond id, which does not exist, so 棘刺
-                // grants nothing.
-                if crate::devfix::on(crate::devfix::THORNS) {
-                    let bonds = ids(bbs.get("bond"));
-                    if bonds.is_empty() { return; }
-                    let mut sum = 0.0;
-                    for v in self.board_views() { if v.kind == Kind::Chess { sum += self.piece(v.uid).map(|p| self.sell_price_of(p)).unwrap_or(0.0); } }
-                    let mut n = sum * bnum(bb.get("multi"), 1.0);
-                    if has_key(&bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
-                    if n > 0.0 { for b in &bonds { if let Some(bi) = self.d.bid(b) { self.add_layers(bi, n, ra, &key_s); } } }
-                    return;
-                }
-                let bond = match bbs.get("bond").and_then(|x| x.as_str()).and_then(|s| self.d.bid(s)) { Some(b) => b, None => return };
-                if ra && !self.bond_active(bond) { return; }
+                // Each listed bond gets the same capped total, subject to its own activation (811854b8).
+                let bonds = ids(bbs.get("bond"));
+                if bonds.is_empty() { return; }
                 let mut sum = 0.0;
                 for v in self.board_views() { if v.kind == Kind::Chess { sum += self.piece(v.uid).map(|p| self.sell_price_of(p)).unwrap_or(0.0); } }
                 let mut n = sum * bnum(bb.get("multi"), 1.0);
                 if has_key(&bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
-                if n > 0.0 { self.add_layers(bond, n, ra, &key_s); }
+                if n > 0.0 { for b in &bonds { if let Some(bi) = self.d.bid(b) { self.add_layers(bi, n, ra, &key_s); } } }
+                return;
             }
             "SERVER_ADD_BOND_BOARD_EQUIP_CHAR" => {
                 let bonds = ids(bbs.get("bond"));
@@ -1190,11 +1173,8 @@ impl<'d> Game<'d> {
                     if let Some(&first) = self.meta_bonds_uid(target, None).first() {
                         let tid = self.piece(target).map(|p| p.id).unwrap_or(0);
                         let exempt = vec![self.d.base_chess(tid)];
-                        // SH_DEV_FIXES=comm (upstream #1088, 296bcc21, §37.509): each draw first rolls among the first bond's
-                        // operators other than the holder's own (charId differs); only when that finds nobody (no rng drawn:
-                        // an empty roll returns before it) the old roll, which may give the holder's operator again. Off =
-                        // 0.4.1: one roll over the whole bond, the holder included (复奏 drew herself 2 times in 3).
-                        let own: Option<String> = if crate::devfix::on(crate::devfix::COMM) { self.d.ch(tid).char_id.clone().filter(|c| !c.is_empty()) } else { None };
+                        // Try other operators first. An empty pool consumes no RNG (upstream 296bcc21).
+                        let own = self.d.ch(tid).char_id.clone().filter(|c| !c.is_empty());
                         let mut k = 0.0;
                         while k < n {
                             let lvl = self.shop.level;

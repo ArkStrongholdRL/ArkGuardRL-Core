@@ -36,7 +36,7 @@ python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3auto
 
 ## 特殊补丁
 
-[补丁清单](../crates/act3/src/fixes.rs)按来源分为[参考服修复](../crates/act3/src/devfix.rs)、[真机校准](../crates/act3/src/realfix.rs)和[准备结束的盟约层数](../crates/act3/src/livefix.rs)。每项在对应模块声明一次名称、位号和说明。新增补丁保留已有位号。普通构建默认启用，`audit-switches` 构建才完整解析 `SH_DEV_FIXES`、`SH_REAL_FIXES` 和 `SH_LIVE_LAYERS`，空值会关闭对应组。
+[补丁清单](../crates/act3/src/fixes.rs)只列出[真机校准](../crates/act3/src/realfix.rs)和[准备结束的盟约层数](../crates/act3/src/livefix.rs)。每项在对应模块声明一次名称、位号和说明。新增补丁保留已有位号。普通构建默认启用，`audit-switches` 构建才完整解析 `SH_REAL_FIXES` 和 `SH_LIVE_LAYERS`，空值会关闭对应组。
 
 [真机计时与移速](../crates/act3/src/realfix/timing.rs)有独立开关。
 

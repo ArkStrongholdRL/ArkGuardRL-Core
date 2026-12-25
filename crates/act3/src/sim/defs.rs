@@ -321,17 +321,11 @@ impl SimData {
                 if lpr { d.lpr = 0.0; }
             }
         }
-        // SH_DEV_FIXES=captain (upstream 0ab81746, round 96: the spine import gave the two new 第三期下半 enemies their attack
-        // clip): 乌萨斯突击者队长 and 联合政府军犬pro attack with that clip's windup / stand (ai.rs attack_windup /
-        // attack_stand_rest) instead of the clip-less default pause. Our simdata comes from the pinned remake's enemies.json, which has
-        // no attackAnim for them, so the clip is set here. The 队长's block weight 2 (upstream 1ce31fe6, [ASSUMED] from
-        // 「只能被阻挡数大于等于2的单位阻挡」) is not part of the fix: our 1c23305f has it on with the switch off as well
-        // (ekits.rs "enemy_1111_ucommd_2"). Off = 0.4.1's data: no clip for either.
-        if crate::devfix::on(crate::devfix::CAPTAIN) {
-            // (key, dur, hit) from origin/dev data/versions/act3autochess-v3_1_1/enemies.json `attackAnim` (clip "Attack")
-            const DEV_ATTACK_ANIM: [(&str, f64, f64); 2] = [("enemy_1111_ucommd_2", 1.167, 0.567), ("enemy_1401_pogpro_2", 1.067, 0.467)];
-            for (k, dur, hit) in DEV_ATTACK_ANIM {
-                if let Some(e) = enemies.get_mut(k) { if e.attack_anim.is_none() { let mut d = (**e).clone(); d.attack_anim = Some((dur, Some(hit))); *e = Rc::new(d); } }
+        // Older simdata lacks these attack clips. Use V3_1_1 enemies.json (upstream 0ab81746)
+        // for the windup and stand time when the imported record has no attackAnim.
+        for (key, dur, hit) in [("enemy_1111_ucommd_2", 1.167, 0.567), ("enemy_1401_pogpro_2", 1.067, 0.467)] {
+            if let Some(def) = enemies.get_mut(key) {
+                if def.attack_anim.is_none() { Rc::make_mut(def).attack_anim = Some((dur, Some(hit))); }
             }
         }
         if crate::realfix::on(crate::realfix::MHSLIMCLIP) {

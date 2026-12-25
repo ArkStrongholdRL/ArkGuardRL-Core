@@ -26,7 +26,7 @@ pub struct SkillSpec {
     pub mods: Option<Mods>, pub flags: Option<Flags>, pub targeting: Option<Targeting>, pub attack: Option<ProfileOv>, pub heal: Option<bool>,
     pub ally_targets: Option<bool>, pub activate_on_deploy: bool,
     pub on_start: Option<SkillFn>, pub on_end: Option<SkillFn>, pub on_hit: Option<SkillFn>, pub on_attack: Option<SkillFn>, pub on_tick: Option<SkillFn>,
-    /// upstream dev's SkillSpec `cast` { time, hit } (r111 9c69c82b, DESIGN §37.511; only SH_DEV_FIXES=mephis's 莫菲丝 S1 sets
+    /// upstream dev's SkillSpec `cast` { time, hit } (r111 9c69c82b, DESIGN §37.511; only 莫菲丝 S1 sets
     /// it): an instant / charge skill with no attack of its own becomes a cast clip — on for `time` s (no attack, no other
     /// cast, no SP of any kind), `on_cast` at `hit` s, lost when the unit cannot act then. None = 0.4.1's moment.
     pub cast: Option<(f64, f64)>, pub on_cast: Option<SkillFn>,

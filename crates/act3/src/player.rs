@@ -763,18 +763,15 @@ impl<'d> Game<'d> {
         let (lc, _) = self.shop.layout.unwrap_or((old.len(), 0));
         let old_chess: Vec<Option<Slot>> = old.iter().take(lc).cloned().collect();
         let old_items: Vec<Option<Slot>> = old.iter().skip(lc).cloned().collect();
-        // SH_DEV_FIXES=frozen (upstream d8e567ad, §37.477): a frozen card keeps its position whatever its kind (an operator in an
-        // equipment position, or the reverse, stays too); sold / empty / unfrozen positions are rolled as their position's kind.
-        // Off = 0.4.1: a frozen card is kept only where its kind matches the position's, else that position is rolled again.
-        let any_kind = crate::devfix::on(crate::devfix::FROZEN);
-        let keep = |s: &Option<Slot>, kind: Kind| -> Option<Slot> { match s { Some(x) if keep_frozen && (any_kind || x.kind == kind) && !x.sold && x.frozen => Some(x.clone()), _ => None } };
+        // Upstream d8e567ad keeps frozen cards even in a slot of the opposite kind.
+        let keep = |s: &Option<Slot>| s.as_ref().filter(|x| keep_frozen && !x.sold && x.frozen).cloned();
         let mut slots: Vec<Option<Slot>> = vec![];
         let mut fresh: Vec<usize> = vec![];
         for i in 0..n_chess {
-            match keep(old_chess.get(i).unwrap_or(&None), Kind::Chess) { Some(k) => slots.push(Some(k)), None => { let s = self.roll_chess_slot(); slots.push(s); fresh.push(i); } }
+            match keep(old_chess.get(i).unwrap_or(&None)) { Some(k) => slots.push(Some(k)), None => { let s = self.roll_chess_slot(); slots.push(s); fresh.push(i); } }
         }
         for i in 0..n_item {
-            match keep(old_items.get(i).unwrap_or(&None), Kind::Item) { Some(k) => slots.push(Some(k)), None => { let s = self.roll_item_slot(); slots.push(s); } }
+            match keep(old_items.get(i).unwrap_or(&None)) { Some(k) => slots.push(Some(k)), None => { let s = self.roll_item_slot(); slots.push(s); } }
         }
         self.shop.slots = slots;
         self.shop.layout = Some((n_chess, n_item));

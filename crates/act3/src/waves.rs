@@ -259,30 +259,38 @@ fn template_spawns(d: &Data, tpl: &Value, pick: Option<&Pick>) -> Vec<Spawn> {
     out
 }
 
+pub(crate) fn normal_template(d: &Data, round: i64) -> Option<String> {
+    d.round_cfg(round)?.get("template")?.as_str().map(str::to_owned)
+}
+
+/// Match the first string in JS key order if the requested leader is absent.
+pub(crate) fn boss_template(d: &Data, round: i64, boss_id: &str, solo: bool) -> Option<String> {
+    let map = d.round_cfg(round)?.get("bossTemplates")?.as_object()?;
+    let id = map.get(boss_id).and_then(Value::as_str)
+        .or_else(|| jsv::js_entries(map).into_iter().find_map(|(_, v)| v.as_str()))?;
+    let variant = match (solo, id.strip_suffix("_s")) {
+        (true, None) => format!("{id}_s"),
+        (false, Some(base)) => base.to_owned(),
+        _ => return Some(id.to_owned()),
+    };
+    Some(if d.rec("waves", &variant).is_some() { variant } else { id.to_owned() })
+}
+
 pub fn build_normal_wave(d: &Data, setup: &Setup, round: i64) -> Wave {
-    let template_id = d.round_cfg(round).and_then(|rc| rc.get("template")).and_then(|t| t.as_str()).map(|s| s.to_string());
-    let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
-    let time_limit = d.combat_time_limit(round);
-    let tpl = match tpl { Some(t) => t, None => return Wave { template_id, spawns: vec![], time_limit, pick: None } };
+    build_wave(d, setup, round, normal_template(d, round), d.combat_time_limit(round))
+}
+
+pub fn build_boss_wave(d: &Data, setup: &Setup, round: i64, boss_id: &str, solo: bool) -> Wave {
+    build_wave(d, setup, round, boss_template(d, round, boss_id, solo), f64::INFINITY)
+}
+
+fn build_wave(d: &Data, setup: &Setup, round: i64, template_id: Option<String>, time_limit: f64) -> Wave {
+    let Some(tpl) = template_id.as_ref().and_then(|t| d.rec("waves", t)) else {
+        return Wave { template_id, spawns: vec![], time_limit, pick: None };
+    };
     let pick = setup.picks.get(round as usize).cloned().flatten();
     let spawns = template_spawns(d, tpl, pick.as_ref());
     Wave { template_id, spawns, time_limit, pick }
-}
-
-/// buildBossWave (solo field): the template of the leader (`_s` variant) with the pick of the round's slot
-pub fn build_boss_wave(d: &Data, setup: &Setup, round: i64, boss_id: &str, solo: bool) -> Wave {
-    let map = d.round_cfg(round).and_then(|rc| rc.get("bossTemplates")).and_then(|m| m.as_object()).cloned().unwrap_or_default();
-    let mut template_id = map.get(boss_id).and_then(|v| v.as_str()).map(|s| s.to_string());
-    if template_id.is_none() { template_id = jsv::js_entries(&map).into_iter().find_map(|(_, v)| v.as_str().map(|s| s.to_string())); }
-    if let Some(t) = template_id.clone() {
-        if solo && !t.ends_with("_s") && d.rec("waves", &format!("{}_s", t)).is_some() { template_id = Some(format!("{}_s", t)); }
-        if !solo && t.ends_with("_s") && d.rec("waves", &t[..t.len() - 2]).is_some() { template_id = Some(t[..t.len() - 2].to_string()); }
-    }
-    let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
-    let tpl = match tpl { Some(t) => t, None => return Wave { template_id, spawns: vec![], time_limit: f64::INFINITY, pick: None } };
-    let pick = setup.picks.get(round as usize).cloned().flatten();
-    let spawns = template_spawns(d, tpl, pick.as_ref());
-    Wave { template_id, spawns, time_limit: f64::INFINITY, pick }
 }
 
 /// SH_STAGE_W: the weight multiplier of a stage (1 when unset or not listed); `m09` matches act3autochess_m09

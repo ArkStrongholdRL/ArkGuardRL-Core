@@ -215,15 +215,7 @@ fn template_spawns(d: &Data, tpl: &Value, round: i64, pick: Option<&crate::waves
 
 /// buildNormalWave(gd, rng, setup, round) with the setup's pick of the round
 pub fn normal_wave(d: &Data, setup: &crate::waves::Setup, round: i64) -> WaveJs {
-    let template_id = d.round_cfg(round).and_then(|rc| rc.get("template")).and_then(|t| t.as_str()).map(|s| s.to_string());
-    let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
-    let time_limit = d.combat_time_limit(round);
-    let tpl = match tpl { Some(t) => t, None => return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit, overrides: json!({}), actions: vec![], leader: false } };
-    let pick = setup.picks.get(round as usize).cloned().flatten();
-    let (spawns, actions) = template_spawns(d, tpl, round, pick.as_ref());
-    let overrides = dev_overrides(template_id.as_deref(), tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})));
-    WaveJs { template_id, spawns, routes: tpl.get("routes").filter(|x| x.is_array()).cloned().unwrap_or(json!([])), time_limit,
-        overrides, actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
+    build_wave(d, setup, round, crate::waves::normal_template(d, round), d.combat_time_limit(round))
 }
 
 /// buildBossWave(gd, rng, setup, round, { bossId, solo: true })
@@ -231,39 +223,29 @@ pub fn boss_wave(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id: &st
 /// buildBossWave(gd, rng, setup, round, { bossId, solo }): a pair field (联合模拟, solo false) takes the full template, a single
 /// seat its `_s` variant
 pub fn boss_wave_solo(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id: &str, solo: bool) -> WaveJs {
-    let map = d.round_cfg(round).and_then(|rc| rc.get("bossTemplates")).and_then(|m| m.as_object()).cloned().unwrap_or_default();
-    let mut template_id = map.get(boss_id).and_then(|v| v.as_str()).map(|s| s.to_string());
-    if template_id.is_none() { template_id = jsv::js_entries(&map).into_iter().find_map(|(_, v)| v.as_str().map(|s| s.to_string())); }
-    if let Some(t) = template_id.clone() {
-        if solo && !t.ends_with("_s") && d.rec("waves", &format!("{}_s", t)).is_some() { template_id = Some(format!("{}_s", t)); }
-        else if !solo && t.ends_with("_s") && d.rec("waves", t.trim_end_matches("_s")).is_some() { template_id = Some(t.trim_end_matches("_s").to_string()); }
-    }
-    boss_template(d, setup, round, template_id)
+    build_wave(d, setup, round, crate::waves::boss_template(d, round, boss_id, solo), f64::INFINITY)
 }
 
 /// Expand the template selected at round start, including the paired field in co-op.
 pub(crate) fn selected_boss_wave(g: &Game) -> WaveJs {
     let wave = g.boss_wave.as_ref().expect("leader round requires a wave");
-    boss_template(g.d, &g.setup, g.round, wave.template_id.clone())
+    build_wave(g.d, &g.setup, g.round, wave.template_id.clone(), f64::INFINITY)
 }
 
-fn boss_template(d: &Data, setup: &crate::waves::Setup, round: i64, template_id: Option<String>) -> WaveJs {
-    let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
-    let tpl = match tpl { Some(t) => t, None => return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit: f64::INFINITY, overrides: json!({}), actions: vec![], leader: false } };
-    let pick = setup.picks.get(round as usize).cloned().flatten();
-    let (spawns, actions) = template_spawns(d, tpl, round, pick.as_ref());
+fn build_wave(d: &Data, setup: &crate::waves::Setup, round: i64, template_id: Option<String>, time_limit: f64) -> WaveJs {
+    let Some(tpl) = template_id.as_ref().and_then(|t| d.rec("waves", t)) else {
+        return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit, overrides: json!({}), actions: vec![], leader: false };
+    };
+    let pick = setup.picks.get(round as usize).and_then(Option::as_ref);
+    let (spawns, actions) = template_spawns(d, tpl, round, pick);
     let overrides = dev_overrides(template_id.as_deref(), tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})));
-    WaveJs { template_id, spawns, routes: tpl.get("routes").filter(|x| x.is_array()).cloned().unwrap_or(json!([])), time_limit: f64::INFINITY,
+    WaveJs { template_id, spawns, routes: tpl.get("routes").filter(|x| x.is_array()).cloned().unwrap_or(json!([])), time_limit,
         overrides, actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
 }
 
-/// SH_DEV_FIXES=matrix (upstream ce624082, r100 §37.454): tools/build-data.mjs now reads the official `blockVolume` (占用阻挡数)
-/// like blockCnt, and level_act3autochess_h07_11 / _s (矩兽's 最终攻势 fields, boss_17) override it to 2 (PRTS 2026-11-06
-/// 「占用阻挡数变为2」), so 矩兽 takes two block slots — a blocker of block count 1 cannot stop it — until its 【过载】 drops
-/// it to 1 (regbosses.rs kit_beast, Overload.block_volume). Our waves.json comes from the pinned remake, whose import dropped it: the
-/// override's `stats.blockCnt: 2` is added here (spawns.rs reads it into the block weight). Off = 0.4.1's data: weight 1.
+/// 矩兽 initially requires two block slots (upstream ce624082), even with older imports.
 fn dev_overrides(template_id: Option<&str>, mut ov: Value) -> Value {
-    if crate::devfix::on(crate::devfix::MATRIX) && matches!(template_id, Some("act3autochess_h07_11") | Some("act3autochess_h07_11_s")) {
+    if matches!(template_id, Some("act3autochess_h07_11") | Some("act3autochess_h07_11_s")) {
         if let Some(e) = ov.get_mut("enemy_2124_dyjsfg").and_then(|e| e.as_object_mut()) {
             let st = e.entry("stats").or_insert_with(|| json!({}));
             if let Some(st) = st.as_object_mut() { st.insert("blockCnt".into(), json!(2)); }
@@ -315,18 +297,9 @@ pub fn with_bounties_side(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate
     out
 }
 /// bossFieldSpawns(gd, round, wave, [the solo seat]): the one-seat leader field's spawn list (the boss rehearsal and the field).
-/// SH_DEV_FIXES=bossbounty (upstream 9b60d899, PR #1071): a one-seat leader field inserts the bounties with battles left like a
-/// normal round — withBounties on the left half: the host action's own units (the template's first walker / flyer action, a
-/// server-sent escort) split into runs and re-timed around the inserted bounty units, the bounty specs themselves unchanged
-/// and still after the wave's. Off = 0.4.1: the wave's specs as they are, the bounty specs appended (the host action keeps
-/// its own spacing, not the client's). In 规程20 solo no bounty lasts into R14 / R15 (drafts at R3 / R9 / R11, at most 2
-/// battles), so this only fires on a field that carries one. The commit's other half, the prep preview (views.js nextEnemies
-/// from withBounties), has no counterpart here: the engine builds no preview.
+/// Insert bounties into the left escort action and retime its spawns (upstream 9b60d899).
 pub fn boss_field_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> {
-    if crate::devfix::on(crate::devfix::BOSSBOUNTY) { return with_bounties_side(d, round, wave, bounties, pid, Some("L")); }
-    let mut spawns: Vec<Value> = wave.spawns.clone();
-    spawns.extend(bounty_spawns(d, round, wave, bounties, pid, Some("L")));
-    spawns
+    with_bounties_side(d, round, wave, bounties, pid, Some("L"))
 }
 /// bountySpawns(gd, round, wave, bounties, playerId, { side }): the bounty specs alone
 pub fn bounty_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str, side: Option<&str>) -> Vec<Value> { bounty_plan(d, round, wave, bounties, pid, side).0 }
@@ -1837,14 +1810,7 @@ pub fn gen_measure(g: &mut Game, gc: &GenCfg) {
     let st = state_of(g, &wave, boss);
     let cur = board_plan(g);
     let seed = (g.seed ^ 0x6d65_6173).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
-    let mut cands: Vec<Plan> = vec![cur.clone()];
-    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
-        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
-            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(c) == sig_of(&pl)) { cands.push(pl); } }
-        }
-    }
+    let cands = gen_candidates(g, gc, &cur, &st, seed, k).unwrap_or_else(|_| vec![cur.clone()]);
     let mk = |base: u32, n: usize| -> Vec<u32> { (0..n as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(base).wrapping_mul(104729)) ^ 0x4d45_4153).collect() };
     let (seeds_p, seeds_m) = (mk(1, sp), mk(1001, sm));
     let sim = crate::env::sim_ctx();
@@ -1852,9 +1818,8 @@ pub fn gen_measure(g: &mut Game, gc: &GenCfg) {
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
     let ts = boss_time_scale(&br, g.d.is_solo());
     let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: sp.max(sm), lam: 0.5, boss_low_lp: 0.0 }, false);
-    let leader_v = |e: &Eval| e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64;
     let mut ev = |g: &mut Game, pl: &Plan, seeds: &[u32]| -> Option<(f64, Vec<[f64; 5]>)> {
-        if boss { let e = t.eval_boss(g, &sim, &wave, pl, seeds, hidden)?; Some((leader_v(&e), e.res)) } else { let e = t.eval_normal(g, &sim, &wave, pl, seeds); Some((e.v, e.res)) }
+        if boss { let e = t.eval_boss(g, &sim, &wave, pl, seeds, hidden)?; Some((leader_score(&e, ts, lt), e.res)) } else { let e = t.eval_normal(g, &sim, &wave, pl, seeds); Some((e.v, e.res)) }
     };
     let (mut best, mut bv, mut v0) = (0usize, f64::NEG_INFINITY, f64::NAN);
     for (i, pl) in cands.iter().enumerate() {
@@ -1872,6 +1837,30 @@ pub fn gen_measure(g: &mut Game, gc: &GenCfg) {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(line.as_bytes()); }
     }
 }
+/// Keep the current layout first, then the first valid sample of each signature in response order.
+fn gen_candidates(g: &mut Game, gc: &GenCfg, start: &Plan, state: &Value, seed: u32, k: usize) -> Result<Vec<Plan>, String> {
+    let body = json!({ "state": state, "seed": seed, "mode": "a", "K": k, "plans": true });
+    let (status, out, response) = gen_post(g, gc, &body)?;
+    let r = response.filter(|_| status == 200).ok_or_else(|| format!("gen: {}", out.chars().take(200).collect::<String>()))?;
+    let mut cands = vec![start.clone()];
+    let mut seen = std::collections::BTreeSet::from([sig_of(start)]);
+    for sample in r["plans"].as_array().into_iter().flatten() {
+        let Some(rows) = sample.as_array() else { continue };
+        if gen_check(g, rows).is_some() { continue; }
+        let Some(plan) = plan_of_json(sample) else { continue };
+        if seen.insert(sig_of(&plan)) { cands.push(plan); }
+    }
+    Ok(cands)
+}
+
+fn leader_score(e: &Eval, ts: f64, lt: f64) -> f64 {
+    e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64
+}
+
+fn normal_score(e: &Eval, w: f64) -> f64 {
+    e.res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + e.pos) + 0.001 * x[3]).sum::<f64>() / e.res.len().max(1) as f64
+}
+
 /// ECON_GEN_LABEL=K:S (+ ECON_GEN_LABEL_FILE, ECON_GEN_LABEL_PN default 0.5; 2026-12-13, plan step 2, expert iteration):
 /// label only, the game goes on unchanged. At a sampled normal prep, the board (the generator's greedy) and K of the
 /// generator's samples are each fought on S seeds of their own; one JSON line per prep in the teacher's pdata format
@@ -1897,14 +1886,7 @@ fn gen_label_boss(g: &mut Game, gc: &GenCfg, k: usize, sn: usize) {
     let mut st = state_of(g, &wave, true);
     let cur = board_plan(g);
     let seed = (g.seed ^ 0x6c62_6f73).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9) ^ crate::rng::derive_seed(0, &bid);
-    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
-    let mut cands: Vec<(Plan, &str)> = vec![(cur.clone(), "start")];
-    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
-        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
-            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(&c.0) == sig_of(&pl)) { cands.push((pl, "gen")); } }
-        }
-    }
+    let cands = gen_candidates(g, gc, &cur, &st, seed, k).unwrap_or_else(|_| vec![cur.clone()]);
     let sim = crate::env::sim_ctx();
     let br = sim.data.raw["game"]["bossRules"].clone();
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
@@ -1913,12 +1895,11 @@ fn gen_label_boss(g: &mut Game, gc: &GenCfg, k: usize, sn: usize) {
     let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: sn, lam: 0.5, boss_low_lp: 0.0 }, false);
     let (mut best, mut bv) = (0usize, f64::NEG_INFINITY);
     let mut out = vec![];
-    for (i, (pl, src)) in cands.iter().enumerate() {
+    for (i, pl) in cands.iter().enumerate() {
         let e = match t.eval_boss(g, &sim, &wave, pl, &seeds, hidden) { Some(e) => e, None => continue };
-        let v = e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64;
+        let v = leader_score(&e, ts, lt);
         if v > bv { bv = v; best = out.len(); }
-        let _ = i;
-        out.push((pl.clone(), json!({ "plan": plan_out(pl), "res": e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>(), "pos": jn(e.pos), "v": jn(crate::jsmath::fixed_num(v, 4)), "src": src })));
+        out.push((pl.clone(), json!({ "plan": plan_out(pl), "res": e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>(), "pos": jn(e.pos), "v": jn(crate::jsmath::fixed_num(v, 4)), "src": if i == 0 { "start" } else { "gen" } })));
     }
     if out.is_empty() { return; }
     if let Some(o) = st.as_object_mut() {
@@ -1945,14 +1926,7 @@ pub fn gen_label(g: &mut Game, gc: &GenCfg) {
     let mut st = state_of(g, &wave, false);
     let cur = board_plan(g);
     let seed = (g.seed ^ 0x6c61_6265).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
-    let mut cands: Vec<(Plan, &str)> = vec![(cur.clone(), "start")];
-    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
-        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
-            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(&c.0) == sig_of(&pl)) { cands.push((pl, "gen")); } }
-        }
-    }
+    let cands = gen_candidates(g, gc, &cur, &st, seed, k).unwrap_or_else(|_| vec![cur.clone()]);
     let sim = crate::env::sim_ctx();
     let seeds: Vec<u32> = (0..sn as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(1).wrapping_mul(104729)) ^ 0x4c41_4245).collect();
     let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: sn, lam: 0.5, boss_low_lp: 0.0 }, false);
@@ -1960,12 +1934,12 @@ pub fn gen_label(g: &mut Game, gc: &GenCfg) {
     let (mut best, mut bv) = (0usize, f64::NEG_INFINITY);
     let mut out = vec![];
     let mut no_lp = true;
-    for (i, (pl, src)) in cands.iter().enumerate() {
+    for (i, pl) in cands.iter().enumerate() {
         let e = t.eval_normal(g, &sim, &wave, pl, &seeds);
         if e.res.iter().any(|x| x[0] > 0.0) { no_lp = false; }
-        let v = e.res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + e.pos) + 0.001 * x[3]).sum::<f64>() / e.res.len().max(1) as f64;
+        let v = normal_score(&e, w);
         if v > bv { bv = v; best = i; }
-        out.push(json!({ "plan": plan_out(pl), "res": e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>(), "pos": jn(e.pos), "v": jn(crate::jsmath::fixed_num(v, 4)), "src": src }));
+        out.push(json!({ "plan": plan_out(pl), "res": e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>(), "pos": jn(e.pos), "v": jn(crate::jsmath::fixed_num(v, 4)), "src": if i == 0 { "start" } else { "gen" } }));
     }
     // ECON_GEN_LABEL_HARD: no candidate lost LP on any seed (the enemies too weak to tell the layouts apart) → the same candidates
     // on the same seeds with the harder table; per candidate "hres" (the per-seed rows), the record gets "hard": 1. "best" stays
@@ -1974,13 +1948,13 @@ pub fn gen_label(g: &mut Game, gc: &GenCfg) {
     if hard {
         let _hg = HardGuard::new();
         let hwave = normal_wave(g.d, &g.setup, g.round);
-        for (i, (pl, _)) in cands.iter().enumerate() {
+        for (i, pl) in cands.iter().enumerate() {
             let e = t.eval_normal(g, &sim, &hwave, pl, &seeds);
             out[i]["hres"] = json!(e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>());
         }
     }
     if let Some(o) = st.as_object_mut() {
-        o.insert("start".into(), plan_out(&cur)); o.insert("best".into(), plan_out(&cands[best].0)); o.insert("cands".into(), Value::Array(out));
+        o.insert("start".into(), plan_out(&cur)); o.insert("best".into(), plan_out(&cands[best])); o.insert("cands".into(), Value::Array(out));
         o.insert("seeds".into(), json!(seeds)); o.insert("lpw".into(), jn(w)); o.insert("match".into(), json!({ "seed": g.seed, "hardBan": Value::Null }));
         if hard { o.insert("hard".into(), json!(1)); }
     }
@@ -2004,14 +1978,7 @@ fn gen_search_normal(g: &mut Game, gc: &GenCfg, k: usize, m: usize) -> Result<Op
     let st = state_of(g, &wave, false);
     let cur = board_plan(g);
     let seed = (g.seed ^ 0x6e73_7263).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
-    let mut cands: Vec<Plan> = vec![cur.clone()];
-    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
-        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
-            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(c) == sig_of(&pl)) { cands.push(pl); } }
-        }
-    }
+    let cands = gen_candidates(g, gc, &cur, &st, seed, k).unwrap_or_else(|_| vec![cur.clone()]);
     let sim = crate::env::sim_ctx();
     let seeds: Vec<u32> = (0..m as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(1).wrapping_mul(104729)) ^ 0x4e53_5243).collect();
     let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: m, lam: 0.5, boss_low_lp: 0.0 }, false);
@@ -2019,7 +1986,7 @@ fn gen_search_normal(g: &mut Game, gc: &GenCfg, k: usize, m: usize) -> Result<Op
     let (mut best, mut bv, mut v0) = (0usize, f64::NEG_INFINITY, f64::NAN);
     for (i, pl) in cands.iter().enumerate() {
         let e = t.eval_normal(g, &sim, &wave, pl, &seeds);
-        let v = e.res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + e.pos) + 0.001 * x[3]).sum::<f64>() / e.res.len().max(1) as f64;
+        let v = normal_score(&e, w);
         if i == 0 { v0 = v; }
         if v > bv { bv = v; best = i; }
     }
@@ -2045,15 +2012,7 @@ pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, St
     let st = state_of(g, &selected_boss_wave(g), true);
     let start = board_plan(g);
     let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
-    let (status, out, r) = gen_post(g, gc, &body)?;
-    let r: Value = r.ok_or_else(|| format!("gen: {}", out.chars().take(200).collect::<String>()))?;
-    if status != 200 { return Err(format!("gen: {}", out.chars().take(200).collect::<String>())); }
-    let mut cands: Vec<Plan> = vec![start.clone()];
-    for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-        if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
-        if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(c) == sig_of(&pl)) { cands.push(pl); } }
-    }
+    let cands = gen_candidates(g, gc, &start, &st, seed, k)?;
     let sim = crate::env::sim_ctx();
     let br = sim.data.raw["game"]["bossRules"].clone();
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
@@ -2067,7 +2026,7 @@ pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, St
     let (mut best, mut bv, mut v0) = (0usize, f64::NEG_INFINITY, f64::NAN);
     for (i, pl) in cands.iter().enumerate() {
         let e = match t.eval_boss(g, &sim, &wave, pl, &seeds, hidden) { Some(e) => e, None => continue };
-        let v = e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64;
+        let v = leader_score(&e, ts, lt);
         if i == 0 { v0 = v; }
         if v > bv { bv = v; best = i; }
     }
