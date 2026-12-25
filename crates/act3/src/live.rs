@@ -11,6 +11,7 @@ use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
 use crate::game::*;
+pub use crate::game::LiveView;
 use crate::jsv;
 use crate::teach::{self, Plan};
 use crate::waves::{Pick, Setup, Wave};
@@ -21,16 +22,6 @@ type Res<T> = Result<T, String>;
 /// the caller's placement: the generator's state (teach::state_of) → {"plan", "changed", "fallback"} (gen::Placement::respond)
 pub type Place<'a> = &'a dyn Fn(&Value) -> Res<Value>;
 
-/// what the screen settles for a live seat, where a simulated match would derive it
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LiveView {
-    /// the seat plays the right half of the leader field
-    pub right_half: bool,
-    /// the round's enemy (HP, speed) multipliers, when the caller knows better than the mode table
-    pub enemy_scale: Option<(f64, f64)>,
-    /// and its (ATK multiplier, attack speed bonus), which only a battle reads
-    pub enemy_attack: Option<(f64, f64)>,
-}
 impl LiveView {
     /// the known multipliers in place of the mode table's `base`, on the spawns of a battle
     pub fn rescale(&self, base: &Map<String, Value>, spawns: &mut [Value]) {

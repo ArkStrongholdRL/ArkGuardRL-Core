@@ -2,6 +2,8 @@
 //! supportedContact) with LAYOUT_PARAMS (no body / strike / hold plans), on the bot rng stream.
 use crate::data::{CId, Data};
 use crate::game::*;
+use crate::game::field::{LC, LN};
+pub use crate::game::field::{Model, Route};
 use crate::jsv;
 use serde_json::Value;
 
@@ -30,12 +32,6 @@ fn bot_scale(d: &Data, round: i64) -> (f64, f64) {
 }
 const SELF_BOUND: [&str; 7] = ["enemy_9013_acstmk", "enemy_9013_acstmk_2", "enemy_9021_acduml", "enemy_9021_acduml_2", "enemy_1521_dslily", "enemy_9032_aclionk", "enemy_9033_acdeer"];
 
-#[derive(Clone, Debug)]
-pub struct Route { pub n: f64, pub fly: bool, pub tiles: Vec<Key>, pub tile_time: f64, pub hp: f64, pub dwell: f64 }
-pub struct Model { pub routes: Vec<Route>, pub index: Vec<(Key, Vec<(usize, usize)>)>, pub ground: Vec<(Key, f64)>, pub gdense: [Option<f64>; LN], pub armor: Vec<(f64, f64, f64)>, pub airflow: Vec<(Key, Dir, Value)>, pub dps: std::cell::RefCell<Vec<(CId, f64)>> }
-/// own-rect tile index (rows FIELD_R0..=FIELD_R1, cols 0..=FIELD_C1)
-const LC: i32 = FIELD_C1 + 1;
-const LN: usize = ((FIELD_R1 - FIELD_R0 + 1) * LC) as usize;
 fn lix(k: Key) -> Option<usize> { if in_rect(k.0, k.1) { Some(((k.0 - FIELD_R0) * LC + k.1) as usize) } else { None } }
 impl Model {
     fn ground_has(&self, k: Key) -> bool { lix(k).map(|i| self.gdense[i].is_some()).unwrap_or(false) }

@@ -8,6 +8,8 @@ use crate::rng::Rng;
 use crate::waves::{Setup, Wave};
 use serde_json::Value;
 
+pub mod field;
+
 pub const HAND_SIZE: usize = 10;
 pub const TEMP_SIZE: usize = 5;
 /// SH_ITEM_ROW == "1" (2026-12-12, as in the real game): an item can be
@@ -179,6 +181,17 @@ impl Board {
     }
 }
 
+/// what the screen settles for a live seat, where a simulated match would derive it
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiveView {
+    /// the seat plays the right half of the leader field
+    pub right_half: bool,
+    /// the round's enemy (HP, speed) multipliers, when the caller knows better than the mode table
+    pub enemy_scale: Option<(f64, f64)>,
+    /// and its (ATK multiplier, attack speed bonus), which only a battle reads
+    pub enemy_attack: Option<(f64, f64)>,
+}
+
 #[derive(Clone)]
 pub struct Game<'d> {
     pub d: &'d Data,
@@ -249,8 +262,8 @@ pub struct Game<'d> {
     /// bot.js bondPlan memory: ps._botFocus (key, focus, second) and ps._botFocusId
     pub bot_focus: Option<(String, Option<crate::data::BId>, Option<crate::data::BId>)>,
     pub bot_focus_id: Option<crate::data::BId>,
-    /// bot.rs field_model cache: (round, stage, normal wave?, wave template, spawn count) → model
-    pub fm_cache: std::cell::RefCell<Option<((i64, Option<String>, bool, Option<String>, usize), std::rc::Rc<crate::bot::Model>)>>,
+    /// Field cache: (round, stage, normal wave?, wave template, spawn count) → model
+    pub fm_cache: std::cell::RefCell<Option<((i64, Option<String>, bool, Option<String>, usize), std::rc::Rc<field::Model>)>>,
     pub ended: bool,
     /// pieces a merge consumed (JS keeps the objects: a refresh dispatch still runs their 特质, effectsMeta.js #627)
     pub merged_pieces: Vec<Piece>,
@@ -267,10 +280,10 @@ pub struct Game<'d> {
     /// ECON_DIY: the JS call depth (frames) of the running code and the depths of the economy.js frames on it (crate::diy
     /// jsf_in / jsf_out: games.json diy.draws classifies a draw by env_full's 10-frame stack trace)
     pub jsd: i32, pub econ_d: Vec<i32>,
-    /// the seat mirrors a match played elsewhere (crate::live)
-    pub live: Option<crate::live::LiveView>,
+    /// Known overrides for a seat mirroring a live match.
+    pub live: Option<LiveView>,
     /// 联合模拟 (unless SH_COOP_BEACON=0): the living teammates (seat, the member count of every bond) as they stand while this seat holds
-    /// the shared match state (crate::coop Coop::take), for 信标's gift; empty otherwise and in solo
+    /// the shared match state, for 信标's gift; empty otherwise and in solo
     pub mates: Vec<(usize, Vec<f64>)>,
     /// 联合模拟 (unless SH_COOP_ITEMPOOL=0): per base item (by its index) the copies the other living seats hold, refreshed like `mates`:
     /// they count against the one shared stock (item_held); empty otherwise and in solo
