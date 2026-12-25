@@ -1,0 +1,72 @@
+{
+  "buffs": {
+    "skill_next_equip_buy_discount": {"action": "Discount"},
+    "skill_transform_char_same_tier": {"action": "RerollSlot"},
+    "skill_copy_char_with_equip": {"action": "Copy"},
+    "skill_act_bond_grow_garr_cnt": {"action": "GrowLayers"},
+    "skill_upgrade_char": {"action": "Promote"},
+    "skill_gain_gold_cd_by_gold": {"action": "Gold"},
+    "skill_trigger_garr_event": {"action": "Trigger"},
+    "skill_transform_char_up_tier": {"action": "UpgradeTier"},
+    "skill_take_shop_char": {"action": "TakeSome"},
+    "skill_gain_all_shop_char": {"action": "TakeAll"},
+    "skill_sell_char_bond_layer": {"action": "Sell"},
+    "skill_refresh_shop_high_tier": {"action": "RefreshHigher"},
+    "skill_refresh_shop_board_char": {"action": "RefreshBoard"},
+    "skill_refresh_shop_bond_char": {"action": "RefreshBond"},
+    "skill_change_shop_equip": {"action": "RerollItem"},
+    "skill_remove_gain_bond_char": {"action": "ReplaceByBond"},
+    "skill_gain_bond_char": {"action": "GrantByBond"},
+    "skill_mark_char_inst_tag": {"action": "MarkChess"},
+    "skill_mark_pos_grow_use_cnt": {"action": "MarkTile"},
+    "skill_add_pos_effect_enemy": {"action": "Chest"},
+    "skill_mark_shop_equip_tag": {"action": "MarkItem"},
+    "skill_garr_event_extra_exec": {"action": "ExtraTrigger"},
+    "skill_layer_limit_grow_round": {"action": "RaiseLayerCap"},
+
+    "give_coin_in_round": {"passive": "SetIncome"},
+    "coin_carry_over": {"passive": "CarryFunds"},
+    "gain_bond_char_per_round": {"passive": "PeriodicGrant"},
+    "preparation_start_gain_chess_from_round": {"passive": "GrantChess"},
+    "prep_start_gain_chess_from_pool_in_round": {"passive": "GrantFromPool"},
+    "prep_start_random_equip_in_round": {"passive": "GrantItem"},
+    "prep_finish_char_bond_add_layer": {"passive": "AddLayers"},
+    "skill_cost_round_grow_reset_on_use": {"passive": "RoundCost"},
+    "skill_cost_grow_per_use": {"passive": "UseCost"},
+    "skill_cost_reduce_on_buy_bond": {"passive": "BuyCost"},
+    "gain_bond_cnt_shop_up_discount": {"passive": "LevelDiscount"},
+    "round_buy_bond_char_price": {"passive": "BuyPrice"},
+    "first_buy_in_round_char_price_change": {"passive": "BuyPrice"},
+    "buy_bond_char_gain_coin": {"passive": "BuyIncome"},
+    "round_start_gain_coin_by_bond_char_chess_buy": {"passive": "BuyIncome"},
+    "buy_bond_char_cnt_gain_equip": {"passive": "BuyReward"},
+    "shop_up_bond_refresh_once": {"passive": "LevelRefresh"},
+    "up_shop_next_refresh_must_present_bond_char": {"passive": "LevelRefresh"},
+    "refresh_shop_count_gain_coin_bond_char_chess": {"passive": "RefreshGrant"},
+    "n_round_refresh_cnt_gain_coin": {"passive": "RefreshIncome"},
+    "promote_char_extra_award": {"passive": "MergeChess"},
+    "promote_equip_extra_award": {"passive": "MergeItems"},
+    "sell_char_swap_shop_char": {"passive": "ReplaceSold"},
+    "gain_band_skill_from_pool_in_prep": {"passive": "Draft"},
+
+    "env_gbuff_new_with_verify": {"battle": "GlobalBuff"},
+    "auto_chess_change_map": {"battle": "Map"},
+    "auto_chess_effect_replace": {"battle": "ReplaceBond"},
+    "round_start_all_player_change_enemy_2": {"battle": "ReplaceEnemies"}
+  },
+  "marks": {
+    "auto_chess_battle_chess_upgrade": "Upgrade",
+    "auto_chess_battle_give_all_equip": "ShareItems",
+    "env_gbuff_new_with_verify": "Buff"
+  },
+  "unsupported": {
+    "skill_drop_hp_to_low_gain_coin": "requires another player's HP and end-of-prep healing"
+  },
+  "fields": {
+    "type": ["NONE", "ACTIVE", "PASSIVE"],
+    "availType": ["ALL_LIMIT", "DEFAULT", "ROUND_RESET", "COOLDOWN"],
+    "targetType": ["NO_TARGET", "COMMON_CHESS", "SHOP_SLOT", "MAP_TILE"],
+    "targetFilterType": ["CHAR", "EQUIP", "PASSABLE", "PASSABLE_AND_BUILDABLE"],
+    "unlockType": ["band_skill_load", "band_skill_load_by_round", "band_skill_load_by_shop_lv", "band_skill_load_by_coin_cost", "band_skill_load_by_bond_act_count"]
+  }
+}
