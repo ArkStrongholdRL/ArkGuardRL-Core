@@ -5,13 +5,14 @@
 
 DATA_DIR is <Stronghold-Protocol>/data/versions/<slug>. Commander buffs, marked
 effects and skill fields use the runtime registry under --src/band/rules.json.
+Prep equipment rules come from --src/effects/items.json.
 [UNSUPPORTED] is allowed only for commanders outside solo play.
 
 Other domains use string literals in Rust and upstream JS as a heuristic.
 [INDIRECT] describes known records reached by another route. Neither a registry
 entry nor a literal proves that the gameplay matches the reference.
 
-[CHECK] exits 1 for unknown commander rules, solo use of unsupported rules,
+[CHECK] exits 1 for unknown consumable buffs or commander rules, solo use of unsupported rules,
 unrecognized indirect mappings, or JS keys missing from Rust. --prev reports
 new keys and parameter-name changes. --all also lists handled keys and labels
 that neither source mentions.
@@ -98,9 +99,16 @@ def load_rules(src):
             values = rules["fields"][field]
             if not isinstance(values, list) or not values or not all(map(text, values)):
                 raise ValueError("invalid field values for " + field)
+        path = os.path.join(src, "effects", "items.json")
+        with open(path, encoding="utf-8") as f:
+            items = json.load(f, object_pairs_hook=unique)
+        if (not isinstance(items, dict) or not items
+                or any(not text(k) or not text(v) for k, v in items.items())):
+            raise ValueError("invalid equipment registry")
+        rules["items"] = items
         return rules
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        sys.exit("cannot load commander registry %s: %s" % (path, exc))
+        sys.exit("cannot load registry %s: %s" % (path, exc))
 
 
 def load_data(data_dir):
@@ -148,7 +156,6 @@ def literals(dirs, exts):
 
 
 # Only known ID routes are indirect. A new consumer of the same buff needs review.
-LETTER = {"chess_item_2_08_e_a": "eff_acarm128", "chess_item_2_08_e_b": "eff_acgarm128"}
 TRAITS = {"149": "3_22", "195": "5_22", "249": "1_12"}
 
 
@@ -159,10 +166,7 @@ def indirect(data, fname, rid, rec, key, lits):
             return False
         return [k for k, r in data.get(table, {}).items() if r.get("effectId") == effect] == [owner]
 
-    if key == "prep_end_act_bond":
-        if "chess_item_2_08_e" in lits and any(linked("items", item, effect) for item, effect in LETTER.items()):
-            return "effects.rs item_prep_end_act_bond (chess_item_2_08_e_a/b)"
-    elif key == "bond_layer_char_garrison_bonus":
+    if key == "bond_layer_char_garrison_bonus":
         events = {(b.get("bbStr") or {}).get("event") for b in rec.get("buffs", []) if b.get("key") == key}
         if ("investShip" in lits and linked("bonds", "investShip", "bondeffect_invest")
                 and events == {"SERVER_GAIN"}):
@@ -217,6 +221,12 @@ class Coverage:
 
     def classify(self, fname, field, key, rid, rec):
         rules = self.rules
+        equipment = fname == "items" or (fname == "effects" and rec.get("effectType") == "EQUIP")
+        if equipment and field == "key" and key in rules["items"]:
+            return "OK", ""
+        if fname == "items" and field == "key" and (rec.get("kind") or "").startswith("consume_on_equip"):
+            # A literal in a fixture or battle handler must not count as prep support.
+            return "CHECK", "unregistered consumable buff"
         if fname == "bands" and field != "key":
             return ("OK", "") if key in rules["fields"][field] else ("CHECK", "unknown " + field)
         if fname == "bands" or (fname == "effects" and field == "key"
