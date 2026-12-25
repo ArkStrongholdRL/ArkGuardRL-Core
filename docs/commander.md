@@ -22,12 +22,15 @@ cargo test --locked -p stronghold_rs --lib
 
 ## 数据更新
 
+升级参考服前，运行 `python3 tools/audit_upstream.py "$SP_REPO" <目标提交>`。工具从当前固定提交开始，按文件列出本地 Git 历史里的变更和关联提交，包括后来又被撤回的修改。它不会切换版本或修改固定提交。
+
 ```sh
 python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
 ```
 
-先看 `[CHECK]`（退出码 1），再看 `[NEW]` 和 `[CHANGED]` 的新增键和参数名变化。指挥官扫描与引擎共用 [rules.json](../crates/act3/src/band/rules.json)。其他领域主要靠源码字符串匹配，触发时机和数值仍需对拍。
+先看 `[CHECK]`（退出码 1），再看 `[NEW]` 和 `[CHANGED]` 的新增键和参数名变化。指挥官扫描与引擎共用 [rules.json](../crates/act3/src/band/rules.json)。准备阶段装备共用 [items.json](../crates/act3/src/effects/items.json)，未知消耗品效果会报 `[CHECK]`。其他领域主要靠源码字符串匹配，触发时机和数值仍需对拍。
 
+- 装备按效果键注册，普通版和金色版的处理顺序见 [items.rs](../crates/act3/src/effects/items.rs)。复用已有键时无需登记物品 ID。新增机制时把键映射到 `ItemRule`，并在对应触发时机处理。
 - 新指挥官复用已支持的效果时，由 [support.rs](../crates/act3/src/band/support.rs) 按模式和整条技能链判定可用性。数值、目标和升级关系由游戏数据提供。
 - 新效果键在 `buffs` 中映射到主动指令、被动或战斗处理器。标记引用的效果放在 `marks`，技能字段取值放在 `fields`，暂未支持的键在 `unsupported` 注明原因。新增行为还需扩展 [registry.rs](../crates/act3/src/band/registry.rs) 的枚举和对应 Rust 分支。注册表编译进引擎，改后需重新构建。
 - Python 用 `env.pool.bands` 读取当前数据可用的指挥官。`load(data).BANDS` 和 Rust 的 `PORTED_BANDS` 保留 V3_1_1 兼容快照。模型 token 编号由 [strategy_ids.json](../crates/act3/data/strategy_ids.json) 固定。新 ID 暂按名称排序追加，正式固化时只追加并保留旧编号。
