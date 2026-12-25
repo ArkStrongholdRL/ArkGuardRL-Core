@@ -360,7 +360,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
 
 /// Restore only the selected command. Affordability and special-recruit locks
 /// are derived from the live state each time the policy asks for candidates.
-fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
+pub(crate) fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
     if !c.as_object().is_some_and(|o| !o.is_empty()) || g.command.is_none() { return Ok(()); }
     if let Some(id) = c.get("effectId").and_then(Value::as_str) {
         let skill = g.skill_row(id).ok_or_else(|| format!("self.command: unknown effect {id}"))?;

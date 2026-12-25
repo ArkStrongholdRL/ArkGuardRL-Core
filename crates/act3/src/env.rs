@@ -107,9 +107,17 @@ pub struct Branches { pub trunk_n: usize, pub prim_n: usize, pub hc0: String, pu
 /// one extra branch: its hidden core, weight, first step (index into GameOut.steps), steps and `real` record (the whole
 /// match's, as if this had been the game's hidden core)
 pub struct BranchOut { pub hc: String, pub w: f64, pub start: usize, pub n: usize, pub real: String, pub detail: Vec<Value> }
-/// the round loop's state at a round's start (SH_HC_BRANCH; crate::seat). `r` and the fields after `det` are read by a resumed match only
+/// The replay origin is normally before round-start hooks. Imported preps have already run them.
+#[derive(Clone, Copy, Default)]
+enum RoundEntry {
+    #[default]
+    Start,
+    ImportedPrep { keep_layout: bool },
+}
+
+/// The round loop's replay state (SH_HC_BRANCH; crate::seat).
 #[derive(Clone)]
-pub struct RoundState<'d> { pub(crate) r: i64, pub(crate) g: Game<'d>, wrs: ImulLcg, rs: DoubleLcg, trnd_s: u32, lp_real: Vec<Vec<Value>>, fa_lp: Option<f64>, share_fa: Option<(f64, f64)>,
+pub struct RoundState<'d> { entry: RoundEntry, pub(crate) r: i64, pub(crate) g: Game<'d>, wrs: ImulLcg, rs: DoubleLcg, trnd_s: u32, lp_real: Vec<Vec<Value>>, fa_lp: Option<f64>, share_fa: Option<(f64, f64)>,
     share_hc: Option<f64>, tb_fa: Option<(f64, f64)>, tb_hc: Option<(f64, f64)>, l14: Option<Value>, st_fight: Vec<(i64, Value)>, picks: Vec<Value>,
     pick_ms: f64, probes: Vec<Value>, probe_ms: f64, scores: Vec<(i64, f64, f64, f64, f64)>, phi: f64, st: St, last_score: Option<ScoreOut>,
     dec_n: usize, layout_n: usize, team_lp: f64, outcome: Option<(bool, bool, bool)>, det: Vec<Value>,
@@ -442,6 +450,9 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
     // ---- m.start(): INFO_CHECK — the bot takes core group 0 (rules.forceBondGroup)
     g.phase = Phase::InfoCheck;
     let mut core_rec: Option<Value> = None;
+    if let Some(v) = from.as_ref().filter(|f| f.state.is_none()).and_then(|f| f.start.as_ref()) {
+        crate::seat::setup(&mut g, d, v).unwrap_or_else(|e| panic!("{}", e));
+    }
     if let Some((groups, None)) = g.bond_choice.clone() {
         // SH_CORE_GROUP=<bondId>[,<bondId>…] (the official briefing lets the player switch groups): keep the group holding the
         // first listed core (else group 0, the bot default)
@@ -538,8 +549,10 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
     let mut br_cur: Option<(String, f64, usize)> = None;   // the extra branch being played: (hidden core, weight, its first step)
     let mut br_prim: Option<(Game<'d>, Vec<(i64, f64, f64, f64, f64)>, Option<String>, Option<f64>, usize, Vec<Value>)> = None;
     let (mut br_hc0, mut br_trunk_n) = (None::<(String, f64)>, 0usize);
+    let mut mid = None;
+    let mut resume = RoundEntry::Start;
     let mut r0 = 1;
-    macro_rules! keep { ($r:expr) => { RoundState { r: $r, g: g.clone(), wrs: wrs.clone(), rs: rs.clone(), trnd_s: trnd.s, lp_real: lp_real.clone(), fa_lp, share_fa, share_hc, tb_fa, tb_hc,
+    macro_rules! keep { ($r:expr, $entry:expr) => { RoundState { entry: $entry, r: $r, g: g.clone(), wrs: wrs.clone(), rs: rs.clone(), trnd_s: trnd.s, lp_real: lp_real.clone(), fa_lp, share_fa, share_hc, tb_fa, tb_hc,
         l14: l14.clone(), st_fight: st_fight.clone(), picks: picks.clone(), pick_ms, probes: probes.clone(), probe_ms, scores: scores.clone(), phi, st,
         last_score: last_score.clone(), dec_n, layout_n, team_lp, outcome, det: det.clone(),
         auto_sold: auto_sold.clone(), auto_full: auto_full.clone(), diy_out: diy_out.clone(), core_rec: core_rec.clone() } } }
@@ -553,14 +566,23 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             put!(sn);
             auto_sold = sn.auto_sold.clone(); auto_full = sn.auto_full.clone(); diy_out = sn.diy_out.clone(); core_rec = sn.core_rec.clone();
             r0 = sn.r;
+            resume = sn.entry;
             if let Some(x) = g.diy.as_ref() { crate::diy::restore_view(x); }
             ec = g.enc_cache();
         }
-        if let Some(v) = f.start.as_ref() { r0 = crate::seat::apply_start(&mut g, d, r0, fresh, v).unwrap_or_else(|e| panic!("{}", e)); g.wrs_s = wrs.s; }
+        if let Some(v) = f.start {
+            r0 = crate::seat::apply_start(&mut g, d, r0, fresh, &v).unwrap_or_else(|e| panic!("{}", e));
+            g.wrs_s = wrs.s;
+            if crate::seat::mid(&v) { mid = Some(v); }
+        }
     }
     loop {
     for r in r0..=last_round {
-        if let Some(s) = seat.as_deref_mut() { s.round_start(keep!(r)); }
+        let mut entry = std::mem::take(&mut resume);
+        let here = mid.take();
+        if matches!(entry, RoundEntry::Start) && here.is_none() {
+            if let Some(s) = seat.as_deref_mut() { s.round_start(keep!(r, entry)); }
+        }
         if let (Some((listed, w_other)), true) = (br_cfg, snap.is_none() && br_cur.is_none() && Some(r) == d.hidden_round()) {
             if let Some(h0) = g.setup.hidden_boss_id.clone() {
                 // the plan: the listed hidden cores, and one of the others (the game's own when it drew one, else one from the
@@ -590,55 +612,69 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
                 br_todo = plan.into_iter().filter(|h| *h != h0).map(|h| { let w = w_of(&h); (h, w) }).rev().collect();
                 }
                 br_trunk_n = steps.len();
-                snap = Some(keep!(r));
+                snap = Some(keep!(r, RoundEntry::Start));
             }
         }
-        // ---- ROUND_START
-        g.phase = Phase::RoundStart;
-        g.round = r;
-        g.wave = None; g.boss_wave = None;
-        if r == d.boss_round() { let bid = g.boss_id.clone().unwrap_or_default(); g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, r, &bid, true)); }
-        else if Some(r) == d.hidden_round() { let bid = g.setup.hidden_boss_id.clone().unwrap_or_default(); g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, r, &bid, true)); }
-        else { g.wave = Some(crate::waves::build_normal_wave(d, &g.setup, r)); }
-        g.ps_start_round(r);
-        if !real { g.econ_inject(&sh.gains, &mut wrs); }
-        g.wrs_s = wrs.s;
-        let mut ev = Ev { round: Some(r), ..Default::default() };
-        g.dispatch(Hook::RoundStart, &mut ev);
-        g.recompute();
-        // ---- SP_DRAFT
-        if d.sp_rounds().contains(&r) {
-            if let Some((_family, cards)) = crate::choices::generate_draft(&mut g, r) {
-                g.phase = Phase::SpDraft;
-                let available: Vec<usize> = cards.iter().filter(|c| c.get("kind").and_then(|x| x.as_str()) != Some("item") || c.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|i| g.item_can_gain(i)).unwrap_or(false)).map(|c| c["idx"].as_u64().unwrap() as usize).collect();
-                if !available.is_empty() {
-                    let ctx = g.cctx(&sh.tabs);
-                    let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
-                    let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
-                    let pick = if cands.is_empty() { available[0] } else {
-                        if cfg.trace { tr.push(json!({"ev": "cards", "r": r, "cards": cards.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "available": available}).to_string()); }
-                        let a = decide(&mut g, sh, cfg, &ctx, "card", &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, &mut seat);
-                        match cands[a].act { Act::Card(i) => i, _ => available[0] }
-                    };
-                    let card = cards[pick].clone();
-                    if detail_on() { det_acts.push(json!(["card", card.get("id").cloned().unwrap_or(Value::Null)])); }
-                    g.apply_card(&card);
+        if matches!(entry, RoundEntry::Start) {
+            // ---- ROUND_START
+            g.phase = Phase::RoundStart;
+            g.round = r;
+            g.wave = None; g.boss_wave = None;
+            if r == d.boss_round() { let bid = g.boss_id.clone().unwrap_or_default(); g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, r, &bid, true)); }
+            else if Some(r) == d.hidden_round() { let bid = g.setup.hidden_boss_id.clone().unwrap_or_default(); g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, r, &bid, true)); }
+            else { g.wave = Some(crate::waves::build_normal_wave(d, &g.setup, r)); }
+            g.ps_start_round(r);
+            if !real { g.econ_inject(&sh.gains, &mut wrs); }
+            g.wrs_s = wrs.s;
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            g.dispatch(Hook::RoundStart, &mut ev);
+            g.recompute();
+            // ---- SP_DRAFT
+            if here.is_none() && d.sp_rounds().contains(&r) {
+                if let Some((_family, cards)) = crate::choices::generate_draft(&mut g, r) {
+                    g.phase = Phase::SpDraft;
+                    let available: Vec<usize> = cards.iter().filter(|c| c.get("kind").and_then(|x| x.as_str()) != Some("item") || c.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|i| g.item_can_gain(i)).unwrap_or(false)).map(|c| c["idx"].as_u64().unwrap() as usize).collect();
+                    if !available.is_empty() {
+                        let ctx = g.cctx(&sh.tabs);
+                        let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
+                        let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
+                        let pick = if cands.is_empty() { available[0] } else {
+                            if cfg.trace { tr.push(json!({"ev": "cards", "r": r, "cards": cards.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "available": available}).to_string()); }
+                            let a = decide(&mut g, sh, cfg, &ctx, "card", &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, &mut seat);
+                            match cands[a].act { Act::Card(i) => i, _ => available[0] }
+                        };
+                        let card = cards[pick].clone();
+                        if detail_on() { det_acts.push(json!(["card", card.get("id").cloned().unwrap_or(Value::Null)])); }
+                        g.apply_card(&card);
+                    }
                 }
             }
+            // ---- PREP
+            g.phase = Phase::Prep;
+            g.ready = false;
+            g.begin_command_prep();
+            g.check_item_merges(true);
+            g.recompute();
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            g.dispatch(Hook::PrepStart, &mut ev);
+            g.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
+            g.recompute();
+            // prepBegin
+            st = if let Some(v) = here.as_ref() {
+                entry = RoundEntry::ImportedPrep { keep_layout: crate::seat::keep(v) };
+                let [refreshes, buys, sells, steps] = crate::seat::apply_mid(&mut g, d, v)
+                    .unwrap_or_else(|e| panic!("{}", e));
+                St { refreshes, buys, sells, steps }
+            } else {
+                St::default()
+            };
         }
-        // ---- PREP
-        g.phase = Phase::Prep;
-        g.ready = false;
-        g.begin_command_prep();
-        g.check_item_merges(true);
-        g.recompute();
-        let mut ev = Ev { round: Some(r), ..Default::default() };
-        g.dispatch(Hook::PrepStart, &mut ev);
-        g.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
-        g.recompute();
-        // prepBegin
+        // Save the actual imported board, shop and counters. Edits on load act on that
+        // snapshot, so changing the seed only affects draws after the imported decision.
+        if let RoundEntry::ImportedPrep { .. } = entry {
+            if let Some(s) = seat.as_deref_mut() { s.round_start(keep!(r, entry)); }
+        }
         if real && g.alive { lp_real.push(vec![json!(r), crate::teach::jn(g.lp)]); }
-        st = St::default();
         last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g)));
         if cfg.trace { tr.push(json!({"ev": "prep", "r": r, "st": g.state_json(&sh.tabs)}).to_string()); }
         let mut steps_n = 0; let mut fails = 0; let mut froze = false;
@@ -678,7 +714,10 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         }
         // layoutOnly
         let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
-        if !chosen.is_empty() {
+        // start.keep: the recorded layout fights this round as it stands
+        let keep = matches!(entry, RoundEntry::ImportedPrep { keep_layout: true });
+        if keep { g.auto_links(&sh.gains); }
+        if !chosen.is_empty() && !keep {
             let plan = match replay { Some(rp) if rp.use_layouts => rp.layouts.get(layout_n).cloned().unwrap_or_default(), _ => g.plan_layout(&chosen) };
             layout_n += 1;
             let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
@@ -711,7 +750,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         }
         if real && g.wave.is_none() && r == d.boss_round() { fa_lp = Some(g.lp); }
         if real { if let Some(last) = lp_real.last_mut() { if last[0] == json!(r) { last.extend([json!(g.shop.level), json!(g.deploy_count()), json!(g.deploy_cap())]); } } }
-        if let (true, Some(pc)) = (real, cfg.pick.as_ref()) {
+        if let (true, Some(pc)) = (real && !keep, cfg.pick.as_ref()) {
             if pc.all || g.wave.is_none() {
                 // ECON_REAL: the scorer moves / turns the fielded pieces (normal rounds only past the gate); the pick is played
                 let t0 = std::time::Instant::now();
@@ -729,7 +768,7 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         // ECON_STAKE: the battles before the hidden round are skipped; the layout is the theoretical optimum of the predicted layers
         let stake_skip = stake && Some(r) != d.hidden_round();
         if stake_skip { stake_gain = crate::stake::optimise(&mut g, &mut stake_tally); }
-        if let (true, false, Some(gc)) = (real, stake_skip, cfg.gen.as_ref()) {
+        if let (true, false, Some(gc)) = (real && !keep, stake_skip, cfg.gen.as_ref()) {
             if gc.all || g.wave.is_none() {
                 // ECON_GEN: the generator server's layout (checked with the game's rules, applied; a failure keeps the built-in one)
                 let t0 = std::time::Instant::now();

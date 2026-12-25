@@ -12,7 +12,7 @@ use serde_json::Value;
 pub trait Seat<'d> {
     /// the chosen candidate's index
     fn choose(&mut self, g: &Game<'d>, phase: &str, tok: Toks, cands: &[Cand]) -> usize;
-    /// before anything of the round has run (after `start` was applied)
+    /// Replay origin for this round. An imported prep starts after its recorded state was applied.
     fn round_start(&mut self, s: RoundState<'d>);
 }
 
@@ -52,34 +52,162 @@ fn field(g: &mut Game, uid: u32, at: &Value) -> Result<(), String> {
     Err(format!("no tile takes it (deployed {} of {})", g.deploy_count(), g.deploy_cap()))
 }
 
+/// `start`'s "disabled", "stage" and "boss" (a fresh match, before the 自选 are brought)
+pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
+    if let Some(a) = v.get("disabled").and_then(|x| x.as_array()) {
+        let mut off = vec![];
+        for b in a { let b = b.as_str().and_then(|b| d.bid(b)).ok_or_else(|| format!("start.disabled: unknown bond {}", b))?; if !g.static_inactive_bonds.contains(&b) { off.push(b); } }
+        off.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
+        off.dedup();
+        // An explicit ban list replaces the briefing draw. The selected group also feeds core_mask.
+        if g.bond_choice.is_some() {
+            let (active, banned) = crate::pool::eligible_bonds(d)
+                .filter(|&b| d.bond(b).is_core && !g.static_inactive_bonds.contains(&b))
+                .partition(|b| !off.contains(b));
+            g.bond_choice = Some(([active, banned], Some(0)));
+        }
+        g.banned_chess = crate::pool::banned_chess_for_bonds(d, &off, &g.static_inactive_bonds);
+        g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
+        g.disabled_bonds = off;
+    }
+    if let Some(x) = v.get("stage").and_then(|x| x.as_str()) {
+        if d.rec("stages", x).is_none() { return Err(format!("start.stage: unknown {}", x)); }
+        g.stage_id = Some(x.into()); g.setup.stage_id = Some(x.into()); g.deploy_map = None;
+    }
+    if let Some(x) = v.get("boss").and_then(|x| x.as_str()) {
+        if d.rec("bosses", x).is_none() { return Err(format!("start.boss: unknown {}", x)); }
+        g.boss_id = Some(x.into()); g.setup.boss_id = Some(x.into());
+    }
+    Ok(())
+}
+
 /// Change the match before round `r` starts, with the game's own acquire / place / equip actions:
 ///   {"seed", "round" (fresh match only), "clear": true, "lp", "funds", "level", "layers": {bond: n},
 ///    "diy": [{"id": charId, "tier", "skill"}] (fresh match only: the 自选 brought, instead of the policy's choice),
 ///    "pieces": [{"id" (a brought 自选 operator by its charId), "golden", "at": "hand" (default) | "field" | [row, col, facing], "items": [id, …]}]}
 /// Acquire triggers stay silent, and `layers` is set last. Returns the round to start at.
+/// A recorded match's setting (fresh match only): "disabled": [bond, …], "stage", "boss".
+/// "mid": true (fresh match only) restores a recorded moment inside round `round`'s prep: the round start runs first (no draft),
+/// then `apply_mid` replaces the player's side by the fields above and
+///   "shop": {"slots": [{"id", "frozen", "sold"} | null, …], "upgradePrice", "freeRefreshes", "frozen"}, "offer": [id, …] (a pending
+///   reward), "items": [id, …] (unequipped), "deploy": the deploy cap at least, "keep": true (no re-layout in this round), "command": {"effectId", "usable"}, "st": {"refreshes", "buys", "sells", "steps"}
 pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Result<i64, String> {
     let o = v.as_object().ok_or("start: not an object")?;
-    if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "diy", "pieces"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
-    if !fresh && v.get("diy").is_some() { return Err("start.diy: only for a fresh match".into()); }
+    if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "diy", "pieces", "disabled", "stage", "boss", "mid", "shop", "offer", "items", "command", "st", "deploy", "keep"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
+    if let (false, Some(k)) = (fresh, ["diy", "disabled", "stage", "boss", "mid"].iter().find(|k| v.get(**k).is_some())) { return Err(format!("start.{}: only for a fresh match", k)); }
+    if !mid(v) {
+        for key in ["shop", "offer", "items", "command", "st", "deploy", "keep"] {
+            if v.get(key).is_some() { return Err(format!("start.{key}: requires mid=true")); }
+        }
+    }
     if let Some(s) = v.get("seed").and_then(|x| x.as_u64()) { reseed(g, s as u32); }
     let mut r = r;
     if let Some(n) = v.get("round").and_then(|x| x.as_i64()) {
         if !fresh && n != r { return Err(format!("start.round: the saved state is at round {}", r)); }
         if n < 1 || n > d.boss_round() { return Err(format!("start.round: 1–{}", d.boss_round())); }
-        r = n; g.preps_ended = n - 1; g.round = n - 1;
+        if fresh { r = n; g.preps_ended = n - 1; g.round = n - 1; }
     }
+    // ps_start_round rolls the shop. Set its level first, even when importing mid-prep.
+    if let Some(l) = v.get("level").and_then(|x| x.as_i64()) {
+        if l < 1 || l > d.max_shop_level() { return Err(format!("start.level: 1–{}", d.max_shop_level())); }
+        if g.shop.level != l {
+            g.shop.level = l;
+            g.shop.upgrade_price = d.upgrade_base(l).unwrap_or(0.0);
+            if !fresh && g.phase == Phase::Prep {
+                let (chess, items) = d.shop_slots(l);
+                g.shop.resize_slots(chess as usize, items as usize);
+            }
+        }
+    }
+    if mid(v) || (!fresh && o.keys().all(|k| matches!(k.as_str(), "round" | "seed"))) { return Ok(r); }
     let phase = std::mem::replace(&mut g.phase, Phase::Prep);
     let ready = std::mem::replace(&mut g.ready, false);
     if v.get("clear").and_then(|x| x.as_bool()) == Some(true) {
-        for uid in g.all_chess() { let _ = g.sell(uid); }
-        g.offers.clear(); g.hand = Default::default(); g.temp = vec![None; g.temp.len().min(TEMP_SIZE).max(TEMP_SIZE)]; g.temp_due.clear();
-        g.board = Board::default(); g.econ_links.clear(); g.layers.clear();
-        g.recompute();
+        clear(g);
     }
-    if let Some(l) = v.get("level").and_then(|x| x.as_i64()) {
-        if l < 1 || l > d.max_shop_level() { return Err(format!("start.level: 1–{}", d.max_shop_level())); }
-        g.shop.level = l; g.shop.upgrade_price = d.upgrade_base(l).unwrap_or(0.0);
+    side(g, d, v)?;
+    g.phase = phase; g.ready = ready;
+    g.recompute();
+    Ok(r)
+}
+
+/// "keep": the pieces fight round `round` on their recorded tiles (a tile refused is an error)
+pub fn keep(v: &Value) -> bool { v.get("keep").and_then(|x| x.as_bool()) == Some(true) }
+pub fn mid(v: &Value) -> bool { v.get("mid").and_then(|x| x.as_bool()) == Some(true) }
+
+fn clear(g: &mut Game) {
+    for uid in g.all_chess() { let _ = g.sell(uid); }
+    g.offers.clear(); g.hand = Default::default(); g.temp = vec![None; TEMP_SIZE]; g.temp_due.clear();
+    g.board = Board::default(); g.econ_links.clear(); g.layers.clear();
+    g.recompute();
+}
+
+/// "mid": the recorded moment, once the round's prep has begun. Returns (refreshes, buys, sells, steps) of the prep so far.
+pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> {
+    clear(g);
+    if let Some(n) = v.get("deploy").and_then(|x| x.as_i64()) { g.deploy_cap_min = g.deploy_cap_min.max(n); }
+    side(g, d, v)?;
+    for it in v.get("items").and_then(|x| x.as_array()).into_iter().flatten() {
+        let ii = it.as_str().and_then(|s| d.iid(s)).ok_or_else(|| format!("start.items: unknown {}", it))?;
+        g.acquire_item(ii, "start", true, true, false, false).ok_or_else(|| format!("start.items: {} cannot be gained", it))?;
     }
+    let piece = |x: &Value| -> Result<(Kind, u16, f64), String> {
+        let id = x.as_str().unwrap_or("");
+        let own = || g.diy.as_ref().and_then(|s| s.roster.iter().find(|p| s.cand(p).char_id == id).map(|p| p.base));
+        if let Some(c) = d.cid(id).or_else(own) { return Ok((Kind::Chess, c, d.ch(c).price.unwrap_or(0.0))); }
+        d.iid(id).map(|i| (Kind::Item, i, d.it(i).price.unwrap_or(0.0))).ok_or_else(|| format!("start: unknown piece {}", x))
+    };
+    let recorded_slots = v.get("shop").and_then(|sh| sh.get("slots")).and_then(Value::as_array);
+    if let Some(recorded) = recorded_slots {
+        let (chess, items) = d.shop_slots(g.shop.level);
+        g.shop.layout = Some((chess as usize, items as usize));
+        let mut slots = vec![];
+        for x in recorded {
+            if x.is_null() { slots.push(None); continue; }
+            let (kind, id, price) = piece(x.get("id").unwrap_or(&Value::Null))?;
+            let flag = |k: &str| x.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+            slots.push(Some(Slot { kind, id, base_price: num(x, "basePrice").unwrap_or(price), frozen: flag("frozen"), sold: flag("sold") }));
+        }
+        if slots.len() > (chess + items) as usize {
+            return Err(format!("start.shop: too many slots for level {}", g.shop.level));
+        }
+        slots.resize((chess + items) as usize, None);
+        g.shop.slots = slots;
+    }
+    if let Some(sh) = v.get("shop") {
+        g.shop.frozen = sh.get("frozen").and_then(|x| x.as_bool()).unwrap_or(false);
+        if recorded_slots.is_none() {
+            for slot in g.shop.slots.iter_mut().flatten() {
+                if !slot.sold { slot.frozen = g.shop.frozen; }
+            }
+        }
+        g.shop.free_refreshes = sh.get("freeRefreshes").and_then(|x| x.as_i64()).unwrap_or(0);
+        if let Some(x) = num(sh, "upgradePrice") { g.shop.upgrade_price = x; }
+    }
+    if let Some(a) = v.get("offer").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        let slots = a.iter().map(|x| piece(x).map(|(kind, id, _)| OfferSlot {
+            kind, id, price: 0.0, sold: false,
+        })).collect::<Result<Vec<_>, _>>()?;
+        g.offers.push(Offer {
+            tier: None, source: "start".into(), label: None, slots,
+            picks: None, taken: 0, due: g.preps_ended,
+        });
+    }
+    g.recompute();
+    if let Some(c) = v.get("command") {
+        crate::live::restore_command(g, c)?;
+        if c.get("effectId").and_then(Value::as_str).is_some() {
+            g.command_drafts.clear();
+        }
+    }
+    g.rc = RoundStats::default();
+    crate::live::restore_stats(g, &v["st"]);
+    let steps = v["st"]["steps"].as_i64().unwrap_or(0).max(0);
+    Ok([g.rc.refreshes, g.rc.buys, g.rc.sells, steps])
+}
+
+/// pieces, layers, funds, LP
+fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
     for (i, p) in v.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         let at = |e: String| format!("start.pieces[{}] {}: {}", i, id, e);
@@ -90,6 +218,8 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
         match p.get("at") {
             None | Some(Value::Null) => {}
             Some(Value::String(s)) if s == "hand" => {}
+            // a recorded tile may be closed on this field (leader rounds): any other then
+            Some(x) if x.is_array() && mid(v) && !keep(v) => if field(g, uid, x).is_err() { field(g, uid, &Value::Null).map_err(at)? },
             Some(x) if x == "field" || x.is_array() => field(g, uid, x).map_err(at)?,
             Some(x) => return Err(at(format!("at: {}", x))),
         }
@@ -104,7 +234,60 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
     }
     if let Some(x) = num(v, "funds") { g.funds = x; }
     if let Some(x) = num(v, "lp") { g.lp = x; }
-    g.phase = phase; g.ready = ready;
     g.recompute();
-    Ok(r)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::econ::{cands::Act, tokens::core_mask};
+    use crate::env::{run_game_seat, Cfg, Shared};
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct Probe<'d> {
+        origin: Option<RoundState<'d>>,
+        first: Option<Game<'d>>,
+    }
+
+    impl<'d> Seat<'d> for Probe<'d> {
+        fn round_start(&mut self, s: RoundState<'d>) { self.origin.get_or_insert(s); }
+
+        fn choose(&mut self, g: &Game<'d>, _: &str, _: Toks, cands: &[Cand]) -> usize {
+            self.first.get_or_insert_with(|| g.clone());
+            cands.iter().position(|c| c.act == Act::End).unwrap_or(0)
+        }
+    }
+
+    #[test]
+    #[ignore = "requires V3_1_1 data, econ tables and loadout"]
+    fn imported_prep_replay() {
+        let sh = Shared::load(None);
+        let cfg = Cfg { real: false, diy: false, teach: None, ..Cfg::from_env(false) };
+        let play = |seed, state, start| {
+            let mut probe = Probe::default();
+            let from = From { state, start: Some(start) };
+            run_game_seat(&sh, &cfg, seed, None, None, Some(&mut probe), Some(from));
+            (probe.origin.unwrap(), probe.first.unwrap())
+        };
+        for seed in [1, 2] {
+            let (origin, mut first) = play(seed, None, json!({
+                "round": 4, "mid": true, "keep": true, "level": 4, "disabled": ["yanShip"],
+                "shop": {"frozen": true},
+                "pieces": [{"id": "chess_char_4_03_a", "at": "field"}], "st": {"refreshes": 3}
+            }));
+            assert_eq!(core_mask(&first), 0b11_1111_1110);
+            assert_eq!(first.shop.layout, Some((5, 1)));
+            assert_eq!(first.shop.slots.len(), 6);
+            assert!(first.shop.slots[..5].iter().all(|s| s.as_ref().unwrap().kind == Kind::Chess));
+            assert_eq!(first.shop.slots[5].as_ref().unwrap().kind, Kind::Item);
+
+            let (_, mut loaded) = play(seed, Some(origin), json!({"seed": 7}));
+            reseed(&mut first, 7);
+            assert_eq!(loaded.state_json(&sh.tabs), first.state_json(&sh.tabs));
+            first.ps_end_prep();
+            assert_eq!(first.shop.slots.iter().flatten().count(), 6);
+        }
+    }
 }
