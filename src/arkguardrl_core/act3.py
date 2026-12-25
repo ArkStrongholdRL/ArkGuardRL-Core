@@ -35,6 +35,7 @@ def load(data):
         'ECON_NO_ITEM_SELL': '1', 'ECON_OFFER_WAIT': '1', 'ECON_ITEM_DESTROY': '0', 'ECON_OFFER_FEAT': '1', 'ECON_MERGE_FEAT': '1',
         'SH_MAP_FEAT': '1', 'SH_BOSSES': '1', 'SH_ITEM_ROW': '1', 'SH_COCOON_FIX': '1', 'SH_NO_AUTOSELL': '1',
         'SH_OFFER_LOCK': '1', 'SH_LIVE_LAYERS': 'all', 'SH_REAL_FIXES': 'all,-solomove',
+        'SH_SOLO_MOVE': 'training',
         'SH_EQUIP_BAN': 'chess_item_5_06:chess_', 'SH_DETAIL': '1',
     })
     from . import _act3

@@ -52,7 +52,9 @@ cargo test --locked -p stronghold_rs --lib garrison_audit -- --nocapture
 | `fixedstep` | 用 2⁻³² 秒为单位表示步长。 |
 | `solomove` | 单人规程 20 使用记录的敌方效果时，按「急行军」修正移速。 |
 
-Python 的 [load()](../src/arkguardrl_core/act3.py) 会重新设置环境，沿用训练配置 `SH_REAL_FIXES=all,-solomove`，保留表内移速和真机时钟。直接调用普通 Rust 构建可用 `SH_SOLO_MOVE=0` 或 `1` 单独控制移速。换表时一起记录 `SH_DATA_DIR`、`SH_SIMDATA` 与 `SH_ENEMY_BUFFS` 的来源，同一版本号下的移速配置也可能不同。
+Python 的 [load()](../src/arkguardrl_core/act3.py) 使用 `SH_REAL_FIXES=all,-solomove` 和 `SH_SOLO_MOVE=training`。训练补丁只在数据版本为 V3_1_1、单人规程 20 第 3–15 回合把基础移速倍率 1.0 调为 1.3。已有的 1.3 和其他自定义倍率保持原值。波次、首领战中途召唤和布阵估算共用此规则，真机时钟独立控制。
+
+普通 Rust 构建还可选 `SH_SOLO_MOVE=0` 沿用表内移速，或 `1` 按记录的敌方效果校准。换表时一起记录 `SH_DATA_DIR`、`SH_SIMDATA` 与 `SH_ENEMY_BUFFS` 的来源。同一版本的波次表和首领召唤表可能来自不同数据包。
 
 ## JS 逐步对拍
 

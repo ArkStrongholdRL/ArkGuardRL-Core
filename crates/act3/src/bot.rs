@@ -12,7 +12,7 @@ const BOSS_DWELL: f64 = 30.0; const LEADER_WEIGHT: f64 = 10.0; const LEADER_HP: 
 const BOSS_MID_COL: f64 = 10.0;
 static EMPTY_OBJ: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(serde_json::Map::new);
 const HOVER: [&str; 2] = ["enemy_2025_syufo", "enemy_10045_parrot"];
-/// Solo 规程20 HP follows upstream 9c69c82b. Speed follows the battle table.
+/// Reference bot HP by round. Movement follows the same training patch as wave generation.
 const R111_SINGLE20_HP: [f64; 15] = [
     1.2, 1.44, 1.44, 1.728, 2.0736, 2.48832, 2.985984, 2.985984,
     3.73248, 4.6656, 5.59872, 6.718464, 7.726234, 8.885169, 9.595982,
@@ -21,6 +21,7 @@ fn bot_scale(d: &Data, round: i64) -> (f64, f64) {
     let e = d.mode.get("enemyScale").and_then(|x| x.get(round.to_string())).filter(|x| x.is_object());
     let hp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("hp"), 1.0))).unwrap_or(1.0);
     let sp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("speed"), 1.0))).unwrap_or(1.0);
+    let sp = crate::realfix::timing::training_speed(d, round, sp);
     if d.mode_id == "mode_single_20" && (1..=15).contains(&round) { return (R111_SINGLE20_HP[(round - 1) as usize], sp); }
     (hp, sp)
 }

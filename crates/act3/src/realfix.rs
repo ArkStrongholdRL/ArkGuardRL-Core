@@ -84,6 +84,7 @@ crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
     /// Restrict the Arcane rider to HP damage, excluding elemental gauge gain.
     ARCANEHP = 30 => "arcanehp";
     /// Solo waves and mid-fight summons (leaders included) under SH_ENEMY_BUFFS: no ×1.3 move speed from round 3 unless the round's real effect list holds 急行军.
+    /// SH_SOLO_MOVE=training instead preserves the V3_1_1 solo-20 training speed, independent of the base table.
     SOLOMOVE = 31 => "solomove";
     /// Use the normal ranged selector for 鸿雪, including her S2.
     SNOWTARGET = 32 => "snowtarget";
@@ -119,24 +120,30 @@ fn mask() -> u64 {
     *MASK.get_or_init(|| GROUP.parse(&std::env::var(GROUP.variable).unwrap_or_default()))
 }
 
-// The movement override is evaluated only when building the wave. Other rules
-// are constants in the standard engine, including inside the per-frame loop.
-#[cfg(not(feature = "audit-switches"))]
-fn solo_move() -> bool {
-    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| match std::env::var("SH_SOLO_MOVE").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        Ok(_) => panic!("SH_SOLO_MOVE expects 0 or 1"),
-        Err(_) => {
-            // Keep the explicit -solomove opt-out of older launch scripts.
-            let v = std::env::var("SH_REAL_FIXES").unwrap_or_default();
-            v.split(',')
-                .map(str::trim)
-                .rev()
-                .find(|s| matches!(*s, "all" | "solomove" | "-solomove"))
-                != Some("-solomove")
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SoloMove { Table, Recorded, Training }
+
+fn solo_move() -> SoloMove {
+    static VALUE: std::sync::OnceLock<SoloMove> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        let choice = std::env::var("SH_SOLO_MOVE").ok();
+        if choice.as_deref() == Some("training") { return SoloMove::Training; }
+        #[cfg(feature = "audit-switches")]
+        let recorded = mask() & SOLOMOVE != 0;
+        #[cfg(not(feature = "audit-switches"))]
+        let recorded = match choice.as_deref() {
+            Some("0") => false,
+            Some("1") => true,
+            Some(_) => panic!("SH_SOLO_MOVE expects 0, 1 or training"),
+            None => {
+                // Preserve the explicit -solomove opt-out of older launch scripts.
+                let v = std::env::var("SH_REAL_FIXES").unwrap_or_default();
+                v.split(',').map(str::trim).rev()
+                    .find(|s| matches!(*s, "all" | "solomove" | "-solomove"))
+                    != Some("-solomove")
+            }
+        };
+        if recorded { SoloMove::Recorded } else { SoloMove::Table }
     })
 }
 
@@ -144,13 +151,10 @@ fn solo_move() -> bool {
 #[inline]
 pub fn on(bit: u64) -> bool {
     #[cfg(feature = "audit-switches")]
-    {
-        mask() & bit != 0
-    }
+    let enabled = mask();
     #[cfg(not(feature = "audit-switches"))]
-    {
-        bit & (ALL & !SOLOMOVE) != 0 || (bit & SOLOMOVE != 0 && solo_move())
-    }
+    let enabled = ALL;
+    bit & (enabled & !SOLOMOVE) != 0 || (bit & SOLOMOVE != 0 && solo_move() == SoloMove::Recorded)
 }
 
 /// SH_REAL_TRACE=<file> (verification only): the call sites of these fixes append one JSON line per event (both with the fix on
