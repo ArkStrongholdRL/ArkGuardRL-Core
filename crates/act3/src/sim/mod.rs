@@ -8,6 +8,7 @@ pub mod mem;
 pub mod status;
 pub mod deploy;
 pub mod spawns;
+pub(crate) mod enemy_schedule;
 pub(crate) mod enemy_stats;
 pub mod lifecycle;
 pub mod ai;

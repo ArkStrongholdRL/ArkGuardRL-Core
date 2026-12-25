@@ -1,9 +1,14 @@
 //! JS-style reading of the JSON data (serde_json::Value with preserve_order): own-property lookups, the JS key order of
 //! `Object.keys` (array-index keys ascending first, then the rest in insertion order), and the small coercions the remake
 //! uses everywhere (numOr, posIntOr, Number.isInteger, truthiness).
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 pub type Obj = Map<String, Value>;
+
+/// a JS number as JSON: integral values as integers (JSON.stringify prints 24, not 24.0)
+pub fn jn(x: f64) -> Value {
+    if x.is_finite() && x.fract() == 0.0 && x.abs() < 9007199254740992.0 { json!(x as i64) } else if x.is_finite() { json!(x) } else { Value::Null }
+}
 
 /// A canonical array index ("0", "1", … < 2^32 − 1) — these come first in JS property order.
 pub fn is_index_key(k: &str) -> bool {

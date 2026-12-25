@@ -1,5 +1,7 @@
 //! Ordered processing of the training effect schedule, shared by waves and summons.
-use serde_json::Value;
+use super::enemy_schedule::{listed_effect, motion_enabled, real_effect_list};
+use crate::jsv::jn;
+use serde_json::{Map, Value};
 
 pub(crate) fn excludes(buff: &Value, key: &str) -> bool {
     !key.is_empty()
@@ -23,7 +25,7 @@ enum Buff {
 
 fn visit(effects: &Value, ids: &[String], key: &str, mut apply: impl FnMut(Buff)) {
     for id in ids {
-        let rec = crate::teach::listed_effect(id)
+        let rec = listed_effect(id)
             .or_else(|| effects.get(id.as_str()))
             .unwrap_or_else(|| panic!("SH_ENEMY_BUFFS: unknown effect {}", id));
         for buff in rec
@@ -87,6 +89,31 @@ pub(crate) fn motion(effects: &Value, ids: &[String], key: &str) -> (f64, f64) {
         Buff::Mul(..) => {}
     });
     out
+}
+
+/// (speedMul, aspdAdd) of enemy `key` in round r from the listed effects; None unless the buff file says `"motion": "effects"`.
+/// Solo with solomove off keeps the table's move speed (None in the pair): the ×1.3 from R3 that training uses.
+pub fn real_motion(effs: &Value, mode: &str, r: i64, key: &str) -> Option<(Option<f64>, f64)> {
+    let list = real_effect_list(r)?;
+    if !motion_enabled() {
+        return None;
+    }
+    let (speed, aspd) = motion(effs, list, key);
+    Some((
+        (mode != "mode_single_20" || crate::realfix::on(crate::realfix::SOLOMOVE)).then_some(speed),
+        aspd,
+    ))
+}
+/// speedMul / aspdAdd written over a round's own (an absent aspdAdd is 0)
+pub fn set_motion(m: &mut Map<String, Value>, (speed, aspd): (Option<f64>, f64)) {
+    if let Some(s) = speed {
+        m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, s)));
+    }
+    if aspd != 0.0 {
+        m.insert("aspdAdd".into(), jn(aspd));
+    } else {
+        m.remove("aspdAdd");
+    }
 }
 
 /// Quantize the result of each multiplication at the integer attribute boundary.

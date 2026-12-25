@@ -65,11 +65,11 @@ pub fn spawn_children(b: &mut Battle, parent: UId, key: &str, n: f64, o: ChildOp
     out
 }
 /// SH_REAL_FIXES=childexcl: a child's HP / ATK multipliers from the round's real effects minus those whose enemy_exclude names
-/// the child's key (teach.rs real_mul for the battle's data), in place of the parent's. supplyHpMul goes (the real product already
+/// the child's key (using the battle's effect data), in place of the parent's. supplyHpMul goes (the real product already
 /// holds 补给线 when it applies), and so does the remake's roundEnemyExcludeEffect, whose other effect — no round speed / attack
 /// speed for an excluded key — is kept by hand. Nothing changes without SH_ENEMY_BUFFS.
 fn child_own_mods(b: &Battle, key: &str, mods: &mut Value) {
-    let list = match crate::teach::real_effect_list(b.round) { Some(l) => l, None => return };
+    let list = match crate::sim::enemy_schedule::real_effect_list(b.round) { Some(l) => l, None => return };
     let Some(effs) = b.data.raw.get("game").and_then(|g| g.get("effects")) else { return };
     let (hp, atk) = crate::sim::enemy_stats::product(effs, list, key);
     if !mods.is_object() { *mods = json!({}); }
@@ -79,7 +79,7 @@ fn child_own_mods(b: &Battle, key: &str, mods: &mut Value) {
     m.remove("roundEnemyExcludeEffect"); m.remove("supplyHpMul");
     if round_excluded { m.remove("speedMul"); m.remove("aspdAdd"); }
     m.insert("hpMul".into(), json!(hp)); m.insert("atkMul".into(), json!(atk));
-    if let Some(mo) = crate::teach::real_motion(effs, b.mode_id.as_deref().unwrap_or(""), b.round, key) { crate::teach::set_motion(m, mo); }
+    if let Some(mo) = crate::sim::enemy_stats::real_motion(effs, b.mode_id.as_deref().unwrap_or(""), b.round, key) { crate::sim::enemy_stats::set_motion(m, mo); }
 }
 /// setHits(e, n): a 频次 unit's hits (maxHp := hits, full)
 pub fn set_hits(b: &mut Battle, e: UId, n: f64) {
