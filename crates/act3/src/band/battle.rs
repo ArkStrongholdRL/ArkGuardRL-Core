@@ -8,6 +8,7 @@ use crate::sim::{Battle, MAX_ALIVE_ENEMIES};
 use crate::teach::SeatTables;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+
 fn value_number(value: Option<&Value>, default: f64) -> f64 {
     match value {
         Some(Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()).unwrap_or(default),
@@ -143,29 +144,32 @@ pub(crate) fn apply_input(
                         }
                     }
                 }
-                _ => {}
-            }
-            if registry::mark(buff) == Some(Mark::Buff)
-                && super::Params(buff).text("key") == Some("act3autochess_band22_buff")
-            {
-                let Some(i) = target else { continue };
-                let u = &units[i];
-                let (Some(r), Some(c)) = (u["row"].as_i64(), u["col"].as_i64()) else {
-                    continue;
-                };
-                let tile = (r as i32, c as i32);
-                let map =
-                    crate::board::build_deploy_map(g.d, g.stage_id.as_deref(), g.deploy_field_of());
-                let Some(piece) = g.hand.iter().rev().flatten().find(|p| {
-                    p.kind == Kind::Chess && g.legal_on_map(&map, p, tile.0, tile.1, None)
-                }) else {
-                    continue;
-                };
-                let mut reserve = crate::teach::chess_unit(g, seat, piece, tile);
-                reserve["dir"] = u["dir"].clone();
-                reserve["commandReserveFor"] = u["uid"].clone();
-                reserve.as_object_mut().unwrap().remove("itemProgress");
-                reserves.push(reserve);
+                Some(Mark::Buff)
+                    if super::Params(buff).text("key") == Some("act3autochess_band22_buff") =>
+                {
+                    let Some(i) = target else { continue };
+                    let u = &units[i];
+                    let (Some(r), Some(c)) = (u["row"].as_i64(), u["col"].as_i64()) else {
+                        continue;
+                    };
+                    let tile = (r as i32, c as i32);
+                    let map = crate::board::build_deploy_map(
+                        g.d,
+                        g.stage_id.as_deref(),
+                        g.deploy_field_of(),
+                    );
+                    let Some(piece) = g.hand.iter().rev().flatten().find(|p| {
+                        p.kind == Kind::Chess && g.legal_on_map(&map, p, tile.0, tile.1, None)
+                    }) else {
+                        continue;
+                    };
+                    let mut reserve = crate::teach::chess_unit(g, seat, piece, tile);
+                    reserve["dir"] = u["dir"].clone();
+                    reserve["commandReserveFor"] = u["uid"].clone();
+                    reserve.as_object_mut().unwrap().remove("itemProgress");
+                    reserves.push(reserve);
+                }
+                Some(Mark::Buff) | None => {}
             }
         }
     }
