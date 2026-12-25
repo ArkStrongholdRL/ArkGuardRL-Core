@@ -748,32 +748,9 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
             } else { fails += 1; if fails > 12 { break; } }
             if cfg.trace { tr.push(json!({"ev": "act", "r": r, "ok": ok, "kind": act.kind()}).to_string()); }
         }
-        // layoutOnly
-        let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
         // start.keep: the recorded layout fights this round as it stands
         let keep = matches!(entry, RoundEntry::ImportedPrep { keep_layout: true });
-        if keep { g.auto_links(&sh.gains); }
-        if !chosen.is_empty() && !keep {
-            let plan = match replay { Some(rp) if rp.use_layouts => rp.layouts.get(layout_n).cloned().unwrap_or_default(), _ => g.plan_layout(&chosen) };
-            layout_n += 1;
-            let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
-            for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
-            for _pass in 0..3 {
-                let mut moved = false;
-                for p in &chosen {
-                    let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
-                    let loc = match g.find(p.uid) { Some(l) => l, None => continue };
-                    let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
-                    if loc == Loc::Board(k) && cur_dir == dir { continue; }
-                    if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
-                }
-                if !moved { break; }
-            }
-            for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
-            g.auto_links(&sh.gains);
-            g.place_links(&sh.gains);
-            if cfg.trace { tr.push(json!({"ev": "layout", "r": r, "plan": plan.iter().map(|x| json!([x.0, key_str(x.1)])).collect::<Vec<_>>(), "dirs": plan.iter().map(|x| json!([x.0, x.2.as_str()])).collect::<Vec<_>>(), "st": g.state_json(&sh.tabs)}).to_string()); }
-        }
+        builtin_layout(&mut g, sh, replay, &mut layout_n, keep, cfg.trace, &mut tr);
         // prepEnd
         if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
         g.bot_resolve_temp();
@@ -1092,6 +1069,35 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         Value::Object(o)
     });
     GameOut { seed, hard_ban, rounds: g.round, scores, err, bounty: g.econ_bounty, steps, trace: tr, obs_dim, pdata, lp_track, teach, fin: fin_json, score_cut, real: real_json, r_real, diy, band: g.band_id.clone().unwrap_or_default(), branches, detail: det }
+}
+
+/// The initial layout and links precede prep-end inventory changes and the optional placement policy.
+fn builtin_layout(g: &mut Game, sh: &Shared, replay: Option<&Replay>, layout_n: &mut usize,
+                  keep: bool, trace: bool, tr: &mut Vec<String>) {
+    let r = g.round;
+    let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
+    if keep { g.auto_links(&sh.gains); }
+    if !chosen.is_empty() && !keep {
+        let plan = match replay { Some(rp) if rp.use_layouts => rp.layouts.get(*layout_n).cloned().unwrap_or_default(), _ => g.plan_layout(&chosen) };
+        *layout_n += 1;
+        let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
+        for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
+        for _pass in 0..3 {
+            let mut moved = false;
+            for p in &chosen {
+                let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
+                let loc = match g.find(p.uid) { Some(l) => l, None => continue };
+                let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
+                if loc == Loc::Board(k) && cur_dir == dir { continue; }
+                if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
+            }
+            if !moved { break; }
+        }
+        for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
+        g.auto_links(&sh.gains);
+        g.place_links(&sh.gains);
+        if trace { tr.push(json!({"ev": "layout", "r": r, "plan": plan.iter().map(|x| json!([x.0, key_str(x.1)])).collect::<Vec<_>>(), "dirs": plan.iter().map(|x| json!([x.0, x.2.as_str()])).collect::<Vec<_>>(), "st": g.state_json(&sh.tabs)}).to_string()); }
+    }
 }
 
 pub(crate) fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }

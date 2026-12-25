@@ -23,6 +23,7 @@ pub mod sim;
 pub mod botsell;
 pub mod env;
 pub mod seat;
+pub mod placement;
 pub mod live;
 pub mod coop;
 pub mod genobj;

@@ -922,7 +922,7 @@ impl SimCtx {
 fn sum_obj(v: Option<&Value>) -> f64 { v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0) }
 pub fn plan_out(plan: &Plan) -> Value { Value::Array(plan.iter().map(|(u, k, d)| json!([u, key_str(*k), d.as_str()])).collect()) }
 /// boardPlan(ps): the board in insertion order
-fn board_plan(g: &Game) -> Plan { g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() }
+pub(crate) fn board_plan(g: &Game) -> Plan { g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() }
 
 pub struct Teacher { pub cfg: TeachCfg, pub battles: Vec<TeachBattle>, pub keep_battles: bool }
 
@@ -1552,7 +1552,7 @@ fn score_sync(port: u16, body: &str) -> Result<Vec<f64>, String> {
 }
 
 /// sigOf(plan): the layout's signature (sorted `uid@r,c:dir`)
-fn sig_of(plan: &Plan) -> String {
+pub(crate) fn sig_of(plan: &Plan) -> String {
     let mut v: Vec<String> = plan.iter().map(|(u, k, d)| format!("{}@{}:{}", u, key_str(*k), d.as_str())).collect();
     v.sort();
     v.join(" ")
@@ -1690,7 +1690,10 @@ fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
     if normal { crate::gen::rs_normal().or_else(crate::gen::rs) } else { crate::gen::rs() }
 }
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
-    let m = gen_model(g);
+    post_generator(gen_model(g), g.seed, gc, body)
+}
+
+fn post_generator(m: Option<&crate::gen::GenRs>, seed: u32, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     if let Some(m) = m {
         match m.respond(body) {
             Ok(v) => return Ok((200, String::new(), Some(v))),
@@ -1698,7 +1701,7 @@ fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<
             Err(_) => {}
         }
     }
-    let port = gc.ports[(g.seed as usize) % gc.ports.len()];
+    let port = gc.ports[(seed as usize) % gc.ports.len()];
     let (status, out) = post_sync(port, &body.to_string(), "gen")?;
     let r = serde_json::from_str(&out).ok();
     Ok((status, out, r))
@@ -1744,82 +1747,78 @@ pub fn gen_check(g: &mut Game, plan: &[Value]) -> Option<String> {
     None
 }
 
-/// genPick(m, ps, W.gen): the server's layout, checked and applied (a failure keeps / puts back the built-in layout) →
-/// Ok(Some(real.picks entry [round, changed, applied, v5r gain, mode, src, fallback])); Ok(None): nothing fielded
+/// The compatibility path for command-line environments. Explicit providers need no process globals.
 pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
-    if (!boss && g.wave.is_none()) || g.board.v.is_empty() { return Ok(None); }
-    if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return Ok(None); }
-    let wave = if boss {
-        let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
-        let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-        boss_wave(g.d, &g.setup, g.round, &bid)
-    } else { normal_wave(g.d, &g.setup, g.round) };
-    let st = state_of(g, &wave, boss);
-    let start = board_plan(g);
-    // the request's sampling stream: per match seed and round (the Hidden Core's prep has its own round)
-    let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let mut body = json!({ "state": st, "seed": seed });
-    if let Some(m) = &gc.mode { body["mode"] = json!(m); }
-    if let Some(k) = gc.k { body["K"] = jn(k); }
-    // ECON_GEN_SCORER=<bundle> (2026-12-13, placement plan; stronghold-rl serve_gen.py mode a with --a-leader greedy): at a
-    // normal prep the scorer picks among the built-in layout, the generator's greedy and ECON_GEN_SCORER_K (16) of its samples —
-    // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
-    // the greedy layout
-    // ECON_GEN_SCORER_LEADER=1 (2026-12-14): the scorer picks at leader preps too (its leader head, objective_b; the argmax, no gate)
-    let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
-    if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(scorer_k()); body["plans"] = json!(true); }
-    // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
-    // fields them (not with the scorer's candidate pick: the scorer has no summon input)
-    if scorer.is_none() && gen_model(g).map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = summon_info(g); }
-    let (status, out, r) = gen_post(g, gc, &body)?;
-    let mut plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
-        Some(p) => p.clone(),
-        None => return Err(format!("gen: {}", out.chars().take(200).collect::<String>())),
-    };
-    let r = r.unwrap();
-    let mut picked: Option<(f64, String)> = None;
-    if let (Some(sc), Some(cands)) = (scorer, r.get("plans").and_then(|p| p.as_array())) {
-        let gm = crate::gen::rs_normal().or_else(crate::gen::rs).ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
-        let plans: Vec<Vec<Value>> = cands.iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect();
-        let h = sc.heads(gm, &body["state"], &plans)?;
-        let v: Vec<f32> = if boss { h.iter().map(|x| sc.objective_b(&x.1)).collect() }
-            else { h.iter().zip(&plans).map(|(x, p)| sc.objective(&x.0, plan_of_json(&Value::Array(p.clone())).map(|pl| prep_positional(g, &pl)).unwrap_or(0.0))).collect() };
-        let mut k = 0;
-        for i in 1..v.len() { if v[i] > v[k] { k = i; } }
-        if !boss && (v[k] - v[0]) as f64 <= scorer_gate() { k = 0; }
-        if !plans.is_empty() { plan = plans[k].clone(); picked = Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))); }
+    crate::placement::decide(g, &mut Generator::legacy(gc, g.wave.is_none()))
+}
+
+pub struct Generator<'a> {
+    cfg: &'a GenCfg,
+    model: Option<&'a crate::gen::GenRs>,
+    scoring_model: Option<&'a crate::gen::GenRs>,
+    scorer: Option<&'a crate::gen::ScorerRs>,
+    samples: f64,
+    gate: f64,
+}
+
+impl<'a> Generator<'a> {
+    pub fn legacy(cfg: &'a GenCfg, boss: bool) -> Self {
+        let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
+        let model = if boss { crate::gen::rs() } else { crate::gen::rs_normal().or_else(crate::gen::rs) };
+        let scoring_model = scorer.and_then(|_| crate::gen::rs_normal().or_else(crate::gen::rs));
+        Self { cfg, model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() }
     }
-    let sig = |p: &[Value]| -> String {
-        let mut v: Vec<String> = p.iter().map(|e| { let a = e.as_array().cloned().unwrap_or_default(); let f = |i: usize| a.get(i).map(js_str).unwrap_or_else(|| "undefined".into()); format!("{}@{}:{}", f(0), f(1), f(2)) }).collect();
-        v.sort(); v.join(" ")
-    };
-    let changed = sig(&plan) != sig_of(&start);
-    let truthy = |v: Option<&Value>| v.filter(|x| jsv::truthy(Some(x))).cloned();
-    let mut ok = false;
-    let mut fb: Value = truthy(r.get("fallback")).unwrap_or(Value::Null);
-    // a layout that fields / returns summons is played on a copy with the game's own moves (realize_plan: its legality check and
-    // its application at once); the copy replaces the game only when every row stands
-    let sm_plan = if changed { plan_of_json(&Value::Array(plan.clone())).filter(|pl| summon_change(g, pl)) } else { None };
-    if let Some(pl) = sm_plan {
-        let mut c = g.clone();
-        match realize_plan(&mut c, &pl) { Ok(_) => { *g = c; ok = true; } Err(bad) => fb = json!(format!("illegal: {}", bad)) }
-    } else if changed {
-        match gen_check(g, &plan) {
-            Some(bad) => fb = json!(format!("illegal: {}", bad)),
-            None => {
-                ok = apply_plan(g, &Value::Array(plan.clone()), 8);
-                if !ok { fb = json!(if apply_plan(g, &plan_out(&start), 8) { "apply" } else { "apply, restore failed" }); }
-            }
+
+    pub fn native(cfg: &'a GenCfg, model: &'a crate::gen::GenRs, scorer: Option<&'a crate::gen::ScorerRs>) -> Self {
+        Self { cfg, model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 }
+    }
+}
+
+impl crate::placement::PlacementProvider for Generator<'_> {
+    fn propose(&mut self, request: crate::placement::Request<'_>) -> Result<crate::placement::Proposal, String> {
+        let gc = self.cfg;
+        let boss = request.boss;
+        let mut body = json!({ "state": request.state, "seed": request.seed });
+        if let Some(m) = &gc.mode { body["mode"] = json!(m); }
+        if let Some(k) = gc.k { body["K"] = jn(k); }
+        // ECON_GEN_SCORER=<bundle> (2026-12-13, placement plan; stronghold-rl serve_gen.py mode a with --a-leader greedy): at a
+        // normal prep the scorer picks among the built-in layout, the generator's greedy and ECON_GEN_SCORER_K (16) of its samples —
+        // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
+        // the greedy layout
+        // ECON_GEN_SCORER_LEADER=1 (2026-12-14): the scorer picks at leader preps too (its leader head, objective_b; the argmax, no gate)
+        let scorer = self.scorer;
+        if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(self.samples); body["plans"] = json!(true); }
+        // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
+        // fields them (not with the scorer's candidate pick: the scorer has no summon input)
+        if scorer.is_none() && self.model.map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = request.summons; }
+        let (status, out, r) = post_generator(self.model, request.game_seed, gc, &body)?;
+        let mut plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
+            Some(p) => p.clone(),
+            None => return Err(format!("gen: {}", out.chars().take(200).collect::<String>())),
+        };
+        let r = r.unwrap();
+        let mut picked: Option<(f64, String)> = None;
+        if let (Some(sc), Some(cands)) = (scorer, r.get("plans").and_then(|p| p.as_array())) {
+            let gm = self.scoring_model.ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
+            let plans: Vec<Vec<Value>> = cands.iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect();
+            if plans.is_empty() { return Err("empty generator candidates".into()); }
+            let h = sc.heads(gm, &body["state"], &plans)?;
+            let v: Vec<f32> = if boss { h.iter().map(|x| sc.objective_b(&x.1)).collect() }
+                else { h.iter().zip(&plans).map(|(x, p)| sc.objective(&x.0, plan_of_json(&Value::Array(p.clone())).map(|pl| (request.positional)(&pl)).unwrap_or(0.0))).collect() };
+            let mut k = 0;
+            for i in 1..v.len() { if v[i] > v[k] { k = i; } }
+            if !boss && (v[k] - v[0]) as f64 <= self.gate { k = 0; }
+            if !plans.is_empty() { plan = plans[k].clone(); picked = Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))); }
         }
+        let truthy = |v: Option<&Value>| v.filter(|x| jsv::truthy(Some(x))).cloned();
+        let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
+        let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
+        let src = match &picked { Some((_, s)) => json!(s), None => truthy(r.get("src")).unwrap_or(Value::Null) };
+        Ok(crate::placement::Proposal {
+            plan: crate::placement::parse_plan(&Value::Array(plan))?,
+            gain, mode, source: src, fallback: truthy(r.get("fallback")).unwrap_or(Value::Null),
+        })
     }
-    let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
-    let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
-    let src = match &picked { Some((_, s)) => json!(s), None => truthy(r.get("src")).unwrap_or(Value::Null) };
-    let mut rec = json!([g.round, if changed { 1 } else { 0 }, if ok { 1 } else { 0 }, gain, mode, src, fb]);
-    // SH_PLANS=1 (the remake replay, stronghold-rl demo/rl_strategy.mjs RL_REPLAY): the generator's plan as it came, 8th element
-    if std::env::var("SH_PLANS").map(|v| v == "1").unwrap_or(false) { if let Some(a) = rec.as_array_mut() { a.push(Value::Array(plan)); a.push(json!(g.board.v.iter().filter(|x| x.1.kind == Kind::Token).count())); } }   // + the summons on the board after it
-    Ok(Some(rec))
 }
 
 fn scorer_leader() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_LEADER").map(|v| v == "1").unwrap_or(false)) }
