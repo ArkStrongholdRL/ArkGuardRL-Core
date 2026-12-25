@@ -9,6 +9,8 @@ use serde_json::{json, Map, Value};
 
 // Preserve the public paths used by economy and replay callers.
 pub use crate::jsv::jn;
+pub use crate::realfix::timing::boss_time_scale;
+use crate::realfix::timing::recorded_speed;
 pub use crate::sim::enemy_schedule::{listed_effect, real_effect_list, BlendGuard};
 pub use crate::sim::enemy_stats::{real_motion, set_motion};
 use crate::sim::enemy_schedule::{blend_cfg, hard_buffs, HardGuard};
@@ -53,31 +55,13 @@ pub(crate) fn step_leader_candidate(b: &mut crate::sim::Battle, remaining: impl 
     ticks
 }
 
-/// the solo leader fight's clock: game seconds per real second (bossRules.timeScale, the remake's 2×; SH_REAL_FIXES=bossclock:
-/// realfix::BOSS_CLOCK_SCALE, measured on live captures — see realfix.rs). run_final and eval_boss read it.
-pub fn boss_time_scale(br: &Value, solo: bool) -> f64 {
-    boss_time_scale_for(br, solo && crate::realfix::on(crate::realfix::BOSSCLOCK))
-}
-fn boss_time_scale_for(br: &Value, fix: bool) -> f64 { if fix { crate::realfix::BOSS_CLOCK_SCALE } else { br["timeScale"].as_f64().filter(|x| *x > 0.0).unwrap_or(2.0) } }
-#[cfg(test)]
-mod boss_clock_tests {
-    #[test]
-    fn clock_scale_off_is_data_on_is_measured() {
-        let br = serde_json::json!({ "timeScale": 2 });
-        assert_eq!(super::boss_time_scale_for(&br, false), 2.0);
-        assert_eq!(super::boss_time_scale_for(&br, true), 1.5);
-        // The countdown and step switches are independent. 120 real seconds × 1.5 = 180 simulated seconds.
-        assert_eq!((120.0 * super::boss_time_scale_for(&br, true) / crate::sim::TICK).round(), 5400.0);
-        assert_eq!((120.0 * super::boss_time_scale_for(&br, true) / crate::sim::BOSS_TICK).round(), 3600.0);
-    }
-}
 /// a leader field's flags.enemyScale (bossRules, the round's scale for mid-fight summons) under SH_ENEMY_BUFFS
 pub fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
     let base = br["enemyScale"][r.to_string()].clone();
     match real_mul(d, r, "") {
         Some((hp, atk)) => {
             let table = base.get("speedMul").and_then(Value::as_f64).unwrap_or(1.0);
-            let speed = recorded_speed(&d.mode_id, has_march(r), table, crate::realfix::on(crate::realfix::SOLOMOVE));
+            let speed = recorded_speed(&d.mode_id, has_march(r), table);
             let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": speed });
             if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(v.as_object_mut().unwrap(), mo); }
             // SH_REAL_FIXES=summonexcl: `byKey` = the multipliers of every key some listed effect excludes (real_mul with that key),
@@ -112,24 +96,8 @@ fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
     out
 }
 
-// SH_REAL_FIXES=solomove: the mode table's ×1.3 from round 3 stands for 急行军 (aceffect_enemy_1). Where the round's
-// real effect list (SH_ENEMY_BUFFS) does not hold it, wave spawns and mid-fight summons, leaders included, walk at
-// their base speed; in a recorded real round an unblocked enemy walked ~2.8 tiles in 8 game seconds.
 fn has_march(r: i64) -> bool {
     real_effect_list(r).is_some_and(|ids| ids.iter().any(|id| id == "aceffect_enemy_1"))
-}
-fn recorded_speed(mode: &str, march: bool, table: f64, fix: bool) -> f64 {
-    if fix && mode == "mode_single_20" && !march && table == 1.3 { 1.0 } else { table }
-}
-
-#[test]
-fn recorded_speed_only_removes_solo_bonus_without_march() {
-    assert_eq!(recorded_speed("mode_single_20", false, 1.3, true), 1.0);
-    assert_eq!(recorded_speed("mode_single_20", true, 1.3, true), 1.3);
-    assert_eq!(recorded_speed("mode_multi_abyss", false, 1.3, true), 1.3);
-    assert_eq!(recorded_speed("mode_single_20", false, 1.3, false), 1.3);
-    assert_eq!(recorded_speed("mode_single_20", false, 1.0, true), 1.0);
-    assert_eq!(recorded_speed("mode_single_20", false, 1.15, true), 1.15);
 }
 
 /// gamedata baseEnemyScale(r): { hpMul, atkMul, speedMul, supplyHpMul?, aspdAdd? (≠ 0), roundEnemyExcludeEffect? } (0.4.1)
@@ -141,7 +109,7 @@ fn enemy_scale(d: &Data, r: i64) -> Map<String, Value> {
     // SH_ENEMY_BUFFS: per-enemy HP and ATK are applied in real_override.
     if let Some((hp, atk)) = real_mul(d, r, "") {
         m.insert("hpMul".into(), jn(hp)); m.insert("atkMul".into(), jn(atk));
-        let speed = recorded_speed(&d.mode_id, has_march(r), n("speed"), crate::realfix::on(crate::realfix::SOLOMOVE));
+        let speed = recorded_speed(&d.mode_id, has_march(r), n("speed"));
         m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, speed)));
         if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(&mut m, mo); }
         return m;

@@ -3,6 +3,8 @@
 //! Only the audit-switches feature interprets the full SH_REAL_FIXES mask,
 //! where an empty mask selects the old behavior.
 
+pub mod timing;
+
 /// short names, in bit order
 const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip"];
 

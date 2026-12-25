@@ -29,6 +29,8 @@ pub mod displacement;
 
 use crate::game::Dir;
 use crate::grid::Grid;
+use crate::realfix::timing::battle_tick;
+pub(crate) use crate::realfix::timing::normal_tick;
 use crate::rng::Rng;
 use defs::{OpDef, SimData};
 use serde_json::{Map, Value};
@@ -44,19 +46,6 @@ pub const BOSS_TICK: f64 = 1.0 / 20.0;
 pub const FP_SCALE: f64 = 4_294_967_296.0;
 pub const NORMAL_DT: f64 = 0.03333330154418945_f32 as f64;
 pub const LEADER_DT: f64 = (BOSS_TICK * FP_SCALE) as u64 as f64 / FP_SCALE;
-
-pub(crate) fn normal_tick() -> f64 {
-    if crate::realfix::on(crate::realfix::FIXEDSTEP) { NORMAL_DT } else { TICK }
-}
-
-/// Training uses non-tutorial leader battles. Playback speed only affects the countdown.
-fn battle_tick(kind: &str, step_mode: bool) -> f64 {
-    if step_mode && matches!(kind, "boss" | "hidden") {
-        if crate::realfix::on(crate::realfix::FIXEDSTEP) { LEADER_DT } else { BOSS_TICK }
-    } else {
-        normal_tick()
-    }
-}
 
 pub const ROWS: i32 = 19;
 pub const COLS: i32 = 21;
@@ -219,7 +208,7 @@ impl Battle {
         });
         let gstage = serde_json::json!({ "rows": stage.rows, "legend": stage.legend });
         let grid = Grid::new(&gstage, (rect.r0, rect.r1, rect.c0, rect.c1));
-        let dt = battle_tick(&kind, crate::realfix::on(crate::realfix::BOSSSTEP));
+        let dt = battle_tick(&kind);
         let boss_like = kind == "boss" || kind == "hidden";
         let tl = opts.get("timeLimit").and_then(|x| x.as_f64());
         let time_limit = match tl { Some(t) if t > 0.0 => t, _ => if boss_like { f64::INFINITY } else { 60.0 } };

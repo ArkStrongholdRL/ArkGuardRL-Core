@@ -1,6 +1,7 @@
 //! Ordered processing of the training effect schedule, shared by waves and summons.
 use super::enemy_schedule::{listed_effect, motion_enabled, real_effect_list};
 use crate::jsv::jn;
+use crate::realfix::timing::use_effect_speed;
 use serde_json::{Map, Value};
 
 pub(crate) fn excludes(buff: &Value, key: &str) -> bool {
@@ -99,10 +100,7 @@ pub fn real_motion(effs: &Value, mode: &str, r: i64, key: &str) -> Option<(Optio
         return None;
     }
     let (speed, aspd) = motion(effs, list, key);
-    Some((
-        (mode != "mode_single_20" || crate::realfix::on(crate::realfix::SOLOMOVE)).then_some(speed),
-        aspd,
-    ))
+    Some((use_effect_speed(mode).then_some(speed), aspd))
 }
 /// speedMul / aspdAdd written over a round's own (an absent aspdAdd is 0)
 pub fn set_motion(m: &mut Map<String, Value>, (speed, aspd): (Option<f64>, f64)) {
