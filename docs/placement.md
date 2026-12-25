@@ -11,7 +11,7 @@
 | `placement` | 行为 |
 | --- | --- |
 | `"builtin"` | 保留引擎的初始布阵。 |
-| `"external"` | 经济决策结束后，调用方用 `env.place(plan)` 提交完整阵型。 |
+| `"external"` | 经济决策结束后，调用方用 `env.place(plan, request_id)` 提交完整阵型。 |
 | `"recorded"` | 按回合应用 `layouts` 里的布阵。缺少所需回合或方案不合法会报错。 |
 | 注册名 | 用 `env.register_placement(name, leader, normal=None, scorer=None)` 或同名池方法注册权重路径。首领回合用 `leader`，普通回合用 `normal`（省略时用 `leader`），可选评分器只用于普通回合。调用方根据任务选择注册名，`core` 不自动切换模型。 |
 
@@ -24,7 +24,7 @@ obs, result = env.reset(1, start=start, placement="external")
 while obs is not None:
     if "placement" in obs:
         request = obs["placement"]
-        obs, result = env.place(request["current"])
+        obs, result = env.place(request["current"], request["request_id"])
     else:
         obs, result = env.step(0)
 
@@ -33,7 +33,9 @@ while obs is not None:
     obs, replay = env.step(0)
 ```
 
-请求含 `state`、`summons`、`current`、`round`、`boss`、`core` 和独立采样用的 `seed`。方案每行为 `[uid, "行,列", "RIGHT"]`，朝向可取 `UP/RIGHT/DOWN/LEFT`。每名已上场干员必须出现一次，召唤物按可用数量填写。格式错误可修正后重新提交。格式正确但不合法的外部方案会保留初始阵型，原因记入 `fallback`。
+提交方案时带上发起推理时的 `request_id`。读档或重开后，旧请求的响应会触发 `ValueError`，新请求仍可提交。
+
+请求还含 `state`、`summons`、`current`、`round`、`boss`、`core` 和独立采样用的 `seed`。方案每行为 `[uid, "行,列", "RIGHT"]`，朝向可取 `UP/RIGHT/DOWN/LEFT`。每名已上场干员必须出现一次，召唤物按可用数量填写。格式错误可修正后重新提交。格式正确但不合法的外部方案会保留初始阵型，原因记入 `fallback`。
 
 `result["placements"]` 按回合记录实际采用的 `plan` 和 `fallback`。存档的 `state.layouts` 是已完成回合的 JSON 字符串，也能直接传给 `env.reset(..., layouts=...)`。重放需要相同开局和经济动作。仅续打请用 `env.load(state)`。旧版战斗搜索无法提供完整记录时，两者均为 `None`。
 

@@ -47,16 +47,13 @@ class Act3Env:
 
     def __init__(self, data):
         self.pool = load(data).Act3Pool(1)
-        self._placement_id = None
 
     def _next(self):
-        self._placement_id = None
         batch, done, errors = self.pool.recv()
         if errors:
             raise RuntimeError(errors[0][1])
         if batch and 'placements' in batch:
             request = json.loads(batch['placements'][0][1])
-            self._placement_id = request.pop('request_id')
             return {'placement': request}, None
         return (None, json.loads(done[0][1])) if done else (batch, None)
 
@@ -76,11 +73,9 @@ class Act3Env:
         self.pool.act([0], [int(action)])
         return self._next()
 
-    def place(self, plan):
-        """Answer an external placement request with [[uid, "row,col", direction], ...]."""
-        if self._placement_id is None:
-            raise ValueError('no placement request pending')
-        self.pool.place([0], [json.dumps(plan)], [self._placement_id])
+    def place(self, plan, request_id):
+        """Submit [[uid, "row,col", direction], ...] with the original request's ID."""
+        self.pool.place([0], [json.dumps(plan)], [request_id])
         return self._next()
 
     def save(self):
@@ -91,7 +86,4 @@ class Act3Env:
         return self._next()
 
     def describe(self):
-        state = json.loads(self.pool.describe(0))
-        if self._placement_id is not None:
-            state.pop('request_id', None)
-        return state
+        return json.loads(self.pool.describe(0))
