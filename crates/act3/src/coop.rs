@@ -34,6 +34,10 @@ use crate::teach::{jn, SimCtx};
 use serde_json::{json, Map, Value};
 use std::rc::Rc;
 
+mod layout;
+pub use layout::{run_coop_with_placement, CoopPlacement};
+use layout::SeatPlacement;
+
 pub const SEATS: usize = 4;
 
 fn pid(i: usize) -> String { format!("ai_{}", i) }
@@ -909,31 +913,11 @@ fn prep_step(
 
 /// the end of a seat's prep after its decisions: layoutOnly (the built-in layout), the layout tools, the temp row, autosell, the
 /// round's records (env.rs run_game_cap)
-fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
+fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64, layout: &mut SeatPlacement) -> Result<(), String> {
     builtin_layout(g, sh, None, &mut 0, false, false, &mut sr.tr);
     if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
     g.bot_resolve_temp();
-    // the layout tools of the solo env, per seat: the scorer picker (ECON_PICK) or the placement generator (ECON_GEN / ECON_GEN_RS),
-    // every round with ECON_REAL_PICK=all, else the boss rounds. They place the seat's own board as solo (a pair field mirrors the
-    // right seat's board in the sim); the 联防 field is not part of their objective.
-    if let Some(pc) = cfg.pick.as_ref() {
-        if pc.all || g.wave.is_none() {
-            match crate::teach::pick_noeval(g, &mut sr.trnd, pc) {
-                Ok(Some(p)) => { let ok = if p.changed { crate::teach::apply_plan(g, &crate::teach::plan_out(&p.pick), 4) } else { false }; sr.picks.push(json!([r, if p.changed { 1 } else { 0 }, if ok { 1 } else { 0 }])); }
-                Ok(None) => {}
-                Err(e) => sr.picks.push(json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()])),
-            }
-        }
-    }
-    if let Some(gc) = cfg.gen.as_ref() {
-        if gc.all || g.wave.is_none() {
-            match crate::teach::gen_pick_or_search(g, gc) {
-                Ok(Some(rec)) => sr.picks.push(rec),
-                Ok(None) => {}
-                Err(e) => sr.picks.push(json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()])),
-            }
-        }
-    }
+    layout.place(g, &mut sr.trnd, &mut sr.picks)?;
     if g.hand.iter().all(|x| x.is_some()) {
         if !no_autosell() { if g.sell_weakest_hand(true, false) && !sr.auto_sold.contains(&r) { sr.auto_sold.push(r); } }
         else if !sr.hand_full.contains(&r) { sr.hand_full.push(r); }
@@ -942,6 +926,7 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
     let sc = g.score_lineup(&sh.tabs, &sh.score, enemies_now(g));
     sr.scores.push((r, sc.total, sc.dmg, sc.surv, sc.pen));
     sr.phi = cfg.phi * sc.total;
+    Ok(())
 }
 
 /// a 联合模拟 match: four GameOut, one per seat (seat order), each with the team's outcome in `real` (R = ECON_REAL_SCALE ×
@@ -951,15 +936,22 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
 /// the match start (after BAND_DRAFT), every round's start (after onRoundStart + recompute) and end (after SETTLE / a boss
 /// round). The round-start snapshot follows the previous round-end one before any decision, so it is the one the seats read.
 /// real.coop.hcDmgAll / faDmgAll: the four seats' hcDmg / faDmg in seat order (every seat's record; the reward's relative part).
-pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, None, None) }
+pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> { run_legacy(sh, cfg, seed, None, None) }
 /// run_coop as rotation `rot` (0–3) of a duplicate deal (ECON_COOP_DUP: sh_env's game index g → seed0 + g / 4, rotation g % 4): the
 /// seats rotate the playable bands at BAND_DRAFT; None = run_coop
-pub fn run_coop_dup(sh: &Shared, cfg: &Cfg, seed: u32, rot: Option<usize>) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, None, rot) }
+pub fn run_coop_dup(sh: &Shared, cfg: &Cfg, seed: u32, rot: Option<usize>) -> Vec<GameOut> { run_legacy(sh, cfg, seed, None, rot) }
 /// run_coop with the placement generator's capture (crate::serve coop_states): one CapRound per normal round after its 联防.
 /// The capture only clones; the match is the same with or without it.
-pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, capture: Option<CapFn<'_, 'd>>) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, capture, None) }
+pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, capture: Option<CapFn<'_, 'd>>) -> Vec<GameOut> { run_legacy(sh, cfg, seed, capture, None) }
+fn run_legacy<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, capture: Option<CapFn<'_, 'd>>, dup: Option<usize>) -> Vec<GameOut> {
+    run_coop_ex(sh, cfg, seed, capture, dup, std::array::from_fn(|_| CoopPlacement::Legacy))
+        .expect("legacy placement failures are recorded in picks")
+}
+
 #[allow(unused_assignments)]
-fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<CapFn<'_, 'd>>, dup: Option<usize>) -> Vec<GameOut> {
+fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<CapFn<'_, 'd>>, dup: Option<usize>,
+    policies: [CoopPlacement<'_>; SEATS]) -> Result<Vec<GameOut>, String> {
+    let mut layouts = policies.map(|policy| SeatPlacement::new(cfg, policy));
     let d = &sh.d;
     let _view = crate::diy::ViewGuard::new();
     let _blend = crate::teach::BlendGuard::new(seed);
@@ -1105,7 +1097,10 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut preps[i], bans_on, diy_obs, obs_dim)
         });
         if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
-        for &i in &alive { c.take(i); prep_finish(&mut c.seats[i], sh, cfg, &mut runs[i], r); }
+        for &i in &alive {
+            prep_finish(c.take(i), sh, cfg, &mut runs[i], r, &mut layouts[i])
+                .map_err(|e| format!("seat {i}: {e}"))?;
+        }
         if r == d.boss_round() { for &i in &alive { runs[i].fa_lp = Some(c.seats[i].lp); } }
         // the capture (normal rounds): every seat just before its prep end, with the shared match state as it holds it then
         let cap_on = capture.is_some() && !boss_round;
@@ -1193,7 +1188,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
     let ob = |x: Option<bool>| x.map(Value::Bool).unwrap_or(Value::Null);
     let prep_seq = Value::Array(prep_seq);
     let mut outs = vec![];
-    for (i, sr) in runs.into_iter().enumerate() {
+    for (i, (sr, layout)) in runs.into_iter().zip(layouts).enumerate() {
         let g = &c.seats[i];
         let mut v = json!({ "win": ob(win), "hid": hid, "hcl": ob(hcl), "fa": jn(crate::jsmath::fixed_num(fa_v, 4)), "hc": jn(crate::jsmath::fixed_num(hc_v, 4)),
             "faLp": sr.fa_lp.map(jn).unwrap_or(Value::Null), "faEndLp": fa.as_ref().map(|_| jn(g.lp)).unwrap_or(Value::Null), "hidSum": jn(g.hidden_layer_sum),
@@ -1224,12 +1219,13 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             if !history.is_empty() { co.insert("net".into(), json!(match pool_ix[i] { Some(k) => format!("pool:{}", k), None => "cur".to_string() })); }
             if let Some(r) = dup { co.insert("dup".into(), json!(r)); co.insert("dupSeed".into(), json!(seed)); }
         }
+        layout.finish(&mut v).map_err(|e| format!("seat {i}: {e}"))?;
         let diy = sr.diy_out.map(|(picks, nsteps)| json!({ "picks": picks, "steps": nsteps, "stock": g.diy_stock_json() }));
         outs.push(GameOut { seed, hard_ban: false, rounds: g.round, scores: sr.scores, err: None, bounty: g.econ_bounty, steps: sr.steps, trace: sr.tr, obs_dim,
             pdata: vec![], lp_track: vec![], teach: vec![], fin: None, score_cut: None, real: Some(v.to_string()), r_real: Some(r_real), band: g.band_id.clone().unwrap_or_default(),
             diy, branches: None, detail: vec![] });
     }
-    outs
+    Ok(outs)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

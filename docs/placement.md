@@ -39,6 +39,14 @@ while obs is not None:
 
 `result["placements"]` 按回合记录实际采用的 `plan` 和 `fallback`。存档的 `state.layouts` 是已完成回合的 JSON 字符串，也能直接传给 `env.reset(..., layouts=...)`。重放需要相同开局和经济动作。仅续打请用 `env.load(state)`。旧版战斗搜索无法提供完整记录时，两者均为 `None`。
 
+训练时可直接读取 `result["placement_fallbacks"]`。每个有回退原因的回合计一次，包含读档前完成的回合。旧版战斗搜索没有完整记录时返回 `None`。要区分非法布阵和模型自身回退，检查对应回合的 `fallback`。
+
+### 多人布阵（Rust）
+
+启用 `legacy-tools` 后，`coop::run_coop_with_placement` 按座位接受四个 `CoopPlacement`。每席可以沿用旧配置（`Legacy`）、保留初始布阵（`Builtin`）、传入实现 `PlacementProvider` 的原生或外部策略（`Provider`），或用 `CoopPlacement::recorded` 导入该席的布阵记录。经济决策仍由多人策略提供。
+
+每席的 `GameOut.real` JSON 包含 `placements` 和 `placement_fallbacks`。回放使用相同种子、座次和经济决策，缺失、多余或非法方案均返回错误。联防沿用各席阵型，无需另交方案。
+
 ### 并行采样
 
 `pool.recv(min=1)` 返回一部分已就绪的环境。经济观测和布阵请求可以单独出现，也可以在同一批出现，需分别处理。池接口的请求、方案及 `reset` 的 `start` 和 `layouts` 使用 JSON 字符串。每个方案要带上对应请求的 `request_id`，以免环境重开或读档后误用旧结果。
