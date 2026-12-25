@@ -12,15 +12,18 @@ cd ArkGuardRL-Core
 python -m pip install .
 ```
 
-游戏数据和站位生成器权重不在本仓库，需自备一个目录，结构同 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 `data/`、`engine/`、`training/econ/`、`models/`，另把游戏数据放在 `data/stronghold-protocol/act3autochess-v3_1_1/`。站位生成器用同版本发布的 `placement-v0.2.0.genrs`。
+请自备 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 `data/`、`engine/`、`training/econ/`，另把游戏数据放在 `data/stronghold-protocol/act3autochess-v3_1_1/`。默认布阵还需要 `models/placement-v0.2.0.genrs`。使用内置规则、外部布阵或回放时无需权重。
+
+[布阵与回放](docs/placement.md) · [规则维护与对拍](docs/commander.md)
 
 ## 使用
 
 ```python
-from arkguardrl_core.act3 import Act3Env
+from arkguardrl_core.act3 import Act3Env, load
 
-env = Act3Env("/path/to/data")
-obs, result = env.reset(1, band="band_bonus", core="ursusShip")
+data = "/path/to/data"
+env = Act3Env(data)
+obs, result = env.reset(1, band="band_bonus", core="ursusShip", placement="builtin")
 while obs is not None:
     action = 0                       # 候选行下标，共 obs["kc"][0] 个
     obs, result = env.step(action)   # 对局结束时 obs 为 None，result 为整局记录
@@ -29,6 +32,7 @@ while obs is not None:
 存档、续打和指定阵容开局：
 
 ```python
+obs, result = env.reset(1, placement="builtin")
 state = env.save()                   # 任意决策点
 obs, result = env.load(state)        # 从该决策继续
 obs, result = env.load(state, {"seed": 7})   # 回到该回合开始，换后续随机数
@@ -62,11 +66,9 @@ obs, result = env.reset(1, core="ursusShip", start={
 
 `start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
 
-并行采样用 `load("/path/to/data").Act3Pool(n)`：每局一个线程，`recv` 取回已到决策点的一批，`act` 提交动作，两者不必同步。
-
 ## 实战决策
 
-`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选和特征给出模型输入与合法动作，在 Python 进程内运行。它不含模型，推理由调用方完成：
+`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选和特征给出模型输入与合法动作，在 Python 进程内运行。无需启用 `native-placement` 或加载原生模型。调用方提供布阵词表和解码函数。
 
 ```python
 from arkguardrl_core.live import LiveEngine, Placement
@@ -84,7 +86,7 @@ engine.placement(state)              # 站位生成器的输入
 它还回答对局中的引擎问题：
 
 ```python
-engine.preview(3, ["enemy_1007_slime", …], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
+engine.preview(3, ["enemy_1007_slime"], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
 engine.layout(state, placement, fill=True)   # 先补满空位、装上被动装备，再给站位
 engine.evaluate(state, placement, [{"name": "buy", "slot": 2}])   # 假设买卖后打一场，给出扣血和漏怪
 engine.kill_chance(state, card)      # 当前阵容击杀悬赏目标的概率
@@ -96,7 +98,7 @@ engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex":
 
 ## 观测
 
-`recv` 把一批对局的行首尾相接，按 `tn`、`kc` 切分。
+`recv` 把经济决策的行首尾相接，按 `tn`、`kc` 切分。布阵请求单独放在 `placements` 中。
 
 | 字段 | 内容 |
 | --- | --- |

@@ -40,7 +40,7 @@ impl<'d> Game<'d> {
         Owned { counts, bases }
     }
     /// Match.bondPlayable
-    fn bond_playable(&self, b: BId) -> bool {
+    pub(crate) fn bond_playable(&self, b: BId) -> bool {
         self.bond_live(b) && !(self.d.regulation_bond_draw() && self.d.bond(b).is_core && self.disabled_bonds.contains(&b))
     }
     /// botBondGroups.js botBondUnavailable

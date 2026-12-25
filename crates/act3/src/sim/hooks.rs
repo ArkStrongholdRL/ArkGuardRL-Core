@@ -92,6 +92,7 @@ impl Battle {
     pub fn has_hook(&self, name: &str) -> bool { self.hooks.has(name) }
     /// emit(name, ctx): over a snapshot of the list (handlers may add / remove hooks); depth-guarded
     pub fn emit(&mut self, name: &str, ctx: &mut Ctx) {
+        #[cfg(feature = "legacy-tools")]
         if self.lc_on { crate::layercap::note_event(self, name, ctx); }
         let list = match self.hooks.map.get(name) { Some(l) => Rc::clone(l), None => return };
         if self.emit_depth >= super::MAX_HOOK_DEPTH { self.handler_error(&format!("hookDepth:{}", name)); return; }

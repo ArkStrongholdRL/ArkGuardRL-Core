@@ -102,7 +102,7 @@ impl Battle {
         self.id_seq += 1;
         let mut stats = (def.max_hp * hp_mul, def.atk * atk_mul);
         if crate::realfix::on(crate::realfix::BUFFROUND) && !excluded && (hp_mul != 1.0 || atk_mul != 1.0) {
-            if let (Some(ids), Some(effects)) = (crate::teach::real_effect_list(self.round), self.data.raw.get("game").and_then(|g| g.get("effects"))) {
+            if let (Some(ids), Some(effects)) = (super::enemy_schedule::real_effect_list(self.round), self.data.raw.get("game").and_then(|g| g.get("effects"))) {
                 stats = super::enemy_stats::write_back(effects, ids, key, (def.max_hp, def.atk), (hp_mul, atk_mul));
             }
         }

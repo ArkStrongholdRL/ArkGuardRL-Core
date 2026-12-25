@@ -52,10 +52,20 @@ class Act3Env:
         batch, done, errors = self.pool.recv()
         if errors:
             raise RuntimeError(errors[0][1])
+        if batch and 'placements' in batch:
+            request = json.loads(batch['placements'][0][1])
+            return {'placement': request}, None
         return (None, json.loads(done[0][1])) if done else (batch, None)
 
-    def reset(self, seed, band='band_bonus', core=None, start=None):
-        self.pool.reset(0, seed, band, core, start and json.dumps(start))
+    def register_placement(self, name, leader, normal=None, scorer=None):
+        """Load weights once. Pass the registered name to reset(placement=...)."""
+        self.pool.register_placement(name, str(leader), str(normal) if normal else None,
+                                     str(scorer) if scorer else None)
+
+    def reset(self, seed, band='band_bonus', core=None, start=None, *, placement=None, layouts=None):
+        """Choose builtin, external, recorded, a registered name, or the legacy default."""
+        self.pool.reset(0, seed, band, core, None if start is None else json.dumps(start),
+                        placement, layouts if layouts is None or isinstance(layouts, str) else json.dumps(layouts))
         return self._next()
 
     def step(self, action):
@@ -63,11 +73,16 @@ class Act3Env:
         self.pool.act([0], [int(action)])
         return self._next()
 
+    def place(self, plan, request_id):
+        """Submit [[uid, "row,col", direction], ...] with the original request's ID."""
+        self.pool.place([0], [json.dumps(plan)], [request_id])
+        return self._next()
+
     def save(self):
         return self.pool.save(0)
 
     def load(self, state, start=None):
-        self.pool.load(0, state, start and json.dumps(start))
+        self.pool.load(0, state, None if start is None else json.dumps(start))
         return self._next()
 
     def describe(self):

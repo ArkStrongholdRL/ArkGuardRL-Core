@@ -259,6 +259,7 @@ pub fn tile_counts(m: &MapTiles, field: &str) -> [i16; 5] {
 #[derive(Clone, Debug, Default)]
 pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]>,
     /// 联合模拟: the acting seat's teammates as of the last snapshot (crate::econ::team); None in solo games
+    #[cfg(feature = "legacy-tools")]
     pub tm: Option<std::sync::Arc<super::team::Team>>,
     /// SH_POOL_FEAT=1: per token the pool-copies input (pool_feat); empty without the switch
     pub p: Vec<f32> }
@@ -476,12 +477,16 @@ impl<'d> Game<'d> {
                 _ => [-1, -1],
             });
         }
-        tk.tm = super::team::current();
+        #[cfg(feature = "legacy-tools")]
+        { tk.tm = super::team::current(); }
         // ---- SH_POOL_FEAT: the pool copies left per unit / shop operator as the seat can infer them (pool_feat)
         if pool_feat() {
             let mut own = vec![0i64; n];
             for &u in &pieces { if let Some(p) = self.piece(u) { own[d.base_chess(p.id) as usize] += p.pool_copies; } }
+            #[cfg(feature = "legacy-tools")]
             let others: &[i64] = tk.tm.as_ref().map(|t| t.held.as_slice()).unwrap_or(&[]);
+            #[cfg(not(feature = "legacy-tools"))]
+            let others: &[i64] = &[];
             let rem = |id: CId| -> f32 {
                 let b = d.base_chess(id);
                 let cap = self.pool.cap(b);

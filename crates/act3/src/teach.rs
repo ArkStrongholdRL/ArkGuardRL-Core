@@ -7,10 +7,13 @@ use crate::game::{key_str, Board, Game, Key, Kind, Piece};
 use crate::jsv;
 use serde_json::{json, Map, Value};
 
-/// a JS number as JSON: integral values as integers (JSON.stringify prints 24, not 24.0)
-pub fn jn(x: f64) -> Value {
-    if x.is_finite() && x.fract() == 0.0 && x.abs() < 9007199254740992.0 { json!(x as i64) } else if x.is_finite() { json!(x) } else { Value::Null }
-}
+// Preserve the public paths used by economy and replay callers.
+pub use crate::jsv::jn;
+pub use crate::realfix::timing::boss_time_scale;
+use crate::realfix::timing::recorded_speed;
+pub use crate::sim::enemy_schedule::{listed_effect, real_effect_list, BlendGuard};
+pub use crate::sim::enemy_stats::{real_motion, set_motion};
+use crate::sim::enemy_schedule::{blend_cfg, hard_buffs, HardGuard};
 
 // ---------------------------------------------------------------------------------------------------------------
 // waves.js: the round's wave object as the Match holds it (templateSpawns with mods / preview, routes, overrides, actions)
@@ -22,107 +25,12 @@ fn gate_of(start: Option<&Value>, leader: Option<bool>) -> &'static str {
     let target = r + if lead { 13.0 } else { 6.0 };
     if target >= 18.0 { "upper" } else { "lower" }
 }
-/// SH_ENEMY_BLEND=<mode>:<lo>-<hi> (a training curriculum: a harder branch, interpolated per game): each game
-/// draws t in [lo, hi] from its seed (BlendGuard, set for the game's thread by env::run_game_cap) and the normal rounds' enemy
-/// HP, ATK, move speed and attack-speed multipliers move t of the way (linearly) from this mode's (规程 20) toward <mode>'s (e.g.
-/// mode_multi_abyss, 终极模拟). Leader rounds (bossRound and later: the Final Assault and the hidden cores) are unchanged, and so
-/// are supplyHp and the other mode's excludeEffect (its five event enemies get the blended multipliers too). Unset: off.
-fn blend_cfg() -> &'static Option<(String, f64, f64)> {
-    static C: std::sync::OnceLock<Option<(String, f64, f64)>> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        let v = std::env::var("SH_ENEMY_BLEND").ok().filter(|s| !s.is_empty())?;
-        let (mode, range) = v.split_once(':').expect("SH_ENEMY_BLEND=<mode>:<lo>-<hi>");
-        let (lo, hi) = range.split_once('-').map(|(a, b)| (a.parse::<f64>().unwrap(), b.parse::<f64>().unwrap())).unwrap_or_else(|| { let x = range.parse::<f64>().unwrap(); (x, x) });
-        assert!((0.0..=1.0).contains(&lo) && (lo..=1.0).contains(&hi), "SH_ENEMY_BLEND range {}", range);
-        Some((mode.to_string(), lo, hi))
-    })
-}
-thread_local! { static BLEND_T: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) }; }
-/// the game's blend position t (SH_ENEMY_BLEND) for this thread while it lives
-pub struct BlendGuard;
-impl BlendGuard {
-    pub fn new(seed: u32) -> BlendGuard {
-        let t = match blend_cfg() {
-            Some((_, lo, hi)) => { let u = (crate::rng::derive_seed(seed, "enemy-blend") as f64) / 4294967296.0; lo + (hi - lo) * u }
-            None => 0.0,
-        };
-        BLEND_T.with(|b| b.set(t)); BlendGuard
-    }
-    /// this thread's t (0 = off)
-    pub fn t() -> f64 { BLEND_T.with(|b| b.get()) }
-}
-impl Drop for BlendGuard { fn drop(&mut self) { BLEND_T.with(|b| b.set(0.0)); } }
 
-/// SH_ENEMY_BUFFS=<file> (the official game's enemy buffs differ from the remake's table): the real game's enemy
-/// buffs. The file maps each round to its cumulative global effect list as the official game applies it
-/// (`{"rounds": {"1": ["aceffect_enemy_7"], …}}`, a later round without an entry keeps the last listed). An enemy's HP / ATK
-/// multiplier is then the product of the listed effects' enemy_attribute_mul buffs whose enemy_exclude does not name it (each
-/// effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物). Move speed uses the mode table
-/// except for solomove below (legacy ×1.3 from R3 was inferred from aggregate LP loss); no attack
-/// speed is added. Normal and leader rounds alike (the leader's HP pool keeps bloodPoint). Exclusive with SH_ENEMY_BLEND.
-/// Two optional parts (the 2026-12-23 patch): `"effects"` = definitions the installed effects.json does not have yet (its own
-/// format), and `"motion": "effects"` = move speed and attack speed come from the listed effects too (env_gbuff_new
-/// enemy_move_speed_mul, enemy_attribute_add), with each effect's exclusions, instead of the mode table's move speed.
-#[derive(Default)]
-struct Sched { rounds: Vec<(i64, Vec<String>)>, effects: Map<String, Value>, motion: bool }
-fn load_buffs(var: &str) -> Option<Sched> {
-    let p = std::env::var(var).ok().filter(|s| !s.is_empty())?;
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{} {}: {}", var, p, e))).unwrap_or_else(|_| panic!("{} json", var));
-    let mut out: Vec<(i64, Vec<String>)> = v.get("rounds").and_then(|r| r.as_object()).unwrap_or_else(|| panic!("{}: rounds", var)).iter()
-        .map(|(k, l)| (k.parse::<i64>().expect("round"), l.as_array().expect("list").iter().map(|x| x.as_str().expect("effect id").to_string()).collect()))
-        .collect();
-    out.sort_by_key(|x| x.0);
-    let motion = match v.get("motion") { None => false, Some(m) if m == "effects" => true, Some(m) => panic!("{}: motion {}", var, m) };
-    Some(Sched { rounds: out, effects: v.get("effects").and_then(|x| x.as_object()).cloned().unwrap_or_default(), motion })
-}
-fn real_buffs() -> &'static Option<Sched> {
-    static C: std::sync::OnceLock<Option<Sched>> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        let b = load_buffs("SH_ENEMY_BUFFS")?;
-        assert!(blend_cfg().is_none(), "SH_ENEMY_BUFFS and SH_ENEMY_BLEND are exclusive");
-        Some(b)
-    })
-}
-/// ECON_GEN_LABEL_HARD=<file> (2026-12-13: when the enemies are too weak for the generator's layouts to differ, label with
-/// stronger ones, the 终极模拟 multipliers): a second buff table in SH_ENEMY_BUFFS's format (econ/full/enemy_buffs_multi_abyss.json: the real 终极模拟 list),
-/// used while a HardGuard lives on the thread — gen_label re-fights a state's candidates with it when none of them lost LP
-fn hard_buffs() -> &'static Option<Sched> {
-    static C: std::sync::OnceLock<Option<Sched>> = std::sync::OnceLock::new();
-    C.get_or_init(|| load_buffs("ECON_GEN_LABEL_HARD"))
-}
-thread_local! { static HARD_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-/// ECON_GEN_LABEL_HARD's table for this thread while it lives
-struct HardGuard;
-impl HardGuard { fn new() -> HardGuard { HARD_ON.with(|h| h.set(true)); HardGuard } }
-impl Drop for HardGuard { fn drop(&mut self) { HARD_ON.with(|h| h.set(false)); } }
 /// (hpMul, atkMul) of enemy `key` in round r under SH_ENEMY_BUFFS ("" = an enemy no effect excludes), None when unset
 fn real_mul(d: &Data, r: i64, key: &str) -> Option<(f64, f64)> {
     let list = real_effect_list(r)?;
     let effs = d.raw.get("effects").expect("effects.json");
     Some(crate::sim::enemy_stats::product(effs, list, key))
-}
-/// round r's SH_ENEMY_BUFFS effect list (the thread's ECON_GEN_LABEL_HARD table while a HardGuard lives), None when unset — for
-/// the battle side, which multiplies the effects' buffs from its own data (SH_REAL_FIXES=childexcl, sim/content/ekits.rs)
-pub fn real_effect_list(r: i64) -> Option<&'static [String]> {
-    Some(sched()?.rounds.iter().rev().find(|(k, _)| *k <= r).map(|(_, l)| l.as_slice()).unwrap_or_default())
-}
-fn sched() -> Option<&'static Sched> {
-    if HARD_ON.with(|h| h.get()) { hard_buffs().as_ref().or(real_buffs().as_ref()) } else { real_buffs().as_ref() }
-}
-/// an effect the buff file defines itself (`"effects"`), before the installed effects.json is asked
-pub fn listed_effect(id: &str) -> Option<&'static Value> { sched()?.effects.get(id) }
-/// (speedMul, aspdAdd) of enemy `key` in round r from the listed effects; None unless the buff file says `"motion": "effects"`.
-/// Solo with solomove off keeps the table's move speed (None in the pair): the ×1.3 from R3 that training uses.
-pub fn real_motion(effs: &Value, mode: &str, r: i64, key: &str) -> Option<(Option<f64>, f64)> {
-    let list = real_effect_list(r)?;
-    if !sched()?.motion { return None; }
-    let (speed, aspd) = crate::sim::enemy_stats::motion(effs, list, key);
-    Some(((mode != "mode_single_20" || crate::realfix::on(crate::realfix::SOLOMOVE)).then_some(speed), aspd))
-}
-/// speedMul / aspdAdd written over a round's own (an absent aspdAdd is 0)
-pub fn set_motion(m: &mut Map<String, Value>, (speed, aspd): (Option<f64>, f64)) {
-    if let Some(s) = speed { m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, s))); }
-    if aspd != 0.0 { m.insert("aspdAdd".into(), jn(aspd)); } else { m.remove("aspdAdd"); }
 }
 /// SH_ENEMY_BUFFS: a spawn's own HP / ATK multipliers (its key's exclusions); the leader keeps its pool (no hpMul)
 fn real_override(d: &Data, r: i64, key: &str, is_boss: bool, mods: &mut Map<String, Value>) {
@@ -147,31 +55,13 @@ pub(crate) fn step_leader_candidate(b: &mut crate::sim::Battle, remaining: impl 
     ticks
 }
 
-/// the solo leader fight's clock: game seconds per real second (bossRules.timeScale, the remake's 2×; SH_REAL_FIXES=bossclock:
-/// realfix::BOSS_CLOCK_SCALE, measured on live captures — see realfix.rs). run_final and eval_boss read it.
-pub fn boss_time_scale(br: &Value, solo: bool) -> f64 {
-    boss_time_scale_for(br, solo && crate::realfix::on(crate::realfix::BOSSCLOCK))
-}
-fn boss_time_scale_for(br: &Value, fix: bool) -> f64 { if fix { crate::realfix::BOSS_CLOCK_SCALE } else { br["timeScale"].as_f64().filter(|x| *x > 0.0).unwrap_or(2.0) } }
-#[cfg(test)]
-mod boss_clock_tests {
-    #[test]
-    fn clock_scale_off_is_data_on_is_measured() {
-        let br = serde_json::json!({ "timeScale": 2 });
-        assert_eq!(super::boss_time_scale_for(&br, false), 2.0);
-        assert_eq!(super::boss_time_scale_for(&br, true), 1.5);
-        // The countdown and step switches are independent. 120 real seconds × 1.5 = 180 simulated seconds.
-        assert_eq!((120.0 * super::boss_time_scale_for(&br, true) / crate::sim::TICK).round(), 5400.0);
-        assert_eq!((120.0 * super::boss_time_scale_for(&br, true) / crate::sim::BOSS_TICK).round(), 3600.0);
-    }
-}
 /// a leader field's flags.enemyScale (bossRules, the round's scale for mid-fight summons) under SH_ENEMY_BUFFS
 pub fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
     let base = br["enemyScale"][r.to_string()].clone();
     match real_mul(d, r, "") {
         Some((hp, atk)) => {
             let table = base.get("speedMul").and_then(Value::as_f64).unwrap_or(1.0);
-            let speed = recorded_speed(&d.mode_id, has_march(r), table, crate::realfix::on(crate::realfix::SOLOMOVE));
+            let speed = recorded_speed(&d.mode_id, has_march(r), table);
             let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": speed });
             if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(v.as_object_mut().unwrap(), mo); }
             // SH_REAL_FIXES=summonexcl: `byKey` = the multipliers of every key some listed effect excludes (real_mul with that key),
@@ -206,24 +96,8 @@ fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
     out
 }
 
-// SH_REAL_FIXES=solomove: the mode table's ×1.3 from round 3 stands for 急行军 (aceffect_enemy_1). Where the round's
-// real effect list (SH_ENEMY_BUFFS) does not hold it, wave spawns and mid-fight summons, leaders included, walk at
-// their base speed; in a recorded real round an unblocked enemy walked ~2.8 tiles in 8 game seconds.
 fn has_march(r: i64) -> bool {
     real_effect_list(r).is_some_and(|ids| ids.iter().any(|id| id == "aceffect_enemy_1"))
-}
-fn recorded_speed(mode: &str, march: bool, table: f64, fix: bool) -> f64 {
-    if fix && mode == "mode_single_20" && !march && table == 1.3 { 1.0 } else { table }
-}
-
-#[test]
-fn recorded_speed_only_removes_solo_bonus_without_march() {
-    assert_eq!(recorded_speed("mode_single_20", false, 1.3, true), 1.0);
-    assert_eq!(recorded_speed("mode_single_20", true, 1.3, true), 1.3);
-    assert_eq!(recorded_speed("mode_multi_abyss", false, 1.3, true), 1.3);
-    assert_eq!(recorded_speed("mode_single_20", false, 1.3, false), 1.3);
-    assert_eq!(recorded_speed("mode_single_20", false, 1.0, true), 1.0);
-    assert_eq!(recorded_speed("mode_single_20", false, 1.15, true), 1.15);
 }
 
 /// gamedata baseEnemyScale(r): { hpMul, atkMul, speedMul, supplyHpMul?, aspdAdd? (≠ 0), roundEnemyExcludeEffect? } (0.4.1)
@@ -235,7 +109,7 @@ fn enemy_scale(d: &Data, r: i64) -> Map<String, Value> {
     // SH_ENEMY_BUFFS: per-enemy HP and ATK are applied in real_override.
     if let Some((hp, atk)) = real_mul(d, r, "") {
         m.insert("hpMul".into(), jn(hp)); m.insert("atkMul".into(), jn(atk));
-        let speed = recorded_speed(&d.mode_id, has_march(r), n("speed"), crate::realfix::on(crate::realfix::SOLOMOVE));
+        let speed = recorded_speed(&d.mode_id, has_march(r), n("speed"));
         m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, speed)));
         if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(&mut m, mo); }
         return m;
@@ -736,6 +610,7 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
     let seed = spec["seed"].as_u64().unwrap() as u32;
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
     // layercap's live collection (sh_env layercap): the round's own field with a log (the log moves nothing)
+    #[cfg(feature = "legacy-tools")]
     let lc = crate::layercap::live_attach(&mut b);
     let cap = (3700.0 / b.dt).ceil() as usize;
     // SH_DUMP_BATTLES=<file>: append each live normal battle (spec, seed, fieldId) for tools/synth_ref.mjs → sim_check
@@ -748,8 +623,10 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
     let mut t = 0usize;
     while !b.finished && t < cap { b.step(); t += 1; }
     if !b.finished { b.force_end("timeout"); }
+    #[cfg(feature = "legacy-tools")]
     crate::tprof::battle(crate::tprof::FINAL, t);
     let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().filter(|x| !x.is_null()).unwrap_or_else(empty_per_player);
+    #[cfg(feature = "legacy-tools")]
     if let Some(l) = lc { crate::layercap::live_fight(&mut b, &l, t, g, "normal", &pp, &json!({ "leaked": pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0), "killed": pp.get("killed") })); }
     reconcile_command_chests(g, &pp);
     pp
@@ -808,6 +685,9 @@ pub fn settle_normal_stay(g: &mut Game, pp: &Value, survivors: Option<f64>, up: 
     commit_battle_layer_gains(g, pp);
     apply_temp_layers(g, pp);
     g.battle_living_chess = living_chess(g, pp);
+    // The own field already removed touched chests before 联防 built its inputs.
+    // A surviving chest can still be lost on the helper's 联防 field.
+    if let Some(unite) = up { reconcile_command_chests(g, unite); }
     let mut ev = crate::ev::Ev { lp_loss: loss, perfect: counted == 0.0 && perfect_flag, ..Default::default() };
     g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
     // 0.4.1: the temp layers stay until the next onPrepStart (match/prep.js deletes them there)
@@ -898,6 +778,7 @@ impl TeachCfg {
     }
 }
 /// env_full's teacher stream: trs = (Math.imul(trs, 1664525) + 1013904223) >>> 0
+#[derive(Clone)]
 pub struct TeachRng { pub s: u32 }
 impl TeachRng {
     pub fn new(seed: u32) -> TeachRng { TeachRng { s: (seed ^ 0x5bd1e995).wrapping_mul(2654435761) } }
@@ -922,7 +803,7 @@ impl SimCtx {
 fn sum_obj(v: Option<&Value>) -> f64 { v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0) }
 pub fn plan_out(plan: &Plan) -> Value { Value::Array(plan.iter().map(|(u, k, d)| json!([u, key_str(*k), d.as_str()])).collect()) }
 /// boardPlan(ps): the board in insertion order
-fn board_plan(g: &Game) -> Plan { g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() }
+pub(crate) fn board_plan(g: &Game) -> Plan { g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() }
 
 pub struct Teacher { pub cfg: TeachCfg, pub battles: Vec<TeachBattle>, pub keep_battles: bool }
 
@@ -934,8 +815,10 @@ impl Teacher {
 
     /// evalNormal(m, ps, gd, pieces, plan, seeds)
     pub fn eval_normal(&mut self, g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, seeds: &[u32]) -> Eval {
+        #[cfg(feature = "legacy-tools")]
         let tp = crate::tprof::start();
         let e = self.eval_normal_run(g, sim, wave, plan, seeds);
+        #[cfg(feature = "legacy-tools")]
         crate::tprof::stop(tp, crate::tprof::NORMAL);
         e
     }
@@ -957,6 +840,7 @@ impl Teacher {
             let mut t = 0;
             while t < cap && !b.finished { b.step(); t += 1; }
             if !b.finished { b.force_end("timeout"); }
+            #[cfg(feature = "legacy-tools")]
             crate::tprof::battle(crate::tprof::NORMAL, t);
             let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
             let lk: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
@@ -976,8 +860,10 @@ impl Teacher {
 
     /// evalBoss(m, ps, gd, pieces, plan, seeds): the whole leader fight with the LP clock; objective pool share + faster kill
     pub fn eval_boss(&mut self, g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, seeds: &[u32], hidden: bool) -> Option<Eval> {
+        #[cfg(feature = "legacy-tools")]
         let tp = crate::tprof::start();
         let e = self.eval_boss_run(g, sim, wave, plan, seeds, hidden);
+        #[cfg(feature = "legacy-tools")]
         crate::tprof::stop(tp, crate::tprof::BOSS);
         e
     }
@@ -1003,6 +889,7 @@ impl Teacher {
             { let l = lost.clone(); b.on("lpLoss", Rc::new(move |_bt: &mut crate::sim::Battle, c: &mut crate::sim::hooks::Ctx| { if c.amount > 0.0 { l.set(l.get() + c.amount); } }), -1000.0, crate::sim::hooks::Owner::Tag("pdata".into()), false); }
             let hp = |b: &crate::sim::Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
             let t = step_leader_candidate(&mut b, |sec| lp0 - lost.get() - due(sec));
+            #[cfg(feature = "legacy-tools")]
             crate::tprof::battle(crate::tprof::BOSS, t);
             let result = match &b.result { Some(r) => r.clone(), None => b.build_result() };
             let pp = result.get("perPlayer").and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
@@ -1408,6 +1295,7 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
         }
     }
     let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, seed, "b1", Some(crate::sim::boss::BossPool::credit(max_hp, max_hp)));
+    #[cfg(feature = "legacy-tools")]
     let lc = crate::layercap::live_attach(&mut b);
     let team = Rc::new(std::cell::Cell::new(*team_lp));
     let loss = { let team = team.clone(); Rc::new(move |n: f64| { if team.get().is_nan() || !n.is_finite() || !(n > 0.0) { return; } team.set(crate::jsmath::max(0.0, team.get() - n)); }) };
@@ -1459,6 +1347,7 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
     *team_lp = team.get();
     let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
     let pool = (pool_hp(&b), b.shared_boss.as_ref().map(|p| p.max_hp()).unwrap_or(max_hp));
+    #[cfg(feature = "legacy-tools")]
     if let Some(l) = lc { let ph = pool_hp(&b); crate::layercap::live_fight(&mut b, &l, steps, g, if hidden { "hidden" } else { "final" }, &pp, &json!({ "victory": ph <= 0.0, "share": jn(if pool.1 > 0.0 { 1.0 - ph / pool.1 } else { 0.0 }) })); }
     let mut tl = b.leader_tally.clone(); tl.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let tally: Vec<Value> = tl.iter().map(|x| json!([b.units[x.0].name.clone(), jn(x.1.round()), x.2, x.5])).collect();
@@ -1504,10 +1393,38 @@ pub fn finish_final_seat(g: &mut Game, victory: bool, pp: &Value) {
         // perfect: !!pp.perfect, boss: true }, recompute
         commit_battle_layer_gains(g, pp);
         g.battle_living_chess = pp.get("unitsEnd").and_then(|x| x.as_array()).map(|a| a.iter().filter(|u| u.get("alive") == Some(&json!(true)) && u.get("defId").and_then(|d| d.as_str()).map(|d| g.d.cid(d).is_some()).unwrap_or(false)).count() as i64).unwrap_or(0);
+        // Boss fields skip normal combat settlement. A touched chest must not enter Hidden Core.
+        reconcile_command_chests(g, pp);
         let mut ev = crate::ev::Ev { lp_loss: 0.0, perfect: pp.get("perfect") == Some(&json!(true)), ..Default::default() };
         g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
         g.recompute();
     }
+}
+
+#[test]
+fn treasure_chests_persist_only_while_untouched_across_fields() {
+    let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+    let mut g = Game::new(&d, 42);
+    g.band_id = Some("band_treasure".into());
+    g.round = d.boss_round() - 1;
+    g.phase = crate::game::Phase::Settle;
+    g.sync_command();
+    let chest = |id| json!({"id": id, "enemyId": "enemy_9038_achest", "persistent": true});
+    g.command_marks = vec![chest(1), chest(2), chest(3)];
+
+    let mut unite = empty_per_player();
+    unite["commandChests"] = json!([
+        {"id": 1, "alive": false}, {"id": 2, "alive": true}, {"id": 3, "alive": true}
+    ]);
+    settle_normal_stay(&mut g, &empty_per_player(), None, Some(&unite));
+    assert_eq!(g.command_marks, [chest(2), chest(3)]);
+
+    g.round = d.boss_round();
+    g.phase = crate::game::Phase::FinalAssault;
+    let mut boss = empty_per_player();
+    boss["commandChests"] = json!([{"id": 2, "alive": false}, {"id": 3, "alive": true}]);
+    finish_final_seat(&mut g, true, &boss);
+    assert_eq!(g.command_marks, [chest(3)]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1552,7 +1469,7 @@ fn score_sync(port: u16, body: &str) -> Result<Vec<f64>, String> {
 }
 
 /// sigOf(plan): the layout's signature (sorted `uid@r,c:dir`)
-fn sig_of(plan: &Plan) -> String {
+pub(crate) fn sig_of(plan: &Plan) -> String {
     let mut v: Vec<String> = plan.iter().map(|(u, k, d)| format!("{}@{}:{}", u, key_str(*k), d.as_str())).collect();
     v.sort();
     v.join(" ")
@@ -1657,7 +1574,10 @@ pub fn pick_noeval(g: &mut Game, trnd: &mut TeachRng, pc: &PickCfg) -> Result<Op
 pub struct GenCfg { pub ports: Vec<u16>, pub all: bool, pub mode: Option<String>, pub k: Option<f64> }
 impl GenCfg {
     pub fn from_env() -> Option<GenCfg> {
+        #[cfg(feature = "native-placement")]
         let rs = crate::gen::rs().is_some();
+        #[cfg(not(feature = "native-placement"))]
+        let rs = false;
         let ports = match std::env::var("ECON_GEN").ok().filter(|s| !s.is_empty()) {
             Some(p) => p.split(',').map(|x| x.trim().parse::<u16>().unwrap_or_else(|_| panic!("ECON_GEN: bad port {}", x))).collect(),
             None if rs => vec![],
@@ -1685,12 +1605,23 @@ fn js_str(v: &Value) -> String {
 /// request (crate::gen::GenRs::respond), else POSTed to a serve_gen server (ECON_GEN; the match seed picks the port)
 /// the in-process generator that answers this prep's request: ECON_GEN_RS_NORMAL at a normal round's prep (as gen_label tells
 /// one) when set, else ECON_GEN_RS
+#[cfg(feature = "native-placement")]
 fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
-    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
-    if normal { crate::gen::rs_normal().or_else(crate::gen::rs) } else { crate::gen::rs() }
+    legacy_model(g.wave.is_none())
+}
+#[cfg(feature = "native-placement")]
+fn legacy_model(boss: bool) -> Option<&'static crate::gen::GenRs> {
+    if boss { crate::gen::rs() } else { crate::gen::rs_normal().or_else(crate::gen::rs) }
 }
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
-    let m = gen_model(g);
+    #[cfg(feature = "native-placement")]
+    return post_generator(gen_model(g), g.seed, gc, body);
+    #[cfg(not(feature = "native-placement"))]
+    post_remote(g.seed, gc, body)
+}
+
+#[cfg(feature = "native-placement")]
+fn post_generator(m: Option<&crate::gen::GenRs>, seed: u32, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     if let Some(m) = m {
         match m.respond(body) {
             Ok(v) => return Ok((200, String::new(), Some(v))),
@@ -1698,7 +1629,12 @@ fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<
             Err(_) => {}
         }
     }
-    let port = gc.ports[(g.seed as usize) % gc.ports.len()];
+    post_remote(seed, gc, body)
+}
+
+fn post_remote(seed: u32, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
+    if gc.ports.is_empty() { return Err("no generator server configured".into()); }
+    let port = gc.ports[(seed as usize) % gc.ports.len()];
     let (status, out) = post_sync(port, &body.to_string(), "gen")?;
     let r = serde_json::from_str(&out).ok();
     Ok((status, out, r))
@@ -1744,86 +1680,104 @@ pub fn gen_check(g: &mut Game, plan: &[Value]) -> Option<String> {
     None
 }
 
-/// genPick(m, ps, W.gen): the server's layout, checked and applied (a failure keeps / puts back the built-in layout) →
-/// Ok(Some(real.picks entry [round, changed, applied, v5r gain, mode, src, fallback])); Ok(None): nothing fielded
+/// The compatibility path for command-line environments. Explicit providers need no process globals.
 pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
-    let boss = g.wave.is_none() && g.boss_wave.is_some();
-    if (!boss && g.wave.is_none()) || g.board.v.is_empty() { return Ok(None); }
-    if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return Ok(None); }
-    let wave = if boss {
-        let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
-        let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-        boss_wave(g.d, &g.setup, g.round, &bid)
-    } else { normal_wave(g.d, &g.setup, g.round) };
-    let st = state_of(g, &wave, boss);
-    let start = board_plan(g);
-    // the request's sampling stream: per match seed and round (the Hidden Core's prep has its own round)
-    let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let mut body = json!({ "state": st, "seed": seed });
-    if let Some(m) = &gc.mode { body["mode"] = json!(m); }
-    if let Some(k) = gc.k { body["K"] = jn(k); }
-    // ECON_GEN_SCORER=<bundle> (2026-12-13, placement plan; stronghold-rl serve_gen.py mode a with --a-leader greedy): at a
-    // normal prep the scorer picks among the built-in layout, the generator's greedy and ECON_GEN_SCORER_K (16) of its samples —
-    // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
-    // the greedy layout
-    // ECON_GEN_SCORER_LEADER=1 (2026-12-14): the scorer picks at leader preps too (its leader head, objective_b; the argmax, no gate)
-    let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
-    if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(scorer_k()); body["plans"] = json!(true); }
-    // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
-    // fields them (not with the scorer's candidate pick: the scorer has no summon input)
-    if scorer.is_none() && gen_model(g).map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = summon_info(g); }
-    let (status, out, r) = gen_post(g, gc, &body)?;
-    let mut plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
-        Some(p) => p.clone(),
-        None => return Err(format!("gen: {}", out.chars().take(200).collect::<String>())),
-    };
-    let r = r.unwrap();
-    let mut picked: Option<(f64, String)> = None;
-    if let (Some(sc), Some(cands)) = (scorer, r.get("plans").and_then(|p| p.as_array())) {
-        let gm = crate::gen::rs_normal().or_else(crate::gen::rs).ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
-        let plans: Vec<Vec<Value>> = cands.iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect();
-        let h = sc.heads(gm, &body["state"], &plans)?;
-        let v: Vec<f32> = if boss { h.iter().map(|x| sc.objective_b(&x.1)).collect() }
-            else { h.iter().zip(&plans).map(|(x, p)| sc.objective(&x.0, plan_of_json(&Value::Array(p.clone())).map(|pl| prep_positional(g, &pl)).unwrap_or(0.0))).collect() };
-        let mut k = 0;
-        for i in 1..v.len() { if v[i] > v[k] { k = i; } }
-        if !boss && (v[k] - v[0]) as f64 <= scorer_gate() { k = 0; }
-        if !plans.is_empty() { plan = plans[k].clone(); picked = Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))); }
-    }
-    let sig = |p: &[Value]| -> String {
-        let mut v: Vec<String> = p.iter().map(|e| { let a = e.as_array().cloned().unwrap_or_default(); let f = |i: usize| a.get(i).map(js_str).unwrap_or_else(|| "undefined".into()); format!("{}@{}:{}", f(0), f(1), f(2)) }).collect();
-        v.sort(); v.join(" ")
-    };
-    let changed = sig(&plan) != sig_of(&start);
-    let truthy = |v: Option<&Value>| v.filter(|x| jsv::truthy(Some(x))).cloned();
-    let mut ok = false;
-    let mut fb: Value = truthy(r.get("fallback")).unwrap_or(Value::Null);
-    // a layout that fields / returns summons is played on a copy with the game's own moves (realize_plan: its legality check and
-    // its application at once); the copy replaces the game only when every row stands
-    let sm_plan = if changed { plan_of_json(&Value::Array(plan.clone())).filter(|pl| summon_change(g, pl)) } else { None };
-    if let Some(pl) = sm_plan {
-        let mut c = g.clone();
-        match realize_plan(&mut c, &pl) { Ok(_) => { *g = c; ok = true; } Err(bad) => fb = json!(format!("illegal: {}", bad)) }
-    } else if changed {
-        match gen_check(g, &plan) {
-            Some(bad) => fb = json!(format!("illegal: {}", bad)),
-            None => {
-                ok = apply_plan(g, &Value::Array(plan.clone()), 8);
-                if !ok { fb = json!(if apply_plan(g, &plan_out(&start), 8) { "apply" } else { "apply, restore failed" }); }
-            }
-        }
-    }
-    let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
-    let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
-    let src = match &picked { Some((_, s)) => json!(s), None => truthy(r.get("src")).unwrap_or(Value::Null) };
-    let mut rec = json!([g.round, if changed { 1 } else { 0 }, if ok { 1 } else { 0 }, gain, mode, src, fb]);
-    // SH_PLANS=1 (the remake replay, stronghold-rl demo/rl_strategy.mjs RL_REPLAY): the generator's plan as it came, 8th element
-    if std::env::var("SH_PLANS").map(|v| v == "1").unwrap_or(false) { if let Some(a) = rec.as_array_mut() { a.push(Value::Array(plan)); a.push(json!(g.board.v.iter().filter(|x| x.1.kind == Kind::Token).count())); } }   // + the summons on the board after it
-    Ok(Some(rec))
+    crate::placement::decide(g, &mut Generator::legacy(gc, g.wave.is_none()))
 }
 
+pub struct Generator<'a> {
+    cfg: &'a GenCfg,
+    #[cfg(feature = "native-placement")]
+    backend: NativeGenerator<'a>,
+}
+
+#[cfg(feature = "native-placement")]
+struct NativeGenerator<'a> {
+    model: Option<&'a crate::gen::GenRs>,
+    scoring_model: Option<&'a crate::gen::GenRs>,
+    scorer: Option<&'a crate::gen::ScorerRs>,
+    samples: f64,
+    gate: f64,
+}
+
+impl<'a> Generator<'a> {
+    #[cfg(not(feature = "native-placement"))]
+    pub fn legacy(cfg: &'a GenCfg, _boss: bool) -> Self { Self { cfg } }
+
+    #[cfg(feature = "native-placement")]
+    pub fn legacy(cfg: &'a GenCfg, boss: bool) -> Self {
+        let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
+        let model = legacy_model(boss);
+        let scoring_model = scorer.and_then(|_| crate::gen::rs_normal().or_else(crate::gen::rs));
+        Self { cfg, backend: NativeGenerator { model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() } }
+    }
+
+    #[cfg(feature = "native-placement")]
+    pub fn native(cfg: &'a GenCfg, model: &'a crate::gen::GenRs, scorer: Option<&'a crate::gen::ScorerRs>) -> Self {
+        Self { cfg, backend: NativeGenerator { model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 } }
+    }
+}
+
+impl crate::placement::PlacementProvider for Generator<'_> {
+    fn propose(&mut self, request: crate::placement::Request<'_>) -> Result<crate::placement::Proposal, String> {
+        let gc = self.cfg;
+        #[cfg(feature = "native-placement")]
+        let boss = request.boss;
+        let mut body = json!({ "state": request.state, "seed": request.seed });
+        if let Some(m) = &gc.mode { body["mode"] = json!(m); }
+        if let Some(k) = gc.k { body["K"] = jn(k); }
+        // ECON_GEN_SCORER=<bundle> (2026-12-13, placement plan; stronghold-rl serve_gen.py mode a with --a-leader greedy): at a
+        // normal prep the scorer picks among the built-in layout, the generator's greedy and ECON_GEN_SCORER_K (16) of its samples —
+        // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
+        // the greedy layout
+        // ECON_GEN_SCORER_LEADER=1 (2026-12-14): the scorer picks at leader preps too (its leader head, objective_b; the argmax, no gate)
+        #[cfg(feature = "native-placement")]
+        let (status, out, r) = {
+            let scorer = self.backend.scorer;
+            if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(self.backend.samples); body["plans"] = json!(true); }
+            // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
+            // fields them (not with the scorer's candidate pick: the scorer has no summon input)
+            if scorer.is_none() && self.backend.model.map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = request.summons; }
+            post_generator(self.backend.model, request.game_seed, gc, &body)?
+        };
+        #[cfg(not(feature = "native-placement"))]
+        let (status, out, r) = post_remote(request.game_seed, gc, &body)?;
+        let plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
+            Some(p) => p.clone(),
+            None => return Err(format!("gen: {}", out.chars().take(200).collect::<String>())),
+        };
+        let r = r.unwrap();
+        #[cfg(not(feature = "native-placement"))]
+        let picked: Option<(f64, String)> = None;
+        #[cfg(feature = "native-placement")]
+        let (plan, picked) = if let (Some(sc), Some(cands)) = (self.backend.scorer, r.get("plans").and_then(|p| p.as_array())) {
+            let gm = self.backend.scoring_model.ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
+            let plans: Vec<Vec<Value>> = cands.iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect();
+            if plans.is_empty() { return Err("empty generator candidates".into()); }
+            let h = sc.heads(gm, &body["state"], &plans)?;
+            let v: Vec<f32> = if boss { h.iter().map(|x| sc.objective_b(&x.1)).collect() }
+                else { h.iter().zip(&plans).map(|(x, p)| sc.objective(&x.0, plan_of_json(&Value::Array(p.clone())).map(|pl| (request.positional)(&pl)).unwrap_or(0.0))).collect() };
+            let mut k = 0;
+            for i in 1..v.len() { if v[i] > v[k] { k = i; } }
+            if !boss && (v[k] - v[0]) as f64 <= self.backend.gate { k = 0; }
+            (plans[k].clone(), Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))))
+        } else { (plan, None) };
+        let truthy = |v: Option<&Value>| v.filter(|x| jsv::truthy(Some(x))).cloned();
+        let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
+        let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
+        let src = match &picked { Some((_, s)) => json!(s), None => truthy(r.get("src")).unwrap_or(Value::Null) };
+        Ok(crate::placement::Proposal {
+            plan: crate::placement::parse_plan(&Value::Array(plan))?,
+            gain, mode, source: src, fallback: truthy(r.get("fallback")).unwrap_or(Value::Null),
+        })
+    }
+}
+
+#[cfg(feature = "native-placement")]
 fn scorer_leader() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_LEADER").map(|v| v == "1").unwrap_or(false)) }
+#[cfg(feature = "native-placement")]
 fn scorer_k() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_K").ok().and_then(|x| x.parse().ok()).unwrap_or(16.0)) }
+#[cfg(feature = "native-placement")]
 fn scorer_gate() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(0.0)) }
 /// ECON_GEN_SEARCH=K:M: (K samples, M seeds) or None
 pub fn gen_search_cfg() -> Option<(usize, usize)> {
@@ -2027,7 +1981,7 @@ pub fn gen_label(g: &mut Game, gc: &GenCfg) {
 /// halves with the best of 16 samples): at a normal prep, the generator's greedy (applied as gen_pick does) and K of its samples
 /// are fought on M seeds of their own; the best by −ECON_GEN_SEARCH_LPW × LP lost + 0.5 × (battle + temp layers + positional) +
 /// 0.001 × kills (the teacher's objective at LPW 1) is applied. Records [round, changed, applied, gain, "nsearch", "best/n", null].
-fn gen_search_normal_cfg() -> Option<(usize, usize)> {
+pub fn gen_search_normal_cfg() -> Option<(usize, usize)> {
     static C: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
     *C.get_or_init(|| { let v = std::env::var("ECON_GEN_SEARCH_NORMAL").ok()?; let (a, b) = v.split_once(':')?; Some((a.trim().parse().ok()?, b.trim().parse().ok()?)) })
 }

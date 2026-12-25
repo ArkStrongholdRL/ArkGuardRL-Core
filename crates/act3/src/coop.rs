@@ -20,11 +20,12 @@
 //! (each seat's own field, seed n:<round>:<seat>) → 联防 (helpers fight the leakers' counted leaks) → SETTLE; R14 / R15:
 //! the boss fields of the round's pairs share one leader pool and the team LP, then the Hidden Core when eligible.
 use crate::data::Data;
-use crate::econ::cands::{Act, Cand, EnumExtra};
+use crate::econ::cands::Act;
 use crate::econ::encode::{EncCache, St};
 use crate::econ::policy::Fwd;
 use crate::econ::score::ScoreOut;
 use crate::econ::team::{self, SeatSnap};
+use crate::env::prep::{builtin_layout, Prep, PrepResult};
 use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, PORTED_BANDS};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
@@ -188,21 +189,30 @@ fn net_mtime(p: &str) -> Option<std::time::SystemTime> {
     let m = |q: &str| std::fs::metadata(q).and_then(|x| x.modified()).ok();
     match (m(p), m(&format!("{}.json", p))) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) }
 }
-fn load_net_checked(b: &str, p: &str) -> crate::econ::attn::AttnNet {
-    if !PORTED_BANDS.contains(&b) { panic!("ECON_COOP_NETS: {} is not a ported band ({})", b, PORTED_BANDS.join(", ")); }
-    if !crate::econ::attn::AttnNet::is_attn(p) { panic!("ECON_COOP_NETS: {} ({}) is not an attention net export", p, b); }
-    let n = crate::econ::attn::AttnNet::load(p);
-    if n.dyn_w != crate::econ::cands::dyn_w() { panic!("ECON_COOP_NETS: {} reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", p, n.dyn_w, crate::econ::cands::dyn_w()); }
-    n
+// Historical exports and bands for other modes can coexist in the pool.
+// The draft determines which seats can use them.
+fn check_export_band(what: &str, band: &str, data: Option<&Data>) {
+    if PORTED_BANDS.contains(&band) {
+        return;
+    }
+    let Some(d) = data else {
+        panic!("{what}: {band} is not a ported band ({})", PORTED_BANDS.join(", "));
+    };
+    if d.rec("bands", band).is_some() && !d.band_allowed(band) {
+        return;
+    }
+    d.validate_band(band).unwrap_or_else(|why| panic!("{what}: {why}"));
 }
-fn coop_nets() -> &'static std::sync::RwLock<Nets> {
+
+fn coop_nets(data: Option<&Data>) -> &'static std::sync::RwLock<Nets> {
     static C: std::sync::OnceLock<std::sync::RwLock<Nets>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         let slots = match std::env::var("ECON_COOP_NETS") {
             Ok(v) if !v.trim().is_empty() => v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
                 let (b, p) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_NETS: {} is not <band>=<net>", e));
                 let (b, p) = (b.trim(), p.trim());
-                NetSlot { band: b.to_string(), path: p.to_string(), mtime: net_mtime(p), net: std::sync::Arc::new(load_net_checked(b, p)) }
+                check_export_band("ECON_COOP_NETS", b, data);
+                NetSlot { band: b.to_string(), path: p.to_string(), mtime: net_mtime(p), net: std::sync::Arc::new(load_coop_export("ECON_COOP_NETS", b, p)) }
             }).collect(),
             _ => vec![],
         };
@@ -214,11 +224,11 @@ fn nets_reload_secs() -> f64 {
     *C.get_or_init(|| std::env::var("ECON_COOP_NETS_RELOAD").ok().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0))
 }
 /// ECON_COOP_NETS_RELOAD: reload the nets whose files changed (called at a match's start; a file being replaced is retried next time)
-fn coop_nets_refresh() {
+fn coop_nets_refresh(nets: &std::sync::RwLock<Nets>) {
     let secs = nets_reload_secs();
     if !(secs > 0.0) { return; }
-    { let r = coop_nets().read().unwrap(); if r.slots.is_empty() || r.checked.elapsed().as_secs_f64() < secs { return; } }
-    let mut w = coop_nets().write().unwrap();
+    { let r = nets.read().unwrap(); if r.slots.is_empty() || r.checked.elapsed().as_secs_f64() < secs { return; } }
+    let mut w = nets.write().unwrap();
     if w.checked.elapsed().as_secs_f64() < secs { return; }
     w.checked = std::time::Instant::now();
     for k in 0..w.slots.len() {
@@ -226,19 +236,19 @@ fn coop_nets_refresh() {
         if mt.is_some() && mt != w.slots[k].mtime {
             let (b, p) = (w.slots[k].band.clone(), w.slots[k].path.clone());
             // a half-written pair (the trainer replaces the file, then its .json) fails the checks: keep the old net, try again later
-            if let Ok(n) = std::panic::catch_unwind(|| load_net_checked(&b, &p)) {
+            if let Ok(n) = std::panic::catch_unwind(|| load_coop_export("ECON_COOP_NETS", &b, &p)) {
                 w.slots[k].net = std::sync::Arc::new(n); w.slots[k].mtime = mt; w.reloads += 1;
                 eprintln!("ECON_COOP_NETS_RELOAD: {} reloaded from {}", b, p);
             }
         }
     }
 }
-fn coop_net(band: &str) -> Option<std::sync::Arc<crate::econ::attn::AttnNet>> { coop_nets().read().unwrap().slots.iter().find(|x| x.band == band).map(|x| x.net.clone()) }
-fn coop_net_bands() -> Vec<String> { coop_nets().read().unwrap().slots.iter().map(|x| x.band.clone()).collect() }
+fn coop_net_bands(data: Option<&Data>) -> Vec<String> {
+    coop_nets(data).read().unwrap().slots.iter().map(|x| x.band.clone()).collect()
+}
 
 /// one attention net export, checked as ECON_COOP_NETS checks it (`what` names the switch in the messages)
 fn load_coop_export(what: &str, b: &str, p: &str) -> crate::econ::attn::AttnNet {
-    if !PORTED_BANDS.contains(&b) { panic!("{}: {} is not a ported band ({})", what, b, PORTED_BANDS.join(", ")); }
     if !crate::econ::attn::AttnNet::is_attn(p) { panic!("{}: {} ({}) is not an attention net export", what, p, b); }
     let n = crate::econ::attn::AttnNet::load(p);
     if n.dyn_w != crate::econ::cands::dyn_w() { panic!("{}: {} reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", what, p, n.dyn_w, crate::econ::cands::dyn_w()); }
@@ -251,13 +261,19 @@ fn load_coop_export(what: &str, b: &str, p: &str) -> crate::econ::attn::AttnNet 
 /// the draw is a hash of (seed, seat[, dup rotation]) (pool_pick), none of the match streams. Such a seat is recorded as
 /// real.coop.net "pool:<index>" and games[] "frozen": true (the trainer leaves it out of its band's update). Unset / empty: off.
 pub fn coop_pool() -> &'static Vec<(String, Vec<std::sync::Arc<crate::econ::attn::AttnNet>>)> {
+    coop_pool_for(None)
+}
+
+fn coop_pool_for(data: Option<&Data>) -> &'static Vec<(String, Vec<std::sync::Arc<crate::econ::attn::AttnNet>>)> {
     static C: std::sync::OnceLock<Vec<(String, Vec<std::sync::Arc<crate::econ::attn::AttnNet>>)>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         let v = match std::env::var("ECON_COOP_POOL") { Ok(v) if !v.trim().is_empty() => v, _ => return vec![] };
         v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
             let (b, ps) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_POOL: {} is not <band>=<net>|<net>…", e));
             let b = b.trim();
-            let nets: Vec<_> = ps.split('|').map(|p| p.trim()).filter(|p| !p.is_empty()).map(|p| std::sync::Arc::new(load_coop_export("ECON_COOP_POOL", b, p))).collect();
+            let mut paths = ps.split('|').map(str::trim).filter(|p| !p.is_empty()).peekable();
+            if paths.peek().is_some() { check_export_band("ECON_COOP_POOL", b, data); }
+            let nets: Vec<_> = paths.map(|p| std::sync::Arc::new(load_coop_export("ECON_COOP_POOL", b, p))).collect();
             (b.to_string(), nets)
         }).filter(|x| !x.1.is_empty()).collect()
     })
@@ -304,19 +320,37 @@ pub fn pool_pick(seed: u32, seat: usize, rot: Option<usize>, n: usize, p: f64) -
 /// g % 4 over the seats (dup_bands), so each deal is played four times with every strategy once in every seat; real.coop.dup = the
 /// rotation, dupSeed = the deal's seed
 pub fn dup_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_COOP_DUP").map(|v| v == "1").unwrap_or(false)) }
-/// the base band order of the duplicate rotation: ECON_COOP_BANDS when it names four distinct ported bands, else the bands of
-/// ECON_COOP_NETS in their order when they are four, else PORTED_BANDS
+/// Standalone tools have no mode data. Keep the historical roster and ordering for them.
 pub fn dup_base() -> Vec<String> {
-    let four = |v: Vec<String>| -> Option<Vec<String>> {
-        let mut u = v.clone(); u.sort(); u.dedup();
-        if v.len() == SEATS && u.len() == SEATS && v.iter().all(|b| PORTED_BANDS.contains(&b.as_str())) { Some(v) } else { None }
-    };
-    coop_bands().clone().and_then(four)
-        .or_else(|| four(coop_net_bands()))
-        .unwrap_or_else(|| PORTED_BANDS.iter().map(|s| s.to_string()).collect())
+    dup_base_for(&PORTED_BANDS, None)
 }
-/// seat i's band in rotation `rot` of a duplicate deal: base[(i + rot) mod 4]
-pub fn dup_bands(rot: usize) -> Vec<String> { let b = dup_base(); (0..SEATS).map(|i| b[(i + rot) % SEATS].clone()).collect() }
+
+fn dup_base_for(playable: &[&str], data: Option<&Data>) -> Vec<String> {
+    duplicate_roster(playable, coop_bands().clone(), || coop_net_bands(data))
+}
+
+fn duplicate_roster(playable: &[&str], requested: Option<Vec<String>>, exported: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    let four = |v: Vec<String>| -> Option<Vec<String>> {
+        let mut u = v.clone();
+        u.sort();
+        u.dedup();
+        (v.len() == SEATS && u.len() == SEATS && v.iter().all(|b| playable.contains(&b.as_str())))
+            .then_some(v)
+    };
+    requested.and_then(four)
+        .or_else(|| four(exported()))
+        .unwrap_or_else(|| playable.iter().map(|s| s.to_string()).collect())
+}
+
+/// Seat i's band in rotation rot of a duplicate deal.
+pub fn dup_bands(rot: usize) -> Vec<String> {
+    rotate_bands(&dup_base(), rot)
+}
+
+fn rotate_bands(base: &[String], rot: usize) -> Vec<String> {
+    assert!(base.len() >= SEATS, "duplicate play needs {SEATS} distinct playable bands");
+    (0..SEATS).map(|i| base[(i + rot) % SEATS].clone()).collect()
+}
 
 /// a seat acting: its own net (ECON_COOP_NETS) and its teammates as of the last snapshot (crate::econ::team) on this thread,
 /// cleared when dropped
@@ -334,10 +368,20 @@ impl Drop for Acting { fn drop(&mut self) { Acting::clear(); } }
 
 /// match/phases.js enterBandDraft + pickBand / skipBand: the order shuffled on the draft stream (co-op), each seat one skip
 /// (refused to the last one left to pick; the skipper goes to the end), no two seats on one band. The seats choose among
-/// the ported strategies (crate::env::PORTED_BANDS) of the mode.
-fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
+/// the playable strategies of the current mode. Keep upstream order for seeded bot draws.
+fn band_draft(c: &mut Coop, rotation: Option<usize>) -> Vec<Value> {
     let d = c.seats[0].d;
-    let offered: Vec<String> = d.band_ids().into_iter().filter(|b| PORTED_BANDS.contains(&b.as_str())).collect();
+    let playable = d.playable_bands();
+    let dup = rotation.map(|rot| rotate_bands(&dup_base_for(&playable, Some(d)), rot));
+    let requested = dup.as_deref().or_else(|| coop_bands().as_deref()).unwrap_or_default();
+    let allow_duplicates = std::env::var("ECON_COOP_BAND_DUP").map(|v| v == "1").unwrap_or(false);
+    draft_seats(c, &playable, requested, allow_duplicates)
+}
+
+fn draft_seats(c: &mut Coop, playable: &[&str], requested: &[String], allow_duplicates: bool) -> Vec<Value> {
+    let d = c.seats[0].d;
+    let offered: Vec<String> = d.band_ids().into_iter()
+        .filter(|b| playable.binary_search(&b.as_str()).is_ok()).collect();
     let mut order: Vec<usize> = c.alive();
     c.take(0).rng_draft.shuffle(&mut order);
     let mut skips = vec![d.config.get("bandDraft").and_then(|b| b.get("skipsPerPlayer")).and_then(|x| x.as_i64()).unwrap_or(1); SEATS];
@@ -348,7 +392,7 @@ fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
         let i = order[k];
         let free: Vec<String> = offered.iter().filter(|b| !taken.contains(b)).cloned().collect();
         if free.is_empty() { panic!("联合模拟: {} seats but only {} ported strategies ({})", order.len(), offered.len(), offered.join(", ")); }
-        let want = match dup { Some(v) => v.get(i).cloned(), None => coop_bands().as_ref().and_then(|v| v.get(i).cloned()) };
+        let want = requested.get(i).cloned();
         // a seat whose asked band a later seat holds first would skip to wait — no chooser does that yet; the mechanism:
         let skip = false;
         if skip && skips[i] > 0 && k + 1 < order.len() { skips[i] -= 1; let s = order.remove(k); order.push(s); log.push(json!([i, "skip"])); continue; }
@@ -357,7 +401,7 @@ fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
             None => { let g = c.take(i); let j = g.rng_bots.pick_idx(free.len()).unwrap_or(0); free[j].clone() }
         };
         // ECON_COOP_BAND_DUP=1: two seats may take one band (data bandDraft.duplicatesAllowed; the remake's code refuses it)
-        if !std::env::var("ECON_COOP_BAND_DUP").map(|v| v == "1").unwrap_or(false) { taken.push(pick.clone()); }
+        if !allow_duplicates { taken.push(pick.clone()); }
         let g = &mut c.seats[i];
         g.band_id = Some(pick.clone());
         g.lp = d.start_lp(&pick) as f64;
@@ -365,6 +409,49 @@ fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
         k += 1;
     }
     log
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    #[test]
+    fn new_band_joins_duplicate_rotation_and_seeded_draft() {
+        let mut d = Data::load(&crate::data::version_dir(), "mode_multi_abyss");
+        // Four playable bands make every seat observable. The new ID sorts first
+        // in the duplicate roster and last in the upstream draft order.
+        let mut band = d.rec("bands", "band_bonus").unwrap().clone();
+        let effect = d.rec("effects", band["effectId"].as_str().unwrap()).unwrap().clone();
+        band["bandId"] = json!("band_added");
+        band["sortId"] = json!(100);
+        band["effectId"] = json!("effect_added");
+        band["skills"][0]["effectId"] = json!("effect_added");
+        d.raw.get_mut("effects").unwrap()["effect_added"] = effect;
+        let bands = d.raw.get_mut("bands").unwrap().as_object_mut().unwrap();
+        bands.retain(|id, _| matches!(id.as_str(), "band_amiya" | "band_amedic" | "band_bonus" | "band_protect"));
+        bands.insert("band_added".into(), band);
+
+        assert!(d.band_allowed("band_protect"));
+        let playable = d.playable_bands();
+        let base = duplicate_roster(&playable, None, Vec::new);
+        assert_eq!(base, ["band_added", "band_amedic", "band_amiya", "band_bonus"]);
+        let mut invalid = base.clone();
+        invalid[0] = "band_protect".into();
+        assert_eq!(duplicate_roster(&playable, Some(invalid), Vec::new), base);
+
+        let mut coop = Coop::new(&d, 137);
+        draft_seats(&mut coop, &playable, &rotate_bands(&base, 1), false);
+        let seats: Vec<_> = coop.seats.iter().map(|g| g.band_id.as_deref().unwrap()).collect();
+        assert_eq!(seats, ["band_amedic", "band_amiya", "band_bonus", "band_added"]);
+
+        // An unsupported request falls back to seeded draws in upstream offer order.
+        let mut coop = Coop::new(&d, 137);
+        let log = draft_seats(&mut coop, &playable, &["band_protect".into()], false);
+        assert_eq!(log, [
+            json!([3, "band_added"]), json!([2, "band_bonus"]),
+            json!([0, "band_amiya"]), json!([1, "band_amedic"]),
+        ]);
+    }
 }
 
 /// helperStats(m, ps, results): units on the field, an active bond, Σ active layers as the 联防 fights them (stored + this
@@ -747,11 +834,6 @@ fn sync_team_lp(c: &mut Coop, team_lp: f64, at: &[f64; SEATS]) {
 
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
 
-/// one seat's state through an interleaved prep (env.rs run_game_cap's PREP loop locals)
-#[derive(Default)]
-struct PrepSt { refused: Vec<crate::band::CommandTarget>, steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, benched: Vec<u32>, linked: Vec<u32>, done: bool }
-
-/// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
 fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
 /// a rule between teammates (co-op only): on unless its variable is 0 or empty (the default since 2026-12-21; off before)
 fn team_rule(k: &str) -> bool { std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(true) }
@@ -765,6 +847,7 @@ pub fn beacon_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::On
 /// (pool.js SharedItemPool counts what every living player holds; Game::item_held, mates_items), and a fallen seat leaves after every
 /// seat has settled. =0: each seat counts its own items only, the engine as it was before the switch
 pub fn item_pool_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_ITEMPOOL")) }
+/// Record the order in which the seats made their prep decisions.
 fn prep_seq_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_PREPSEQ").map(|v| v == "1").unwrap_or(false)) }
 
 /// the interleaved prep (2026-12-16): cycles in which every seat not yet finished makes one decision, the seats' order shuffled
@@ -790,56 +873,44 @@ fn prep_begin(g: &mut Game, sh: &Shared, sr: &mut SeatRun, r: i64) {
     if g.alive { sr.lp_real.push(vec![json!(r), jn(g.lp)]); }
 }
 
-/// one decision of a seat's prep (one candidate chosen and applied); sets ps.done at End, at 160 decisions or after 13 failures
-fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut PrepSt, bans_on: bool, diy_obs: bool, obs_dim: usize) {
-    if ps.done || (ps.steps_n >= 160 && g.command_drafts.is_empty()) { ps.done = true; return; }
-    let ctx = g.cctx(&sh.tabs);
-    let (phase, cands) = g.prep_candidates(sh, &ctx,
-        &EnumExtra { froze: ps.froze, fielded: &ps.fielded, benched: &ps.benched, linked: &ps.linked }, &ps.refused);
-    let k = if phase == "card" && cands.len() == 1 { 0 } else { decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None) };
-    let act = cands[k].act.clone();
-    if phase == "card" {
-        g.settle_draft(&act);
-        ps.refused.clear();
-        return;
+/// Return true when this seat should leave the interleaved prep rotation.
+fn prep_step(
+    g: &mut Game,
+    sh: &Shared,
+    cfg: &Cfg,
+    sr: &mut SeatRun,
+    prep: &mut Prep,
+    bans_on: bool,
+    diy_obs: bool,
+    obs_dim: usize,
+) -> bool {
+    if prep.done(g) {
+        return true;
     }
-    ps.steps_n += 1; sr.st.steps += 1;
-    if act == Act::End { ps.done = true; return; }
-    let ok = g.apply_cand(&act);
-    if ok { ps.refused.clear(); } else if let Act::Command(t) = &act { ps.refused.push(*t); }
-    if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
-    if ok {
-        match act { Act::Freeze => ps.froze = true, Act::Field(u) => ps.fielded.push(u), Act::Bench(u) => ps.benched.push(u), Act::Link(s, _) => ps.linked.push(s),
-            Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
-        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::Command(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
-    } else { ps.fails += 1; if ps.fails > 12 { ps.done = true; return; } }
-    if ps.steps_n >= 160 && g.command_drafts.is_empty() { ps.done = true; }
+    let ctx = g.cctx(&sh.tabs);
+    let (phase, cands) = prep.candidates(g, sh, &ctx);
+    let k = if phase == "card" && cands.len() == 1 {
+        0
+    } else {
+        decide(
+            g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(),
+            bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps,
+            sr.phi, &mut sr.tr, &mut sr.dec_n, None,
+        )
+    };
+    match prep.apply(g, sh, &mut sr.st, &mut sr.last, phase, &cands[k].act) {
+        // At the step limit, a seat that just picked a draft leaves on its next
+        // turn. Removing it now would change the next shuffle for other seats.
+        PrepResult::Draft => false,
+        PrepResult::End => true,
+        PrepResult::Applied(_) => prep.done(g),
+    }
 }
 
 /// the end of a seat's prep after its decisions: layoutOnly (the built-in layout), the layout tools, the temp row, autosell, the
 /// round's records (env.rs run_game_cap)
 fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
-    // layoutOnly (the built-in layout)
-    let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
-    if !chosen.is_empty() {
-        let plan = g.plan_layout(&chosen);
-        let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
-        for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
-        for _pass in 0..3 {
-            let mut moved = false;
-            for p in &chosen {
-                let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
-                let loc = match g.find(p.uid) { Some(l) => l, None => continue };
-                let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
-                if loc == Loc::Board(k) && cur_dir == dir { continue; }
-                if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
-            }
-            if !moved { break; }
-        }
-        for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
-        g.auto_links(&sh.gains);
-        g.place_links(&sh.gains);
-    }
+    builtin_layout(g, sh, None, &mut 0, false, false, &mut sr.tr);
     if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
     g.bot_resolve_temp();
     // the layout tools of the solo env, per seat: the scorer picker (ECON_PICK) or the placement generator (ECON_GEN / ECON_GEN_RS),
@@ -882,7 +953,7 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
 /// real.coop.hcDmgAll / faDmgAll: the four seats' hcDmg / faDmg in seat order (every seat's record; the reward's relative part).
 pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, None, None) }
 /// run_coop as rotation `rot` (0–3) of a duplicate deal (ECON_COOP_DUP: sh_env's game index g → seed0 + g / 4, rotation g % 4): the
-/// seats ask for dup_bands(rot) at BAND_DRAFT; None = run_coop
+/// seats rotate the playable bands at BAND_DRAFT; None = run_coop
 pub fn run_coop_dup(sh: &Shared, cfg: &Cfg, seed: u32, rot: Option<usize>) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, None, rot) }
 /// run_coop with the placement generator's capture (crate::serve coop_states): one CapRound per normal round after its 联防.
 /// The capture only clones; the match is the same with or without it.
@@ -907,21 +978,24 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
     // ---- INFO_CHECK (co-op: no core-group choice) / BAND_DRAFT
     c.set_all(|g| g.phase = Phase::InfoCheck);
     c.set_all(|g| g.phase = Phase::BandDraft);
-    let dup_b = dup.map(dup_bands);
-    let draft = band_draft(&mut c, dup_b.as_deref());
+    let draft = band_draft(&mut c, dup);
     // the seats' nets (ECON_COOP_NETS: each band its own; the main net otherwise; ECON_COOP_POOL: a seat may play an earlier net of
     // its band instead) and the teammate snapshots (crate::econ::team): the match start, then every round's start and end
     Acting::clear();
-    coop_nets_refresh();
-    if !coop_net_bands().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_NETS needs an attention net as the main net"); }
-    if !coop_pool().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_POOL needs an attention net as the main net"); }
+    let current = coop_nets(Some(d));
+    coop_nets_refresh(current);
+    let history = coop_pool_for(Some(d));
+    if !current.read().unwrap().slots.is_empty() && sh.attn.is_none() { panic!("ECON_COOP_NETS needs an attention net as the main net"); }
+    if !history.is_empty() && sh.attn.is_none() { panic!("ECON_COOP_POOL needs an attention net as the main net"); }
     let pool_ix: [Option<usize>; SEATS] = std::array::from_fn(|i| {
-        let pool = c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| x.1.len()).unwrap_or(0);
+        let pool = c.seats[i].band_id.as_deref().and_then(|b| history.iter().find(|x| x.0 == b)).map(|x| x.1.len()).unwrap_or(0);
         pool_pick(seed, i, dup, pool, pool_p())
     });
     let nets: [Option<std::sync::Arc<crate::econ::attn::AttnNet>>; SEATS] = std::array::from_fn(|i| match pool_ix[i] {
-        Some(k) => c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| x.1[k].clone()),
-        None => c.seats[i].band_id.as_deref().and_then(coop_net),
+        Some(k) => c.seats[i].band_id.as_deref().and_then(|b| history.iter().find(|x| x.0 == b)).map(|x| x.1[k].clone()),
+        None => c.seats[i].band_id.as_deref().and_then(|b| {
+            current.read().unwrap().slots.iter().find(|x| x.band == b).map(|x| x.net.clone())
+        }),
     });
     // each seat's random-action probability: a pool seat ECON_COOP_POOL_EPS, a current-net seat its band's ECON_COOP_BAND_EPS
     let eps: [f64; SEATS] = std::array::from_fn(|i| if pool_ix[i].is_some() && nets[i].is_some() { pool_eps() } else { band_eps(c.seats[i].band_id.as_deref()) });
@@ -944,7 +1018,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                     let cands = g.diy_candidates(&sh.tabs, &bst);
                     if cands.len() == 1 { break; }
                     let ctx = g.cctx(&sh.tabs);
-                    let k = decide(g, sh, cfg, &ctx, "diy", &cands, &mut sr.ec, &sr.st, None, bans_on, diy_obs, Some(&bst), obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None);
+                    let k = decide(g, sh, cfg, &ctx, "diy", &cands, &mut sr.ec, &sr.st, None, bans_on, diy_obs, Some(&bst), obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
                     nsteps.push(cands.len());
                     let (ti, ci) = match cands[k].act { Act::Diy(ti, ci) => (ti, ci), _ => break };
                     let si = bst.picks.iter().filter(|p| p.tier == tier).count();
@@ -1008,7 +1082,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                     let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
                     let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
                     let pick = if cands.is_empty() { available[0] } else {
-                        let a = decide(g, sh, cfg, &ctx, "card", &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None);
+                        let a = decide(g, sh, cfg, &ctx, "card", &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
                         match cands[a].act { Act::Card(k) => k, _ => available[0] }
                     };
                     taken.push(pick);
@@ -1019,24 +1093,16 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         // ---- PREP: every seat's prep start, then each seat's steps in seat order, then every seat's prep end
         for &i in &alive {
             let g = c.take(i);
-            g.phase = Phase::Prep; g.ready = false;
-            g.begin_command_prep();
-            g.check_item_merges(true);
-            g.recompute();
-            let mut ev = Ev { round: Some(r), ..Default::default() };
-            g.dispatch(Hook::PrepStart, &mut ev);
-            g.temp_layers = None;
-            g.recompute();
+            g.enter_prep();
         }
         // the seats' decisions interleaved one at a time (interleave_prep); the shared state, the seat's net and its teammates (the
         // round-start snapshot: the others' moves in this prep are not in it) are handed over before every single decision
         for &i in &alive { let g = c.take(i); prep_begin(g, sh, &mut runs[i], r); }
-        let mut pst: Vec<PrepSt> = (0..SEATS).map(|_| PrepSt::default()).collect();
+        let mut preps: [Prep; SEATS] = std::array::from_fn(|_| Prep::default());
         let seq = interleave_prep(&alive, seed, r, |i| {
             c.take(i);
             let _act = Acting::new(i, &nets, &snaps, &eps);
-            prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut pst[i], bans_on, diy_obs, obs_dim);
-            pst[i].done
+            prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut preps[i], bans_on, diy_obs, obs_dim)
         });
         if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
         for &i in &alive { c.take(i); prep_finish(&mut c.seats[i], sh, cfg, &mut runs[i], r); }
@@ -1049,9 +1115,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             if cap_on { cap_prep[i] = Some(cap_clone(g)); }
             g.set_ready(true).expect("co-op prep ended before the seat could ready");
             g.resolve_stash();
-            let mut ev = Ev { round: Some(r), ..Default::default() };
-            g.dispatch(Hook::PrepEnd, &mut ev);
-            g.ps_end_prep();
+            g.finish_prep(false);
         }
         for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
         if boss_round {
@@ -1157,7 +1221,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             let co = o["coop"].as_object_mut().unwrap();
             let all = |b: &Option<BossOut>| Value::Array((0..SEATS).map(|j| jn(crate::jsmath::fixed_num(b.as_ref().map(|x| x.dmg[j]).unwrap_or(0.0), 6))).collect());
             co.insert("hcDmgAll".into(), all(&hc)); co.insert("faDmgAll".into(), all(&fa));
-            if !coop_pool().is_empty() { co.insert("net".into(), json!(match pool_ix[i] { Some(k) => format!("pool:{}", k), None => "cur".to_string() })); }
+            if !history.is_empty() { co.insert("net".into(), json!(match pool_ix[i] { Some(k) => format!("pool:{}", k), None => "cur".to_string() })); }
             if let Some(r) = dup { co.insert("dup".into(), json!(r)); co.insert("dupSeed".into(), json!(seed)); }
         }
         let diy = sr.diy_out.map(|(picks, nsteps)| json!({ "picks": picks, "steps": nsteps, "stock": g.diy_stock_json() }));
@@ -1256,12 +1320,9 @@ pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<
     let _blend = crate::teach::BlendGuard::new(g.seed);
     crate::diy::put_view(seat_view(&g));
     if !crate::teach::apply_plan(&mut g, &crate::teach::plan_out(plan), 8) { return Err("the plan did not apply".into()); }
-    let r = g.round;
     g.set_ready(true).map_err(|e| format!("replay seat cannot ready: {e:?}"))?;
     g.resolve_stash();
-    let mut ev = Ev { round: Some(r), ..Default::default() };
-    g.dispatch(Hook::PrepEnd, &mut ev);
-    g.ps_end_prep();
+    g.finish_prep(false);
     g.phase = Phase::Combat;
     combat_sh.put(&mut g);
     let pp = run_normal_seat_s(&mut g, sim, seat, root);

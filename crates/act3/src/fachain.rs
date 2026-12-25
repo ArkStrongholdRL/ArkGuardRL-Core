@@ -32,7 +32,7 @@
 use crate::env::{run_game_cap, Cfg, Shared};
 use crate::game::*;
 use crate::data::BId;
-use crate::ev::{Ev, Hook};
+pub use crate::live::prep_end;
 use crate::teach::{self, Plan, TeachCfg, Teacher, WaveJs};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -59,8 +59,10 @@ fn env_num(k: &str, d: f64) -> f64 { match std::env::var(k) { Ok(s) if !s.is_emp
 /// the ppo / eval game setup (bin/sh_env.rs policy mode with ECON_REAL=1), plus a teacher that only drives the captures:
 /// pn 0 (no normal-round states) and boss_low_lp 0 (the FA keeps its real LP)
 pub fn cfg_for(greedy: bool) -> Result<Cfg, String> {
+    if !cfg!(feature = "native-placement") { return Err("fachain requires native-placement".into()); }
     if std::env::var("ECON_REAL").map(|v| v != "1").unwrap_or(true) { return Err("fachain needs ECON_REAL=1".into()); }
     let gen = teach::GenCfg::from_env().ok_or("fachain needs the generator (ECON_GEN_RS)")?;
+    #[cfg(feature = "native-placement")]
     if crate::gen::rs().is_none() { return Err("fachain needs ECON_GEN_RS (the in-process generator answers the mode-a requests)".into()); }
     Ok(Cfg { greedy, phi: env_num("ECON_PHI", 0.5), no_hunt: std::env::var("ECON_NOHUNT").map(|v| v != "0").unwrap_or(true), hard_ban: env_num("ECON_HARDBAN", 0.0),
         salt: env_num("ECON_SALT", 0.0), trace: false,
@@ -92,17 +94,6 @@ fn map_json(m: &[(String, f64)]) -> Value { Value::Object(m.iter().map(|(k, v)| 
 fn row_json(r: &[f64; 5]) -> Value { Value::Array(r.iter().map(|x| teach::jn(*x)).collect()) }
 fn seed_mix(seed: u32, salt: u32, i: u32) -> u32 { seed.wrapping_mul(7919) ^ salt.wrapping_mul(31337) ^ i.wrapping_add(1).wrapping_mul(104729) ^ 0xFAC4_A1E5 }
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
-/// env.rs's steps between the capture and the fight: set_ready, resolve_stash, onPrepEnd (the 休整期结束时 traits — some
-/// positional, so after the layout — add layers here), resolve_stash again (PlayerState.endPrep; its offers / shop / funds
-/// bookkeeping does not reach the battle), recompute
-pub fn prep_end(g: &mut Game) {
-    let _ = g.set_ready(true);
-    g.resolve_stash();
-    let mut ev = Ev { round: Some(g.round), ..Default::default() };
-    g.dispatch(Hook::PrepEnd, &mut ev);
-    g.resolve_stash();
-    g.recompute();
-}
 
 struct Cand { plan: Plan, src: &'static str, rows: Vec<[f64; 5]>, gains: Vec<Vec<(String, f64)>>, temp: Vec<Vec<(String, f64)>>,
     hc: Vec<Option<Vec<[f64; 5]>>>, entered: Vec<bool> }
@@ -140,6 +131,7 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
     let st = teach::state_of(&mut g0, wave, true);
     let body = json!({ "state": st, "seed": seed_mix(seed, 14, 0), "mode": "a", "K": a.k.saturating_sub(1), "plans": true });
     let mut cands: Vec<(Plan, &'static str)> = vec![(start, "greedy")];
+    #[cfg(feature = "native-placement")]
     match crate::gen::rs().unwrap().respond(&body) {
         Ok(r) => for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             if cands.len() >= a.k { break; }

@@ -9,8 +9,12 @@ publish = false
 name = "_act3"
 crate-type = ["cdylib"]
 
+[features]
+default = ["native-placement"]
+native-placement = ["stronghold_rs/native-placement"]
+
 [dependencies]
-stronghold_rs = { path = "../act3" }
+stronghold_rs = { path = "../act3", default-features = false }
 pyo3 = { version = "=0.27.2", features = ["extension-module", "abi3-py310"] }
 numpy = "=0.27.1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

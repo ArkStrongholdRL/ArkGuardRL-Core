@@ -10,6 +10,7 @@ artifacts/
 checkpoints/
 datasets/
 game/
+!crates/act3/src/game/
 *.pt
 *.pth
 *.ckpt

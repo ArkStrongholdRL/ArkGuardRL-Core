@@ -222,19 +222,16 @@ pub fn clemnt(b: &mut Battle, u: UId) -> Kit {
 
 #[cfg(test)]
 mod tests {
-    use super::{cannot_carry, Battle, Rc};
-    use crate::sim::defs::SimData;
+    use super::{cannot_carry, Battle};
+    use crate::sim::defs::test_data;
     use serde_json::json;
 
     #[test]
     fn carry_checks_teleport_immunity_outside_the_status_catalogue() {
-        let data = Rc::new(SimData::load(concat!(
-            env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
-        )));
         let route = json!({"motion":"WALK","start":[9,5],"end":[9,2]});
         let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
             "waveTemplate":{"routes":[route]},"routes":[route]});
-        let mut b = Battle::new(data, &spec, 1, "probe");
+        let mut b = Battle::new(test_data(), &spec, 1, "probe");
         for key in ["enemy_9036_acweb", "enemy_9038_achest", "enemy_1000_gopro_2"] {
             b.queue_spawn(&json!({"time":0, "enemyKey":key,
                 "route":route,"routeIndex":0}), true);

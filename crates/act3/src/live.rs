@@ -10,7 +10,9 @@ use crate::data::Data;
 use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
+use crate::ev::{Ev, Hook};
 use crate::game::*;
+pub use crate::game::LiveView;
 use crate::jsv;
 use crate::teach::{self, Plan};
 use crate::waves::{Pick, Setup, Wave};
@@ -21,16 +23,6 @@ type Res<T> = Result<T, String>;
 /// the caller's placement: the generator's state (teach::state_of) → {"plan", "changed", "fallback"} (gen::Placement::respond)
 pub type Place<'a> = &'a dyn Fn(&Value) -> Res<Value>;
 
-/// what the screen settles for a live seat, where a simulated match would derive it
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LiveView {
-    /// the seat plays the right half of the leader field
-    pub right_half: bool,
-    /// the round's enemy (HP, speed) multipliers, when the caller knows better than the mode table
-    pub enemy_scale: Option<(f64, f64)>,
-    /// and its (ATK multiplier, attack speed bonus), which only a battle reads
-    pub enemy_attack: Option<(f64, f64)>,
-}
 impl LiveView {
     /// the known multipliers in place of the mode table's `base`, on the spawns of a battle
     pub fn rescale(&self, base: &Map<String, Value>, spawns: &mut [Value]) {
@@ -307,7 +299,10 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     } else { g.wave = wave; }
     // ---- seat
     bring(&mut g, sh, own.get("diy").unwrap_or(&null))?;
-    g.band_id = text(own, "bandId").map(|s| s.to_string());
+    if let Some(band) = text(own, "bandId").filter(|s| !s.is_empty()) {
+        d.validate_band_identity(band).map_err(|why| format!("self.bandId: {why}"))?;
+        g.band_id = Some(band.to_owned());
+    }
     g.lp = num(own, "lp").unwrap_or(0.0);
     g.funds = num(own, "funds").unwrap_or(0.0);
 
@@ -590,6 +585,17 @@ fn field(g: &mut Game, plan: &Value) -> Vec<Value> {
     summons(g).into_iter().filter(|x| !before.contains(x)).filter_map(|(u, k, dir)| g.piece(u).map(|p| json!([g.d.token_ids[p.id as usize], p.owner_uid, key_str(k), dir.as_str()]))).collect()
 }
 
+/// Apply prep-end traits after placement so positional effects reach the preview.
+/// Omit the offer, shop and funds bookkeeping that cannot affect this fight.
+pub fn prep_end(g: &mut Game) {
+    let _ = g.set_ready(true);
+    g.resolve_stash();
+    let mut ev = Ev { round: Some(g.round), ..Default::default() };
+    g.dispatch(Hook::PrepEnd, &mut ev);
+    g.resolve_stash();
+    g.recompute();
+}
+
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
 /// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir, [equipment id]]]}. The board is completed as in
 /// `layout`.
@@ -609,7 +615,7 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     fill(&mut g, own);
     let plan = generated(&mut g, place, own)?;
     field(&mut g, &plan["plan"]);
-    crate::fachain::prep_end(&mut g);
+    prep_end(&mut g);
     let wave = full_wave(&g);
     let board: Plan = g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();
     let fought = teach::Teacher::new(teach::TeachCfg::from_env(), false).eval_normal(&mut g, &crate::env::sim_ctx(), &wave, &board, &[1]);
@@ -639,4 +645,61 @@ pub fn squad(sh: &Shared, req: &Value) -> Res<Value> {
     let st = g.diy.as_ref().map(|s| s.roster.clone()).unwrap_or_default();
     if st.len() != req.as_object().map_or(0, |o| o.len()) { return Err("a 自选 pick is not in the table".into()); }
     Ok(Value::Object(st.iter().flat_map(|p| [p.base, p.golden]).map(|c| (g.d.ch_raw(c).id.clone(), g.d.ch(c).raw.clone())).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiplayer_snapshot_can_read_protect_before_its_unsupported_upgrade() {
+        let sh = Shared::load_mode(None, "mode_multi_abyss");
+        assert!(sh.d.validate_band("band_protect").unwrap_err().contains("skill_drop_hp_to_low_gain_coin"));
+        let mut req = json!({
+            "phase": "econ",
+            "state": {
+                "match": {"round": 1, "stageId": "act3autochess_m02"},
+                "self": {
+                    "bandId": "band_protect", "lp": 10, "funds": 3,
+                    "command": {"effectId": "aceffect_band_93"},
+                    "shop": {"level": 1, "slots": []}, "hand": [], "board": []
+                }
+            }
+        });
+        assert!(!decision(&sh, &req).unwrap().cands.is_empty());
+        assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
+
+        req["state"]["self"]["bandId"] = json!("missing_band");
+        assert!(weakest(&sh, &req).unwrap_err().contains("unknown band"));
+    }
+
+    #[test]
+    fn multiplayer_dice_swap_is_readable_without_enabling_unported_action() {
+        let sh = Shared::load_mode(None, "mode_multi_abyss");
+        let mut req = json!({
+            "phase": "econ",
+            "state": {
+                "match": {"round": 4, "stageId": "act3autochess_m02"},
+                "self": {
+                    "bandId": "band_bonus", "lp": 10, "funds": 3,
+                    "command": {"effectId": "aceffect_band_94", "usesLeft": 1},
+                    "shop": {"level": 1, "slots": []}, "hand": [], "board": []
+                }
+            }
+        });
+        assert!(!decision(&sh, &req).unwrap().cands.is_empty());
+        assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
+
+        let _view = ViewGuard::new();
+        let (mut g, _) = seat(&sh, &req).unwrap();
+        assert_eq!(g.band_id.as_deref(), Some("band_bonus"));
+        assert_eq!(g.command_band(), Some("band_protect"));
+        assert_eq!(g.command_skill().unwrap()["effectId"], "aceffect_band_94");
+        assert!(!g.command_usable());
+        assert_eq!(g.use_command_effect("aceffect_band_94"), Err(crate::band::ERR_NOT_PORTED));
+        assert_eq!((g.lp, g.funds), (10.0, 3.0));
+
+        req["state"]["self"]["command"]["effectId"] = json!("missing_effect");
+        assert!(weakest(&sh, &req).unwrap_err().contains("unknown effect"));
+    }
 }
