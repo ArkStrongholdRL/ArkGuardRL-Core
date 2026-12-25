@@ -18,6 +18,10 @@ impl Hook {
             Hook::Destroy => "onDestroy", Hook::Layers => "onLayers", Hook::ActiveBonds => "onActiveBonds",
         }
     }
+    /// Explicit retriggers never simulate shop pricing.
+    pub(crate) fn retrigger(event: &str) -> Option<Self> {
+        Self::of_garrison_event(event).filter(|hook| *hook != Self::Price)
+    }
     /// garrison eventType → hook (GARRISON_HOOK)
     pub fn of_garrison_event(t: &str) -> Option<Hook> {
         match t {

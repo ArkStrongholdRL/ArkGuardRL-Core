@@ -4,6 +4,7 @@ use super::{bnum, ids, layers::{Amount, Layer, Method}, require_active_of};
 use crate::{data::Garrison, ev::Hook};
 use serde_json::Value;
 
+type Check = (&'static str, fn(&str) -> bool);
 type Decode = fn(&Value, &Value) -> Layer;
 
 pub(super) struct Rule {
@@ -12,7 +13,9 @@ pub(super) struct Rule {
     decode: Option<Decode>,
     #[cfg(test)] pub(super) bb: &'static [&'static str],
     #[cfg(test)] pub(super) strings: &'static [&'static str],
-    #[cfg(test)] pub(super) enums: &'static [(&'static str, &'static [&'static str])],
+    pub(super) desc: Option<&'static str>,
+    pub(super) ignored: Option<&'static str>,
+    #[cfg(test)] pub(super) enums: &'static [Check],
 }
 
 // Generic handlers follow eventType. Named hooks require a matching event.
@@ -33,6 +36,16 @@ impl Rule {
         }
     }
 
+    const fn reads_desc(mut self, reason: &'static str) -> Self {
+        self.desc = Some(reason);
+        self
+    }
+
+    const fn ignores(mut self, name: &'static str) -> Self {
+        self.ignored = Some(name);
+        self
+    }
+
     const fn layers(mut self, decode: Decode) -> Self {
         self.decode = Some(decode);
         self
@@ -44,9 +57,9 @@ const fn rule(
     key: &'static str,
     bb: &'static [&'static str],
     strings: &'static [&'static str],
-    enums: &'static [(&'static str, &'static [&'static str])],
+    enums: &'static [Check],
 ) -> Rule {
-    Rule { key, timing: Timing::Event, decode: None, #[cfg(test)] bb, #[cfg(test)] strings, #[cfg(test)] enums }
+    Rule { key, timing: Timing::Event, decode: None, desc: None, ignored: None, #[cfg(test)] bb, #[cfg(test)] strings, #[cfg(test)] enums }
 }
 
 impl Garrison {
@@ -75,22 +88,19 @@ impl Garrison {
 
 fn offset(s: &Value) -> i32 { if s["dir"] == "behind" { -1 } else { 1 } }
 
-const DIRECTIONS: &[&str] = &["front", "behind"];
-// trigger_garrisons accepts all mapped garrison events except SERVER_PRICE.
-const EVENTS: &[&str] = &[
-    "SERVER_GAIN", "SERVER_PREP_START", "SERVER_PREP_FIN",
-    "SERVER_CHESS_SOLD", "SERVER_REFRESH_SHOP", "SERVER_BATTLE_FIN",
-];
-const SAME_ROW: &[&str] = &["character_same_row"];
+const DIR: Check = ("dir", |s| matches!(s, "front" | "behind"));
+const EVENT: Check = ("event", |s| Hook::retrigger(s).is_some());
+const SAME_ROW: Check = ("conditionkey", |s| s == "character_same_row");
+const METHOD: Check = ("add_method", |s| !matches!(Method::parse(s), Method::Unknown));
 const UPGRADE: &[&str] = &["count", "delta_count", "max_count", "n"];
 const SHOP_POOLS: &[&str] = &["pool1", "pool2", "pool3", "pool4", "pool5", "pool6", "max_pool"];
 
 pub(super) static RULES: &[Rule] = &[
-    rule("SERVER_ADD_BOND_CHESS_ALL", &["count"], &[], &[])
+    rule("SERVER_ADD_BOND_CHESS_ALL", &["count"], &[], &[]).reads_desc("require_active_of")
         .layers(|bb, _| Layer::Own(bnum(bb.get("count"), 0.))),
-    rule("SERVER_ADD_BOND", &["count", "check_count"], &["bond"], &[("conditionkey", SAME_ROW)])
+    rule("SERVER_ADD_BOND", &["count", "check_count"], &["bond"], &[SAME_ROW]).reads_desc("require_active_of + sibling description equality")
         .layers(|bb, s| Layer::Listed { bonds: ids(s.get("bond")), count: bnum(bb.get("count"), 0.) }),
-    rule("SERVER_ADD_BOND_METHOD", &["multi", "max"], &["bond", "add_method"], &[])
+    rule("SERVER_ADD_BOND_METHOD", &["multi", "max"], &["bond"], &[METHOD]).reads_desc("require_active_of")
         .layers(|bb, s| Layer::Scaled {
             bonds: ids(s.get("bond")),
             method: Method::parse(s["add_method"].as_str().unwrap_or("")),
@@ -99,35 +109,35 @@ pub(super) static RULES: &[Rule] = &[
         }),
     rule("SERVER_ADD_BOND_ACTIVATED_MOST_LAYER", &["count"], &[], &[]),
     rule("SERVER_ADD_BOND_IN_HAND", &["count"], &[], &[]),
-    rule("SERVER_ADD_BOND_POSITION", &["count"], &[], &[("dir", DIRECTIONS)])
+    rule("SERVER_ADD_BOND_POSITION", &["count"], &[], &[DIR])
         .layers(|bb, s| Layer::Position { offset: offset(s), amount: Amount::Fixed(bnum(bb.get("count"), 0.)) }),
     // The sell-price variant reads multi only. Upstream also ignores bb.count.
-    rule("SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE", &["multi"], &[], &[("dir", DIRECTIONS)])
+    rule("SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE", &["multi"], &[], &[DIR]).ignores("count")
         .layers(|bb, s| Layer::Position { offset: offset(s), amount: Amount::SellPrice(bnum(bb.get("multi"), 1.)) }),
-    rule("SERVER_ADD_BOND_ROUND_COIN_COST", &["count", "layer", "max"], &["bond"], &[]),
-    rule("SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER", &["multiplier", "max_layer"], &["bond"], &[]),
-    rule("SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT", &["refresh_cnt", "layer"], &["bond"], &[]).at(Timing::Only(Hook::Refresh)),
+    rule("SERVER_ADD_BOND_ROUND_COIN_COST", &["count", "layer", "max"], &["bond"], &[]).reads_desc("require_active_of"),
+    rule("SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER", &["multiplier", "max_layer"], &["bond"], &[]).reads_desc("require_active_of"),
+    rule("SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT", &["refresh_cnt", "layer"], &["bond"], &[]).at(Timing::Only(Hook::Refresh)).reads_desc("require_active_of"),
     rule("SERVER_CHESS_PRICE", &["price"], &[], &[]).at(Timing::Only(Hook::Price)),
     rule("SERVER_GAIN_EQUIP", &["count"], &["chess"], &[]),
     rule("SERVER_GAIN_FREE_REFRESH_COUNT", &["count"], &[], &[]),
     rule("SERVER_POOL_EQUIP", &["count"], &["pool"], &[]),
-    rule("SERVER_POOL_CHAR", &["count", "check_count"], &["pool"], &[("conditionkey", SAME_ROW)]),
-    rule("SERVER_MOST_BOND", &["check_count"], &[], &[("conditionkey", SAME_ROW)]),
+    rule("SERVER_POOL_CHAR", &["count", "check_count"], &["pool"], &[SAME_ROW]),
+    rule("SERVER_MOST_BOND", &["check_count"], &[], &[SAME_ROW]).reads_desc("self exclusion"),
     rule("SERVER_ONCE_GOLD", &["count"], &[], &[]),
     rule("SERVER_SELL_CHESS_GAIN_SPECIAL_GOODS", &[], SHOP_POOLS, &[]).at(Timing::Only(Hook::Sold)),
-    rule("SERVER_TRIGGER_ANOTHER", &[], &[], &[("event", EVENTS), ("scope", &["front", "farright"])]),
-    rule("SERVER_TRIGGER_FRONT_COUNT", &["count"], &[], &[("event", EVENTS)]),
+    rule("SERVER_TRIGGER_ANOTHER", &[], &[], &[EVENT, ("scope", |s| matches!(s, "front" | "farright"))]),
+    rule("SERVER_TRIGGER_FRONT_COUNT", &["count"], &[], &[EVENT]),
     rule("SERVER_FRONT_SAME_EFFECT_PREP_FIN", &[], &[], &[]),
-    rule("SERVER_SELF_SELL_PRICE_DELTA", &["count", "max"], &[], &[]),
+    rule("SERVER_SELF_SELL_PRICE_DELTA", &["count", "max"], &[], &[]).reads_desc("text_cap"),
     rule("SERVER_SELF_SELL_PRICE_FIXED", &["price"], &[], &[]),
     rule("SERVER_GAIN_RANDOM_EQUIP", &["count"], &[], &[]),
     rule("SERVER_GAIN_SPECIAL_REFRESH_BOND_CHAR", &["count"], &["bond"], &[]),
     rule("SERVER_UPGRADE_SELF_EQUIP", &[], &[], &[]),
-    rule("SERVER_ADD_BOND_UPGRADE_LAYER", UPGRADE, &["bond"], &[]),
+    rule("SERVER_ADD_BOND_UPGRADE_LAYER", UPGRADE, &["bond"], &[]).reads_desc("require_active_of"),
     rule("SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT", UPGRADE, &[], &[]),
     rule("SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR", &["count", "max_count"], &["bond"], &[]).at(Timing::Only(Hook::BattleResult)),
     rule("SERVER_CONVERT_TEMP_BOND", &["count"], &["bond"], &[]).at(Timing::Override(Hook::PrepStart)),
     rule("SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR", &["count"], &["bond", "bond2"], &[]).at(Timing::Override(Hook::PrepStart)),
-    rule("SERVER_ADD_BOND_BOARD_SELL_PRICE", &["multi", "max"], &["bond"], &[]),
-    rule("SERVER_ADD_BOND_BOARD_EQUIP_CHAR", &["count"], &["bond"], &[]),
+    rule("SERVER_ADD_BOND_BOARD_SELL_PRICE", &["multi", "max"], &["bond"], &[]).reads_desc("require_active_of"),
+    rule("SERVER_ADD_BOND_BOARD_EQUIP_CHAR", &["count"], &["bond"], &[]).reads_desc("require_active_of"),
 ];

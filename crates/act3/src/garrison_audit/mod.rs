@@ -1,25 +1,8 @@
 //! Check a version's raw records before loading the rest of the simulation.
 //! Use the dispatcher's own keys and hook resolution, including timing overrides.
-use super::{bnum, layers::Method, rules::RULES};
+use super::{bnum, rules::RULES};
 use crate::ev::Hook;
 use serde_json::{json, Value};
-
-fn text_dependency(key: &str) -> Option<&'static str> {
-    match key {
-        "SERVER_ADD_BOND" => Some("require_active_of + sibling description equality"),
-        "SERVER_ADD_BOND_CHESS_ALL"
-        | "SERVER_ADD_BOND_METHOD"
-        | "SERVER_ADD_BOND_ROUND_COIN_COST"
-        | "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER"
-        | "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT"
-        | "SERVER_ADD_BOND_UPGRADE_LAYER"
-        | "SERVER_ADD_BOND_BOARD_SELL_PRICE"
-        | "SERVER_ADD_BOND_BOARD_EQUIP_CHAR" => Some("require_active_of"),
-        "SERVER_MOST_BOND" => Some("self exclusion"),
-        "SERVER_SELF_SELL_PRICE_DELTA" => Some("text_cap"),
-        _ => None,
-    }
-}
 
 #[derive(Default)]
 struct Audit {
@@ -47,7 +30,7 @@ impl Audit {
         if let Err(expected) = rule.hook(hook) {
             self.errors.push(format!("{label}: {event}, expected {expected:?}"));
         }
-        if let Some(reason) = text_dependency(key) {
+        if let Some(reason) = rule.desc {
             self.notes.push(format!("{label}: desc ({reason})"));
         }
         for field in ["bb", "bbStr"] {
@@ -59,24 +42,15 @@ impl Audit {
             for (name, value) in params {
                 let name = name.as_str();
                 let valid = if field == "bb" {
-                    // Both reference and Core only use multi for these two records.
-                    if key == "SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE"
-                        && name == "count"
-                        && matches!(id, "garrison_28_a" | "garrison_28_b")
-                        && value == 1
-                    {
-                        self.notes.push(format!("{label}: unused bb.count=1"));
-                        continue;
+                    let ignored = rule.ignored == Some(name);
+                    if ignored {
+                        self.notes.push(format!("{label}: unused bb.{name}={value}"));
                     }
-                    rule.bb.contains(&name) && bnum(Some(value), f64::NAN).is_finite()
+                    (ignored || rule.bb.contains(&name)) && bnum(Some(value), f64::NAN).is_finite()
                 } else if let Some(s) = value.as_str() {
                     (name == "conditionkey" && s == "character_target_inboard")
-                        || (rule.strings.contains(&name)
-                            && (name != "add_method" || !matches!(Method::parse(s), Method::Unknown)))
-                        || rule
-                            .enums
-                            .iter()
-                            .any(|(k, choices)| *k == name && choices.contains(&s))
+                        || rule.strings.contains(&name)
+                        || rule.enums.iter().any(|(k, check)| *k == name && check(s))
                 } else {
                     false
                 };
@@ -141,4 +115,22 @@ fn rejects_schema_drift() {
     row["eventType"] = json!("SERVER_PREP_FIN");
     audit.check("reused", &row);
     assert!(audit.errors.is_empty(), "{:?}", audit.errors);
+}
+
+#[test]
+fn validates_retrigger_events_and_ignored_fields_by_rule() {
+    let mut row = json!({"eventType":"SERVER_GAIN", "effectKey":"SERVER_TRIGGER_ANOTHER",
+        "bb":{}, "bbStr":{"event":"SERVER_PREP_FIN"}});
+    let mut audit = Audit::default();
+    audit.check("new", &row);
+    row["bbStr"]["event"] = json!("SERVER_PRICE");
+    audit.check("price", &row);
+    assert_eq!(audit.errors.len(), 1);
+    assert!(audit.errors[0].contains("price SERVER_TRIGGER_ANOTHER: unsupported bbStr.event"));
+    let mut audit = Audit::default();
+    audit.check("new", &json!({"eventType":"SERVER_GAIN",
+        "effectKey":"SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE",
+        "bb":{"count":3, "multi":1}, "bbStr":{"dir":"front"}}));
+    assert!(audit.errors.is_empty());
+    assert!(audit.notes[0].contains("unused bb.count=3"));
 }

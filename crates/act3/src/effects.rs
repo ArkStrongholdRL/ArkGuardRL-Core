@@ -263,8 +263,7 @@ impl<'d> Game<'d> {
     /// triggerGarrisons(piece, eventType, { asPiece })
     pub fn trigger_garrisons(&mut self, uid: u32, event_type: &str, as_uid: Option<u32>) -> i64 {
         let piece = match self.piece(uid) { Some(p) if p.kind == Kind::Chess => p.clone(), _ => return 0 };
-        let hook = if event_type == "SERVER_PRICE" { None } else { Hook::of_garrison_event(event_type) };
-        let hook = match hook { Some(h) => h, None => return 0 };
+        let Some(hook) = Hook::retrigger(event_type) else { return 0 };
         if self.dispatch_depth >= MAX_DEPTH { return 0; }
         let as_piece = match as_uid { Some(a) => match self.piece(a) { Some(p) if p.kind == Kind::Chess => Some(p.clone()), _ => return 0 }, None => None };
         let selfp = as_piece.as_ref().unwrap_or(&piece);
