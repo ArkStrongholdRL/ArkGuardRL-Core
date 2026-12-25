@@ -4,6 +4,46 @@ import os
 from pathlib import Path
 
 _loaded = None
+_LEGACY_VERSION = 'act3autochess@V3_1_1'
+
+
+def _data_paths(root, *, live_data=None):
+    """Use one version for raw records, generated tables and economy inputs."""
+    game = live_data
+    manifest = root / 'reference.json'
+    info = json.loads(manifest.read_bytes()) if manifest.is_file() else {}
+    if game is None:
+        # The original V3_1_1 import and its first pinned bundles predate this field.
+        version = info.get('version', _LEGACY_VERSION)
+    else:
+        version = json.loads((game / 'config.json').read_bytes())['version']['id']
+        if 'version' in info and info['version'] != version:
+            raise ValueError(f'{game}/config.json does not match {manifest}')
+    if version not in (_LEGACY_VERSION, 'act3autochess@V3_1_2'):
+        raise ValueError(f'unsupported Act3 data version: {version!r}')
+    tag = version.split('@')[1].lower()
+    econ = root / 'training/econ'
+    if game is None:
+        game = root / 'data/stronghold-protocol' / version.lower().replace('@', '-')
+        if json.loads((game / 'config.json').read_bytes())['version']['id'] != version:
+            raise ValueError(f'{game}/config.json does not match bundle version {version}')
+        loadout = root / f'data/loadout_{tag}.json'
+        diy = root / f'engine/diy_{tag}.json'
+    else:
+        loadout = econ / 'versions' / tag / 'loadout.json'
+        diy = root / f'engine/diy_{tag}_all.json'
+    paths = {
+        'ECON_VERSION': version, 'SH_DATA_DIR': str(game), 'SH_ECON_DIR': str(econ),
+        'SH_TABLES': str(root / f'engine/tables_{tag}.json'),
+        'SH_LOADOUT': str(loadout), 'SH_DIY': str(diy),
+        'SH_SIMDATA': str(root / f'data/simdata_{tag}_diy_p1.json'),
+    }
+
+    if version != _LEGACY_VERSION:
+        for key in ('SH_TABLES', 'SH_LOADOUT', 'SH_DIY', 'SH_SIMDATA'):
+            if not Path(paths[key]).is_file():
+                raise FileNotFoundError(paths[key])
+    return paths
 
 
 def load(data):
@@ -17,17 +57,13 @@ def load(data):
         if _loaded[1] != root:
             raise RuntimeError(f'the engine already runs on {_loaded[1]}')
         return _loaded[0]
+    paths = _data_paths(root)
     for k in [k for k in os.environ if k.startswith(('SH_', 'ECON_'))]:
         del os.environ[k]
     os.environ.update({
-        'ECON_VERSION': 'act3autochess@V3_1_1',
-        'SH_DATA_DIR': f'{root}/data/stronghold-protocol/act3autochess-v3_1_1',
-        'SH_ECON_DIR': f'{root}/training/econ',
-        'SH_TABLES': f'{root}/engine/tables_v3_1_1.json',
-        'SH_LOADOUT': f'{root}/data/loadout_v3_1_1.json', 'SH_LOADOUT_ID': '0',
-        'SH_SIMDATA': f'{root}/data/simdata_v3_1_1_diy_p1.json',
+        **paths, 'SH_LOADOUT_ID': '0',
         'ECON_DIY': '1', 'ECON_DIY_POOL': f'{root}/data/pool/diy_pool.json',
-        'SH_DIY': f'{root}/engine/diy_v3_1_1.json', 'ECON_DIY_TIERS': '5',
+        'ECON_DIY_TIERS': '5',
         'SH_ENEMY_BUFFS': f'{root}/training/econ/full/enemy_buffs_single20.json',
         'ECON_GEN_RS': f'{root}/models/placement-v0.2.0.genrs', 'ECON_GEN_MODE': 'b', 'ECON_REAL_PICK': 'all',
         'ECON_REAL': '1', 'ECON_REAL_TB_MODE': 'linear', 'ECON_PHI': '0', 'ECON_NOHUNT': '1',

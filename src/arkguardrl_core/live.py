@@ -5,11 +5,11 @@ from pathlib import Path
 
 from . import act3
 
-VERSION = 'act3autochess@V3_1_1'
+VERSION = act3._LEGACY_VERSION  # Historical API constant. The active version comes from game_data.
 
 
 def load(source, game_data):
-    """The extension with AlphaArk v0.3's live rules. `source` is an alpha-ark checkout, `game_data` the V3_1_1 data directory.
+    """The extension with AlphaArk v0.3's live rules. `source` must contain tables for the version in `game_data/config.json`.
 
     The engine reads its switches once per process, so live decisions and `act3.load` cannot share one.
     """
@@ -19,16 +19,12 @@ def load(source, game_data):
         if act3._loaded[1] != key:
             raise RuntimeError(f'the engine already runs on {act3._loaded[1]}')
         return act3._loaded[0]
+    paths = act3._data_paths(source, live_data=game_data)
     for name in [k for k in os.environ if k.startswith(('SH_', 'ECON_'))]:
         del os.environ[name]
-    econ = source / 'training/econ'
     os.environ.update({
-        'ECON_VERSION': VERSION, 'SH_DATA_DIR': str(game_data), 'SH_ECON_DIR': str(econ),
-        'SH_TABLES': str(source / 'engine/tables_v3_1_1.json'),
-        'SH_LOADOUT': str(econ / 'versions/v3_1_1/loadout.json'),
+        **paths,
         'ECON_DIY': '1', 'ECON_DIY_TIERS': '5', 'ECON_DIY_POOL': 'all',
-        'SH_DIY': str(source / 'engine/diy_v3_1_1_all.json'),
-        'SH_SIMDATA': str(source / 'data/simdata_v3_1_1_diy_p1.json'),
         'SH_MAP_FEAT': '1', 'SH_ITEM_ROW': '1', 'ECON_MORPHFEAT': '1', 'ECON_NO_ITEM_SELL': '1', 'ECON_ITEM_DESTROY': '0',
         'ECON_OFFER_WAIT': '1', 'ECON_OFFER_FEAT': '1', 'ECON_MERGE_FEAT': '1', 'ECON_POTENTIAL': '1', 'ECON_CULTIVATE': '6=3,*=0',
     })
