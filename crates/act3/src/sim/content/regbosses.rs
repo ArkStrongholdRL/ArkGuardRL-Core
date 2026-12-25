@@ -656,7 +656,7 @@ fn kit_beast(ab: &EnemyAb) -> Vec<Option<Ability>> {
                     a.set("over", true.into());
                     let mut bs = BuffSpec::new("reg:overload"); bs.persist = true; bs.visible = true; bs.mods = Some(vec![("moveMul".into(), o_move), ("atkPct".into(), o_atk)]); bt.add_buff(e, bs);
                     // SH_REAL_FIXES=beast: 【非命】 "自身占用阻挡数、攻击力与移动速度提升" — Overload.block_volume is added (最终攻势
-                    // h07_11's weight 2 under SH_DEV_FIXES=matrix → 3; 1 → 2 without it). Off = the remake's assignment (→ 1).
+                    // h07_11's weight 2 → 3). Off = the remake's assignment (→ 1).
                     let w0 = bt.units[e].block_weight;
                     if crate::realfix::on(crate::realfix::BEAST) { bt.units[e].block_weight += o_block; } else { bt.units[e].block_weight = o_block; }
                     if crate::realfix::trace_on() { let (w1, hr) = (bt.units[e].block_weight, bt.units[e].hp_ratio()); crate::realfix::trace(bt, json!({ "k": "beastOverload", "fix": crate::realfix::on(crate::realfix::BEAST), "before": w0, "after": w1, "hpRatio": hr })); }

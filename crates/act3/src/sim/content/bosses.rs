@@ -88,12 +88,11 @@ fn on_spawn(b: &mut Battle, e: UId) {
     let kit = match super::ids::boss_kit(b, &key) { Some(k) => k, None => return };
     if super::ids::boss_self_bound(b, &key) {
         let mut bs = BuffSpec::new("boss:selfBound"); bs.persist = true; bs.flags = Some(Flags::of(&["noMove", "selfBound", "unblockable"])); b.add_buff(e, bs);
-    } else if crate::devfix::on(crate::devfix::SELFBIND) {
-        // SH_DEV_FIXES=selfbind (upstream f02c37d1, round 97 §37.436, GitHub #1022): bosses.js REGULATION_SELF_BOUND — 规程's
+    } else {
+        // (upstream f02c37d1, round 97 §37.436, GitHub #1022): bosses.js REGULATION_SELF_BOUND — 规程's
         // 假想敌：械 「持有自缚、不可阻挡、失衡免疫、被传送免疫」, 假想敌：茧 「持有自缚、不可阻挡、失衡免疫」 and 后兽 「自缚」 (PRTS) hold
         // noMove + selfBound and the rest of their line (失衡免疫 = noDisplace); a 自缚 unit is no teleport target (余 S2,
         // 克莱门莎's cabin, clemnt.rs cannot_carry). Kept apart from SELF_BOUND, which the bot's field layout keys on.
-        // Off = 0.4.1: none of them holds 自缚 (克莱门莎's cabin could carry a 失重 械; they wait on their tile either way).
         let extra: Option<&[&str]> = match key.as_str() {
             "enemy_9029_acfnc" | "enemy_9029_acfnc_2" | "enemy_9035_acspider" | "enemy_9035_acspider_2" => Some(&["noMove", "selfBound", "unblockable", "noDisplace"]),
             "enemy_2123_dyjsww" => Some(&["noMove", "selfBound"]),

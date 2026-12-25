@@ -24,7 +24,7 @@ pub struct Ability {
     pub spawn: Option<AbUnitFn>, pub liberate: Option<AbUnitFn>,
     pub before: Option<AbFn>, pub hit_out: Option<AbFn>, pub hit_in: Option<AbFn>, pub taken: Option<AbFn>, pub dealt: Option<AbFn>,
     pub attack: Option<AbFn>, pub blocked: Option<AbFn>, pub killed: Option<AbFn>, pub death: Option<AbFn>, pub other_death: Option<AbFn>,
-    /// its block ended (Battle::block_ended's 'unblocked'; `c.unit` = the blocker) — SH_DEV_FIXES=tumor only
+    /// its block ended (Battle::block_ended's 'unblocked'; `c.unit` = the blocker)
     pub unblocked: Option<AbFn>,
     pub status: Option<AbFn>, pub burst: Option<AbFn>, pub tick: Option<AbTickFn>, pub fire: Option<AbUnitFn>,
     /// a cooldown skill's cast condition (archetypes.js skill({ cond }))
@@ -169,8 +169,8 @@ pub fn install(b: &mut Battle) {
     }), 50.0, Owner::None, false);
     b.on("attack", h(|bt, c| { if let Some(a) = c.attacker { if bt.units[a].side == Side::Enemy { dispatch(bt, a, "attack", c); } } }), 50.0, Owner::None, false);
     b.on("blocked", h(|bt, c| { if let Some(e) = c.enemy { dispatch(bt, e, "blocked", c); } }), 50.0, Owner::None, false);
-    // SH_DEV_FIXES=tumor (upstream 260a5a2b): 'unblocked' reaches the enemy's kit; off = no listener (Battle::block_ended builds no event)
-    if crate::devfix::on(crate::devfix::TUMOR) { b.on("unblocked", h(|bt, c| { if let Some(e) = c.enemy { dispatch(bt, e, "unblocked", c); } }), 50.0, Owner::None, false); }
+    // Upstream 260a5a2b: 'unblocked' reaches the enemy's kit.
+    b.on("unblocked", h(|bt, c| { if let Some(e) = c.enemy { dispatch(bt, e, "unblocked", c); } }), 50.0, Owner::None, false);
     b.on("kill", h(|bt, c| {
         let v = match c.victim { Some(v) => v, None => return };
         if bt.units[v].side != Side::Enemy || ab_of_opt(bt, v).is_none() { return; }
@@ -225,7 +225,7 @@ pub fn install(b: &mut Battle) {
 fn on_spawn(b: &mut Battle, e: UId) {
     let d = b.units[e].def.enemy_rc();
     let has_kit = d.v.get("hasKit").and_then(|x| x.as_bool()).unwrap_or(false);
-    if !has_kit && !super::ekits::dev_has_kit(&b.units[e].def_id) && !super::ekits::real_has_kit(&b.units[e].def_id) { return; }
+    if !has_kit && !super::ekits::missing_import_flag(&b.units[e].def_id) && !super::ekits::real_has_kit(&b.units[e].def_id) { return; }
     let key = d.raw.get("effectRef").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or(b.units[e].def_id.clone());
     let ab = ab_of(b, e);
     let list = super::ekits::kit_for(b, e, &key, &ab);

@@ -3,7 +3,7 @@
 //! A port of the remake's co-op path at the pinned 0.4.1 (server/match/Match.js, match/phases.js, match/spDraft.js,
 //! match/combat.js, unite.js + match/unitePhase.js, match/settle.js, finalAssault.js + match/bossRounds.js, waves.js
 //! buildUniteWave / buildBossWave), on top of the solo engine (crate::env) and its rule fixes, which apply per seat as
-//! they do solo (SH_DEV_FIXES, SH_REAL_FIXES, SH_LIVE_LAYERS, SH_ITEM_ROW, SH_OVERFLOW_STAY, SH_OFFER_LOCK, SH_NO_AUTOSELL,
+//! they do solo (SH_REAL_FIXES, SH_LIVE_LAYERS, SH_ITEM_ROW, SH_OVERFLOW_STAY, SH_OFFER_LOCK, SH_NO_AUTOSELL,
 //! ECON_OFFER_WAIT, the candidate fixes …).
 //!
 //! Each seat is its own `Game` (the player state and every economy rule of the solo port, unchanged). The match state the

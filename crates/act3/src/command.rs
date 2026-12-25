@@ -514,10 +514,7 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
         }
     }
 
-    /// The upstream revision the engine is checked against: sganggs/Stronghold-Protocol, branch dev, 2026-12-13 — the
-    /// one devfix.rs names, with the fixes the engine already carries (简易通讯机 296bcc21, 棘刺 811854b8, the most-bond
-    /// pick f53a69e4). Moving it is a reviewed migration: change it here together with the data tree and
-    /// tools/reference/act3autochess-v3_1_1.sha256, never by following dev.
+    /// Pin the reference server and its data tree together with the SHA-256 manifest.
     const REFERENCE_COMMIT: &str = "8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4";
     /// the git tree of data/versions/act3autochess-v3_1_1 at that revision (the files' SHA-256 are in tools/reference)
     const REFERENCE_DATA_TREE: &str = "8faabf915dc08c010610b516474398ce720fa7f0";

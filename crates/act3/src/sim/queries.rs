@@ -388,8 +388,7 @@ impl Battle {
     /// through here (unblock: displacement, hiding, the enemy's removal; release_blocked: the blocker's death, retreat or
     /// substitution; ai.rs enforce_block_capacity: a block count drop), `e.blocked_by` already cleared and `e` already out of
     /// `blocker.blocking`: the enemy's 隐匿 switch-off (stealth_switch, as 0.4.1) and an 'unblocked' { unit: blocker, enemy }
-    /// event in the phase that ended the block, before the allies' swings that tick. Only SH_DEV_FIXES=tumor listens
-    /// (content/enemies.rs), so with it off no event is built and this is 0.4.1's stealth_switch.
+    /// event in the phase that ended the block, before the allies' swings that tick (畸变恶性瘤 in content/enemies.rs).
     pub fn block_ended(&mut self, e: UId, blocker: UId) {
         self.stealth_switch(e);
         if self.has_hook("unblocked") { let mut c = Ctx { unit: Some(blocker), enemy: Some(e), ..Default::default() }; c.extra.insert("blocker".into(), (blocker as u64).into()); self.emit("unblocked", &mut c); }

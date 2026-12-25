@@ -257,13 +257,9 @@ fn boss_template(d: &Data, setup: &crate::waves::Setup, round: i64, template_id:
         overrides, actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
 }
 
-/// SH_DEV_FIXES=matrix (upstream ce624082, r100 §37.454): tools/build-data.mjs now reads the official `blockVolume` (占用阻挡数)
-/// like blockCnt, and level_act3autochess_h07_11 / _s (矩兽's 最终攻势 fields, boss_17) override it to 2 (PRTS 2026-11-06
-/// 「占用阻挡数变为2」), so 矩兽 takes two block slots — a blocker of block count 1 cannot stop it — until its 【过载】 drops
-/// it to 1 (regbosses.rs kit_beast, Overload.block_volume). Our waves.json comes from the pinned remake, whose import dropped it: the
-/// override's `stats.blockCnt: 2` is added here (spawns.rs reads it into the block weight). Off = 0.4.1's data: weight 1.
+/// 矩兽 initially requires two block slots (upstream ce624082), even with older imports.
 fn dev_overrides(template_id: Option<&str>, mut ov: Value) -> Value {
-    if crate::devfix::on(crate::devfix::MATRIX) && matches!(template_id, Some("act3autochess_h07_11") | Some("act3autochess_h07_11_s")) {
+    if matches!(template_id, Some("act3autochess_h07_11") | Some("act3autochess_h07_11_s")) {
         if let Some(e) = ov.get_mut("enemy_2124_dyjsfg").and_then(|e| e.as_object_mut()) {
             let st = e.entry("stats").or_insert_with(|| json!({}));
             if let Some(st) = st.as_object_mut() { st.insert("blockCnt".into(), json!(2)); }
@@ -315,18 +311,9 @@ pub fn with_bounties_side(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate
     out
 }
 /// bossFieldSpawns(gd, round, wave, [the solo seat]): the one-seat leader field's spawn list (the boss rehearsal and the field).
-/// SH_DEV_FIXES=bossbounty (upstream 9b60d899, PR #1071): a one-seat leader field inserts the bounties with battles left like a
-/// normal round — withBounties on the left half: the host action's own units (the template's first walker / flyer action, a
-/// server-sent escort) split into runs and re-timed around the inserted bounty units, the bounty specs themselves unchanged
-/// and still after the wave's. Off = 0.4.1: the wave's specs as they are, the bounty specs appended (the host action keeps
-/// its own spacing, not the client's). In 规程20 solo no bounty lasts into R14 / R15 (drafts at R3 / R9 / R11, at most 2
-/// battles), so this only fires on a field that carries one. The commit's other half, the prep preview (views.js nextEnemies
-/// from withBounties), has no counterpart here: the engine builds no preview.
+/// Insert bounties into the left escort action and retime its spawns (upstream 9b60d899).
 pub fn boss_field_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> {
-    if crate::devfix::on(crate::devfix::BOSSBOUNTY) { return with_bounties_side(d, round, wave, bounties, pid, Some("L")); }
-    let mut spawns: Vec<Value> = wave.spawns.clone();
-    spawns.extend(bounty_spawns(d, round, wave, bounties, pid, Some("L")));
-    spawns
+    with_bounties_side(d, round, wave, bounties, pid, Some("L"))
 }
 /// bountySpawns(gd, round, wave, bounties, playerId, { side }): the bounty specs alone
 pub fn bounty_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str, side: Option<&str>) -> Vec<Value> { bounty_plan(d, round, wave, bounties, pid, side).0 }

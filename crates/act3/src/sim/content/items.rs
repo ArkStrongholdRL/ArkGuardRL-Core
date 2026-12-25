@@ -245,7 +245,7 @@ fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_se
                     if is_proc(&d.borrow()) { return; }
                     let dbl = can_double && bt.units[u].skill.as_ref().map(|s| s.active).unwrap_or(false);
                     let amt = c.amount * sc * if dbl { 2.0 } else { 1.0 };
-                    // lifesteal (upstream f5135bb3 `lifesteal: true`): 遥 S2 skips it under SH_DEV_FIXES=haruka (haruka.rs)
+                    // lifesteal (upstream f5135bb3 `lifesteal: true`): 遥 S2 skips it (haruka.rs)
                     if amt > 0.0 { bt.heal(u, u, amt, crate::sim::attack::HealOpts { self_: true, lifesteal: true, ..Default::default() }); }
                 }), 0.0, Owner::Unit(u), false);
             }
@@ -301,10 +301,9 @@ fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_se
                 let step = num(p.get("attack_speed"), 0.0);
                 let cap = crate::jsmath::max(1.0, num(p.get("atk_speed_layer_max"), 20.0).floor());
                 if step == 0.0 { continue; }
-                // SH_DEV_FIXES=turbo (upstream dd41b5e3): real HP damage (not a 流失) removes the effect for the rest of the current
+                // (upstream dd41b5e3): real HP damage (not a 流失) removes the effect for the rest of the current
                 // deployment — the stacks drop to 0 and do not build again until a redeploy (`broken`, cleared by a new
-                // deploySeq / the deploy event). Off = 0.4.1: the stacks drop to 0 and build again from the next second.
-                let fix = crate::devfix::on(crate::devfix::TURBO);
+                // deploySeq / the deploy event).
                 let broken = Rc::new(std::cell::Cell::new(false));
                 let st = Rc::new(std::cell::Cell::new((0.0f64, b.units[u].deploy_seq)));
                 let key = format!("{}:glove", tag);
@@ -323,8 +322,8 @@ fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_se
                 { let (st, apply, broken) = (st.clone(), apply.clone(), broken.clone());
                   b.on("damaged", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
                       if c.target != Some(u) || !(c.amount > 0.0) || c.info.as_ref().map(|d| d.borrow().tags.iter().any(|t| t == "hpLoss")).unwrap_or(false) { return; }
-                      if if fix { broken.get() } else { st.get().0 == 0.0 } { return; }
-                      st.set((0.0, st.get().1)); if fix { broken.set(true); } apply(bt);
+                      if broken.get() { return; }
+                      st.set((0.0, st.get().1)); broken.set(true); apply(bt);
                   }), 0.0, Owner::Unit(u), false); }
                 b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut Ctx| { if c.unit != Some(u) { return; } st.set((0.0, bt.units[u].deploy_seq)); broken.set(false); apply(bt); }), 0.0, Owner::Unit(u), false);
             }

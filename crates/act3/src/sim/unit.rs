@@ -151,7 +151,7 @@ fn mul_idx(k: &str) -> Option<usize> {
         "spRecoveryMul" => Some(17),
         "redeployMul" => Some(18),
         "costMul" => Some(19),
-        // SH_DEV_FIXES=tumor (upstream dcdda806, buffs.js MUL_KEYS): only 畸变恶性瘤's slow carries it — with none, ΠaspdMul = 1
+        // 畸变恶性瘤's slow (upstream dcdda806, buffs.js MUL_KEYS).
         "aspdMul" => Some(20),
         _ => None,
     }
@@ -317,8 +317,7 @@ impl Unit {
         let atk = crate::jsmath::max(0.0, fin(((b.atk + a("atkFlat")) * crate::jsmath::max(0.0, 1.0 + a("atkPct")) + a("atkFinal")) * m("atkMul") * cm_atk, fin(b.atk, 0.0)));
         let def = crate::jsmath::max(0.0, fin((b.def + a("defFlat")) * crate::jsmath::max(0.0, 1.0 + a("defPct")) * m("defMul") * cm_def, fin(b.def, 0.0)));
         let res = clamp(fin((b.res + a("resFlat")) * m("resMul"), fin(b.res, 0.0)), 0.0, 100.0);
-        // aspd = clamp((base + Σaspd) × ΠaspdMul, 20, 600) (upstream dcdda806 units.js; the formula note of cb54c00b): ΠaspdMul is 1
-        // unless a buff carries aspdMul (SH_DEV_FIXES=tumor's slow only), and x × 1 is x bit for bit — 0.4.1's clamp(base + Σaspd)
+        // Apply multiplicative slows after flat ASPD bonuses (upstream dcdda806, units.js).
         let aspd = clamp(fin((b.aspd + a("aspd")) * m("aspdMul"), 100.0), ASPD_MIN, ASPD_MAX);
         let b_bat = if fin(b.bat, 1.0) > 0.0 { fin(b.bat, 1.0) } else { 1.0 };
         let bat = fin(b_bat * crate::jsmath::max(0.1, 1.0 + a("batPct")), b_bat);

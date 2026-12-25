@@ -12,22 +12,16 @@ const BOSS_DWELL: f64 = 30.0; const LEADER_WEIGHT: f64 = 10.0; const LEADER_HP: 
 const BOSS_MID_COL: f64 = 10.0;
 static EMPTY_OBJ: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(serde_json::Map::new);
 const HOVER: [&str; 2] = ["enemy_2025_syufo", "enemy_10045_parrot"];
-/// SH_DEV_FIXES=botr111: upstream r111's (9c69c82b) mode_single_20 enemyScale per round 1–15 as (hp, speed) — the solo
-/// 规程等级20 table (origin/dev data/versions/act3autochess-v3_1_1/config.json): HP the
-/// same as the SH_ENEMY_BUFFS rounds, move speed 1 from R3 on (0.4.1's table: HP 1.2 … 3.58, speed 1.3 from R3). The engine's
-/// data is the pinned remake's 0.4.1 config, so the table lives here.
-const R111_SINGLE20: [(f64, f64); 15] = [(1.2, 1.0), (1.44, 1.0), (1.44, 1.0), (1.728, 1.0), (2.0736, 1.0), (2.48832, 1.0), (2.985984, 1.0), (2.985984, 1.0),
-    (3.73248, 1.0), (4.6656, 1.0), (5.59872, 1.0), (6.718464, 1.0), (7.726234, 1.0), (8.885169, 1.0), (9.595982, 1.0)];
-/// the bot's (hpMul, speedMul) of round r — gamedata enemyScale(r) as bountyKillChance and fieldModel (the spawns' mods) read it.
-/// SH_DEV_FIXES=botr111: upstream's bot reads its own data, r111's mode_single_20 table (R111_SINGLE20), on 规程20 rounds 1–15;
-/// off = 0.4.1's mode table (the pinned remake's config; kept on purpose), every other mode and round always.
-/// Speed stays the mode table's (×1.3 from R3) even with botr111: the sim keeps that speed (a decision of 12-13),
-/// so the bot's estimate takes r111's HP only and matches the battles it predicts.
+/// Solo 规程20 HP follows upstream 9c69c82b. Speed follows the battle table.
+const R111_SINGLE20_HP: [f64; 15] = [
+    1.2, 1.44, 1.44, 1.728, 2.0736, 2.48832, 2.985984, 2.985984,
+    3.73248, 4.6656, 5.59872, 6.718464, 7.726234, 8.885169, 9.595982,
+];
 fn bot_scale(d: &Data, round: i64) -> (f64, f64) {
     let e = d.mode.get("enemyScale").and_then(|x| x.get(round.to_string())).filter(|x| x.is_object());
     let hp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("hp"), 1.0))).unwrap_or(1.0);
     let sp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("speed"), 1.0))).unwrap_or(1.0);
-    if crate::devfix::on(crate::devfix::BOTR111) && d.mode_id == "mode_single_20" && (1..=15).contains(&round) { return (R111_SINGLE20[(round - 1) as usize].0, sp); }
+    if d.mode_id == "mode_single_20" && (1..=15).contains(&round) { return (R111_SINGLE20_HP[(round - 1) as usize], sp); }
     (hp, sp)
 }
 const SELF_BOUND: [&str; 7] = ["enemy_9013_acstmk", "enemy_9013_acstmk_2", "enemy_9021_acduml", "enemy_9021_acduml_2", "enemy_1521_dslily", "enemy_9032_aclionk", "enemy_9033_acdeer"];
