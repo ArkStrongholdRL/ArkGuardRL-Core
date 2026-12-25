@@ -45,6 +45,8 @@ while obs is not None:
 
 启用 `legacy-tools` 后，`coop::run_coop_with_placement` 按座位接受四个 `CoopPlacement`。每席可以沿用旧配置（`Legacy`）、保留初始布阵（`Builtin`）、传入实现 `PlacementProvider` 的原生或外部策略（`Provider`），或用 `CoopPlacement::recorded` 导入该席的布阵记录。经济决策仍由多人策略提供。
 
+多人首领战的 `state.wave.routes` 使用全场坐标，`deployMap`、棋子和返回的方案使用本席坐标。原生编码器会把路线投影到本席。外部策略自行转换时，左席本地格 `(r,c)` 对应全场 `(r-7,c)`，右席对应 `(r-7,20-c)`。右席镜像后无需再加 `colOffset`。
+
 每席的 `GameOut.real` JSON 包含 `placements` 和 `placement_fallbacks`。回放使用相同种子、座次和经济决策，缺失、多余或非法方案均返回错误。联防沿用各席阵型，无需另交方案。
 
 ### 并行采样
