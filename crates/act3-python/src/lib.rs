@@ -229,6 +229,10 @@ impl Act3Pool {
     #[getter]
     fn bands(&self) -> Vec<&str> { self.data.playable_bands() }
 
+    /// Number of economy garrison records with no dispatch hook at load time.
+    #[getter]
+    fn unresolved_garrisons(&self) -> usize { self.data.unresolved_garrisons }
+
     /// A new match. `core`: the bond to play (its briefing group is kept); `start`: JSON, see stronghold_rs::seat::apply_start.
     #[pyo3(signature = (env, seed, band="band_bonus", core=None, start=None, placement=None, layouts=None))]
     fn reset(&mut self, env: usize, seed: u32, band: &str, core: Option<String>, start: Option<String>, placement: Option<&str>, layouts: Option<&str>) -> PyResult<()> {

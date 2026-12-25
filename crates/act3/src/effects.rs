@@ -2,7 +2,7 @@
 //! (garrisons/meta.js, builtinMeta.js items & effects & passbook, bonds/core.js 维多利亚 / 谢拉格, bonds/addon/meta.js,
 //! the command passives and the band prep keys — crate::band —, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
 //! bonds (gd.bondIds) → garrisons → equipped items → persistent effects; nesting capped at MAX_DEPTH = 6.
-use crate::data::{BId, CId, IId};
+use crate::data::{BId, CId, Garrison, IId};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
 use crate::jsv;
@@ -10,61 +10,11 @@ use serde_json::{json, Value};
 
 const MAX_DEPTH: u32 = 6;
 
-#[derive(Clone, Debug)]
-pub enum Src {
-    Global(&'static str),
-    Band,
-    Bond(BId),
-    Garrison { piece: Piece, gid: u16, area: &'static str, copied_from: Option<Piece>, trigger: bool },
-    Item { piece: Piece, holder: Option<u32> },
-    Effect { r: Value },
-    Choice { card: Value },
-}
-impl Src {
-    pub fn key(&self, g: &Game) -> String {
-        match self {
-            Src::Global(n) => format!("global:{}", n),
-            Src::Band => format!("band:{}", g.band_id.as_deref().unwrap_or("")),
-            Src::Bond(b) => format!("bond:{}", g.d.bond(*b).id),
-            Src::Garrison { gid, .. } => format!("garrison:{}", g.d.garrisons[*gid as usize].effect_key),
-            Src::Item { piece, .. } => format!("item:{}", item_key(&g.d.it(piece.id).id)),
-            Src::Effect { r } => r.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            Src::Choice { card } => format!("choice:{}", card.get("id").and_then(|x| x.as_str()).unwrap_or("")),
-        }
-    }
-}
 /// gamedata.js itemKey: strip _a / _b
 pub fn item_key(id: &str) -> String { if id.ends_with("_a") || id.ends_with("_b") { id[..id.len() - 2].to_string() } else { id.to_string() } }
 
-const GARRISON_KEYS: &[&str] = &[
-    "SERVER_ADD_BOND", "SERVER_ADD_BOND_METHOD", "SERVER_ADD_BOND_ACTIVATED_MOST_LAYER", "SERVER_ADD_BOND_IN_HAND", "SERVER_ADD_BOND_POSITION",
-    "SERVER_ADD_BOND_ROUND_COIN_COST", "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER", "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT", "SERVER_CHESS_PRICE",
-    "SERVER_GAIN_EQUIP", "SERVER_GAIN_FREE_REFRESH_COUNT", "SERVER_POOL_EQUIP", "SERVER_POOL_CHAR", "SERVER_MOST_BOND", "SERVER_ONCE_GOLD",
-    "SERVER_SELL_CHESS_GAIN_SPECIAL_GOODS", "SERVER_TRIGGER_ANOTHER", "SERVER_TRIGGER_FRONT_COUNT", "SERVER_FRONT_SAME_EFFECT_PREP_FIN",
-    "SERVER_SELF_SELL_PRICE_DELTA", "SERVER_SELF_SELL_PRICE_FIXED", "SERVER_GAIN_RANDOM_EQUIP", "SERVER_GAIN_SPECIAL_REFRESH_BOND_CHAR",
-    "SERVER_UPGRADE_SELF_EQUIP", "SERVER_ADD_BOND_UPGRADE_LAYER", "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT", "SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR",
-    "SERVER_CONVERT_TEMP_BOND", "SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR", "SERVER_ADD_BOND_BOARD_SELL_PRICE", "SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE",
-    "SERVER_ADD_BOND_BOARD_EQUIP_CHAR", "SERVER_ADD_BOND_CHESS_ALL",
-];
-/// handler hook of a garrison handler: `onRefresh` / `onPrice` / `onSold` / `onBattleResult` handlers name their hook,
-/// the rest are `run` (any hook their garrison's eventType maps to)
-fn garrison_named_hook(key: &str) -> Option<Hook> {
-    match key {
-        "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT" => Some(Hook::Refresh),
-        "SERVER_CHESS_PRICE" => Some(Hook::Price),
-        "SERVER_SELL_CHESS_GAIN_SPECIAL_GOODS" => Some(Hook::Sold),
-        "SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR" => Some(Hook::BattleResult),
-        // 0.4.1 garrisons/meta.js: the temp-layer converters run at onPrepStart (the temp layers live until then)
-        "SERVER_CONVERT_TEMP_BOND" | "SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR" => Some(Hook::PrepStart),
-        _ => None,
-    }
-}
-fn has_garrison_handler(key: &str) -> bool { GARRISON_KEYS.contains(&key) }
-/// effectsMeta.js _garrisonHooks: a handler's `garrisonHooks()` replaces its garrison's eventType hook (0.4.1: the
-/// temp-layer converters, SERVER_BATTLE_FIN in the data, run at onPrepStart)
-fn garrison_hooks_override(key: &str) -> Option<Hook> {
-    match key { "SERVER_CONVERT_TEMP_BOND" | "SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR" => Some(Hook::PrepStart), _ => None }
-}
+pub(crate) mod layers;
+mod rules;
 
 /// numbers or numeric strings of a blackboard (garrisons/meta.js num)
 pub fn bnum(v: Option<&Value>, d: f64) -> f64 {
@@ -303,38 +253,30 @@ impl<'d> Game<'d> {
         ks
     }
     fn run_piece_garrisons(&mut self, piece: &Piece, area: &'static str, hook: Hook, ev: &mut Ev) {
-        let gids = self.d.ch(piece.id).garrisons.clone();
-        for gid in gids {
-            let gi = match self.d.garrison_ix.get(&gid) { Some(&g) => g, None => continue };
-            let g = &self.d.garrisons[gi as usize];
-            let key = g.effect_key.clone();
-            if !has_garrison_handler(&key) { continue; }
-            let et = g.raw.get("eventType").and_then(|x| x.as_str()).unwrap_or("");
-            let want = garrison_hooks_override(&key).or_else(|| Hook::of_garrison_event(et));
-            if want != Some(hook) { continue; }
-            if let Some(named) = garrison_named_hook(&key) { if named != hook { continue; } }
-            if area == "hand" && g.raw.get("bbStr").and_then(|b| b.get("conditionkey")).and_then(|x| x.as_str()) == Some("character_target_inboard") { continue; }
+        for gid in &self.d.ch(piece.id).garrisons {
+            let Some(g) = self.d.garrison(gid) else { continue };
+            if g.hook != Some(hook) || (area == "hand" && g.board_only) { continue; }
             let repeat = if hook == Hook::Gain { self.invest_repeat() } else { 1 };
-            let src = Src::Garrison { piece: piece.clone(), gid: gi, area, copied_from: None, trigger: false };
-            for _ in 0..repeat { self.garrison_handler(&key, &src, hook, ev); }
+            for _ in 0..repeat { self.garrison_handler(g, piece, None, ev); }
         }
     }
     /// triggerGarrisons(piece, eventType, { asPiece })
     pub fn trigger_garrisons(&mut self, uid: u32, event_type: &str, as_uid: Option<u32>) -> i64 {
         let piece = match self.piece(uid) { Some(p) if p.kind == Kind::Chess => p.clone(), _ => return 0 };
-        let hook = if event_type == "SERVER_PRICE" { None } else { Hook::of_garrison_event(event_type) };
-        let hook = match hook { Some(h) => h, None => return 0 };
+        let Some(hook) = Hook::retrigger(event_type) else { return 0 };
         if self.dispatch_depth >= MAX_DEPTH { return 0; }
         let as_piece = match as_uid { Some(a) => match self.piece(a) { Some(p) if p.kind == Kind::Chess => Some(p.clone()), _ => return 0 }, None => None };
-        let selfp = as_piece.clone().unwrap_or(piece.clone());
+        let selfp = as_piece.as_ref().unwrap_or(&piece);
+        let copied = as_piece.as_ref().map(|_| &piece);
         let mut n = 0;
         self.dispatch_depth += 1;
-        for gid in self.d.ch(piece.id).garrisons.clone() {
-            let gi = match self.d.garrison_ix.get(&gid) { Some(&g) => g, None => continue };
-            let g = &self.d.garrisons[gi as usize];
-            if g.raw.get("eventType").and_then(|x| x.as_str()) != Some(event_type) { continue; }
-            let key = g.effect_key.clone();
-            if !has_garrison_handler(&key) { continue; }
+        for gid in &self.d.ch(piece.id).garrisons {
+            let Some(g) = self.d.garrison(gid) else { continue };
+            // Explicit retriggers count matching source events, even if the handler
+            // overrides its normal dispatch time (temporary layer converters).
+            if g.source_event != Some(hook) { continue; }
+            n += 1;
+            if g.hook != Some(hook) { continue; }
             let mut ev = match hook {
                 Hook::Gain => Ev { piece: Some(selfp.clone()), kind: Some("chess"), source: Some("trigger".into()), ..Default::default() },
                 Hook::Sold => Ev { piece: Some(selfp.clone()), gain: 0.0, ..Default::default() },
@@ -342,19 +284,13 @@ impl<'d> Game<'d> {
                 _ => Ev { round: Some(self.round), trigger: true, ..Default::default() },
             };
             let repeat = if hook == Hook::Gain { self.invest_repeat() } else { 1 };
-            let area: &'static str = match self.find(selfp.uid) { Some(l) => l.area(), None => "trigger" };
-            let src = Src::Garrison { piece: selfp.clone(), gid: gi, area, copied_from: if as_piece.is_some() { Some(piece.clone()) } else { None }, trigger: true };
-            // a named-hook handler only answers its own hook (onRefresh handler on SERVER_REFRESH_SHOP …)
-            let ok = match garrison_named_hook(&key) { Some(h) => h == hook, None => true };
-            if ok { for _ in 0..repeat { self.garrison_handler(&key, &src, hook, &mut ev); } }
-            n += 1;
+            for _ in 0..repeat { self.garrison_handler(g, selfp, copied, &mut ev); }
         }
         self.dispatch_depth -= 1;
         n
     }
 
     // ======================================================================= ctx helpers
-    fn src_piece(src: &Src) -> &Piece { match src { Src::Garrison { piece, .. } => piece, Src::Item { piece, .. } => piece, _ => panic!("no piece") } }
     /// selfView: the live board / hand location of the source piece (with row/col on the board), else the piece itself
     fn self_view(&self, p: &Piece) -> (Piece, Option<BView>) {
         if p.uid > 0 {
@@ -749,73 +685,16 @@ impl<'d> Game<'d> {
     }
 
     // ======================================================================= garrisons/meta.js
-    fn garrison_handler(&mut self, key: &str, src: &Src, hook: Hook, ev: &mut Ev) {
-        let (piece, gid, copied_from) = match src { Src::Garrison { piece, gid, copied_from, .. } => (piece.clone(), *gid, copied_from.clone()), _ => return };
-        let g = self.d.garrisons[gid as usize].clone();
-        let bb = g.raw.get("bb").cloned().unwrap_or(json!({}));
-        let bbs = g.raw.get("bbStr").cloned().unwrap_or(json!({}));
-        let ra = require_active_of(&g.desc);
-        let event_type = g.raw.get("eventType").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    fn garrison_handler(&mut self, g: &Garrison, piece: &Piece, copied_from: Option<&Piece>, ev: &mut Ev) {
+        let key = g.effect_key.as_str();
+        if let Some(layer) = &g.layer {
+            return self.grant_layers(g, layer, piece, copied_from);
+        }
+        let bb = &g.bb;
+        let bbs = &g.raw["bbStr"];
+        let ra = g.require_active;
         let key_s = format!("garrison:{}", key);
         match key {
-            "SERVER_ADD_BOND_CHESS_ALL" => {
-                // V3_1_1 (镜匠 / 截云 …): the piece's own bonds +count (meta.js addAll(metaBonds(piece), count, requireActive))
-                let bonds = self.meta_bonds_uid(piece.uid, Some(&piece));
-                self.add_all_b(&bonds, bnum(bb.get("count"), 0.0), ra);
-            }
-            "SERVER_ADD_BOND" => {
-                let (_, me) = self.self_view(&piece);
-                if !self.row_condition(&bb, &bbs, me, copied_from.as_ref(), &event_type, &piece) { return; }
-                let bonds = ids(bbs.get("bond"));
-                let mut covered: Vec<String> = vec![];
-                for gid2 in self.d.ch(piece.id).garrisons.clone() {
-                    if let Some(g2) = self.d.garrison(&gid2) {
-                        if g2.id != g.id && g2.raw.get("effectType").and_then(|x| x.as_str()) == Some("SERVER_ADD_MULTIPLE_BOND") && g2.raw.get("eventType") == g.raw.get("eventType") && g2.desc == g.desc {
-                            covered.extend(ids(g2.raw.get("bbStr").and_then(|b| b.get("bond"))));
-                        }
-                    }
-                }
-                let list: Vec<String> = bonds.into_iter().filter(|b| !covered.contains(b)).collect();
-                self.add_all(&list, bnum(bb.get("count"), 0.0), ra);
-            }
-            "SERVER_ADD_BOND_METHOD" => {
-                let multi = bnum(bb.get("multi"), 1.0);
-                let bonds = ids(bbs.get("bond"));
-                let (_, me) = self.self_view(&piece);
-                let capped = |n: f64| if has_key(&bb, "max") { n.min(bnum(bb.get("max"), 0.0)) } else { n };
-                match bbs.get("add_method").and_then(|x| x.as_str()).unwrap_or("") {
-                    "shoplv" => { let n = capped(self.shop.level as f64 * multi); self.add_all(&bonds, n, ra); }
-                    "round_gain_char" => { let n = capped(self.rc.gained_chess as f64 * multi); self.add_all(&bonds, n, ra); }
-                    "hand_count" => { let c = self.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).count() as f64; let n = capped(c * multi); self.add_all(&bonds, n, ra); }
-                    "same_row" => { let n = capped(self.same_row_count(me) as f64 * multi); self.add_all(&bonds, n, ra); }
-                    // SH_LIVE_LAYERS difflv (crate::livefix::DIFFLV, 2026-12-14): the real game counts the distinct tiers of the
-                    // board's operators of the FIRST listed bond only (维娜·维多利亚 garrison_86: 「场上每有一名不同阶的【维多利亚】
-                    // 干员」) and gives that count × multi to every listed bond (【维多利亚】【奇迹】). Evidence, the official-game prep ends
-                    // re-done in the engine: every round with 维娜 on the board — m06 R11 /
-                    // R12, m12 R9 (one 维多利亚 tier, 维娜's 5; 奇迹 also has 复奏 or 云迹★ at tier 2 there): real 奇迹 +2, the
-                    // engine +4; m10 R8 / R9 (same, + 镜匠★'s +1): real +3, the engine +5. Off: each listed bond counts its
-                    // own members' tiers (upstream meta.js, as 0.4.1).
-                    "same_bond_diff_lv" if crate::livefix::on(crate::livefix::DIFFLV) => {
-                        let first = bonds.first().and_then(|b| self.d.bid(b));
-                        let mut tiers: Vec<i64> = vec![];
-                        if let Some(bi) = first {
-                            for v in self.board_views() { if v.kind == Kind::Chess && self.meta_bonds_uid(v.uid, None).contains(&bi) { let t = self.d.ch(v.id).tier.unwrap_or(1); if !tiers.contains(&t) { tiers.push(t); } } }
-                        }
-                        let n = capped(tiers.len() as f64 * multi);
-                        for b in &bonds { if self.d.bid(b).is_some() { self.add_all(&[b.clone()], n, ra); } }
-                    }
-                    "same_bond_diff_lv" => {
-                        for b in &bonds {
-                            let bi = match self.d.bid(b) { Some(x) => x, None => continue };
-                            let mut tiers: Vec<i64> = vec![];
-                            for v in self.board_views() { if v.kind == Kind::Chess && self.meta_bonds_uid(v.uid, None).contains(&bi) { let t = self.d.ch(v.id).tier.unwrap_or(1); if !tiers.contains(&t) { tiers.push(t); } } }
-                            let n = capped(tiers.len() as f64 * multi);
-                            self.add_all(&[b.clone()], n, ra);
-                        }
-                    }
-                    _ => {}
-                }
-            }
             "SERVER_ADD_BOND_ACTIVATED_MOST_LAYER" => {
                 // SH_LIVE_LAYERS toplayer (crate::livefix::TOPLAYER): a tie goes to the bond met first on the board in the real game's
                 // piece order (lowest row first, left to right; each operator's bonds in their order), the rest after in bond id
@@ -843,27 +722,11 @@ impl<'d> Game<'d> {
                     for b in self.meta_bonds_uid(p.uid, Some(&p)) { if self.bond_active(b) { self.add_layers(b, n, true, &key_s); } }
                 }
             }
-            "SERVER_ADD_BOND_POSITION" | "SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE" => {
-                let (_, me) = self.self_view(&piece);
-                let me = match me { Some(m) => m, None => return };
-                let other = if bbs.get("dir").and_then(|x| x.as_str()) == Some("behind") { self.front_piece(&me, -1) } else { self.front_piece(&me, 1) };
-                let mut targets = vec![me];
-                if let Some(o) = other { if o.kind == Kind::Chess && o.uid != me.uid { targets.push(o); } }
-                for t in targets {
-                    let n = if key == "SERVER_ADD_BOND_POSITION" { bnum(bb.get("count"), 0.0) } else {
-                        let sp = self.piece(t.uid).map(|p| self.sell_price_of(p)).unwrap_or(0.0);
-                        let n = sp * bnum(bb.get("multi"), 1.0);
-                        if !(n > 0.0) { continue; }
-                        n
-                    };
-                    for b in self.meta_bonds_uid(t.uid, None) { if self.bond_active(b) { self.add_layers(b, n, true, &key_s); } }
-                }
-            }
             "SERVER_ADD_BOND_ROUND_COIN_COST" => {
                 let per = 1f64.max(bnum(bb.get("count"), 1.0));
                 let spent = crate::jsmath::to_i32(self.rc.spent) as f64;
                 let mut n = (spent / per).floor() * bnum(bb.get("layer"), 0.0);
-                if has_key(&bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
+                if has_key(bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
                 self.add_all(&ids(bbs.get("bond")), n, ra);
             }
             "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER" => {
@@ -875,7 +738,7 @@ impl<'d> Game<'d> {
                 if ev.trigger { return; }
                 if piece.uid == 0 { return; }
                 let k = "garrison:SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT:refreshes";
-                if self.inc_piece_counter(piece.uid, k, &piece) != bnum(bb.get("refresh_cnt"), 1.0) { return; }
+                if self.inc_piece_counter(piece.uid, k, piece) != bnum(bb.get("refresh_cnt"), 1.0) { return; }
                 self.add_all(&ids(bbs.get("bond")), bnum(bb.get("layer"), 0.0), ra);
             }
             "SERVER_CHESS_PRICE" => {
@@ -894,16 +757,16 @@ impl<'d> Game<'d> {
                 let mut i = 0.0; while i < n { if let Some(id) = self.roll_equip(&pool, golden) { self.grant_item(id, true, &key_s); } i += 1.0; }
             }
             "SERVER_POOL_CHAR" => {
-                let (_, me) = self.self_view(&piece);
-                if !self.row_condition(&bb, &bbs, me, copied_from.as_ref(), &event_type, &piece) { return; }
+                let (_, me) = self.self_view(piece);
+                if !self.row_condition(g, me, copied_from, piece) { return; }
                 let pool = bbs.get("pool").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let n = 10f64.min(bnum(bb.get("count"), 1.0));
                 let mut i = 0.0;
                 while i < n { if let Some((Kind::Chess, id, golden)) = self.roll_pool(&pool) { self.grant_chess(id, golden, true, &key_s); } i += 1.0; }
             }
             "SERVER_MOST_BOND" => {
-                let (live, me) = self.self_view(&piece);
-                if !self.row_condition(&bb, &bbs, me, copied_from.as_ref(), &event_type, &piece) { return; }
+                let (live, me) = self.self_view(piece);
+                if !self.row_condition(g, me, copied_from, piece) { return; }
                 // Count-only bonds have no operators to draw (upstream f53a69e4).
                 let mut best: Vec<BId> = vec![]; let mut bc = 0.0;
                 for &b in &self.d.bond_ids {
@@ -939,7 +802,7 @@ impl<'d> Game<'d> {
             }
             "SERVER_TRIGGER_ANOTHER" => {
                 let event = bbs.get("event").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("SERVER_GAIN").to_string();
-                let (_, me) = self.self_view(&piece);
+                let (_, me) = self.self_view(piece);
                 if bbs.get("scope").and_then(|x| x.as_str()) == Some("front") {
                     let me = match me { Some(m) => m, None => return };
                     if let Some(f) = self.front_piece(&me, 1) { if f.kind == Kind::Chess && f.uid != me.uid { self.trigger_garrisons(f.uid, &event, None); } }
@@ -951,7 +814,7 @@ impl<'d> Game<'d> {
                 if let Some(c) = cands.first() { self.trigger_garrisons(c.uid, &event, None); }
             }
             "SERVER_TRIGGER_FRONT_COUNT" => {
-                let (_, me) = self.self_view(&piece);
+                let (_, me) = self.self_view(piece);
                 let me = match me { Some(m) => m, None => return };
                 let event = bbs.get("event").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("SERVER_GAIN").to_string();
                 let n = 8f64.min(bnum(bb.get("count"), 1.0));
@@ -962,7 +825,7 @@ impl<'d> Game<'d> {
                 }
             }
             "SERVER_FRONT_SAME_EFFECT_PREP_FIN" => {
-                let (_, me) = self.self_view(&piece);
+                let (_, me) = self.self_view(piece);
                 let me = match me { Some(m) => m, None => return };
                 let mut target = self.front_piece(&me, 1);
                 let mut i = 0;
@@ -978,13 +841,13 @@ impl<'d> Game<'d> {
                 self.trigger_garrisons(t.uid, "SERVER_PREP_FIN", Some(me.uid));
             }
             "SERVER_SELF_SELL_PRICE_DELTA" => {
-                let (_, me) = self.self_view(&piece);
+                let (_, me) = self.self_view(piece);
                 if me.is_none() { return; }
                 let cur_meta = self.piece(piece.uid).map(|p| p.meta.clone()).unwrap_or(piece.meta.clone());
                 let cur = cur_meta.get("sellPrice").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or_else(|| self.d.sell_price(piece.id));
                 let sb = cur_meta.get("sellBonus").and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0);
                 let mut add = bnum(bb.get("count"), 0.0);
-                if has_key(&bb, "max") { add = add.min(0f64.max(bnum(bb.get("max"), 0.0) - sb)); }
+                if has_key(bb, "max") { add = add.min(0f64.max(bnum(bb.get("max"), 0.0) - sb)); }
                 add = add.max(0.0);
                 let mut next = cur + add;
                 if let Some(cap) = text_cap(&g.desc) { next = cap.min(next); }
@@ -1003,7 +866,7 @@ impl<'d> Game<'d> {
                 }
             }
             "SERVER_GAIN_RANDOM_EQUIP" => {
-                let cnt = if has_key(&bb, "count") { bnum(bb.get("count"), 1.0) } else { 1.0 }; // 0.4.1: no 两 / 二 text rule
+                let cnt = if has_key(bb, "count") { bnum(bb.get("count"), 1.0) } else { 1.0 }; // 0.4.1: no 两 / 二 text rule
                 let n = 10f64.min(cnt.max(0.0));
                 let mut i = 0.0;
                 while i < n { let lvl = self.shop.level; if let Some(id) = self.roll_item_id(None, None, lvl, 6, &[]) { self.grant_item(id, true, &key_s); } i += 1.0; }
@@ -1015,7 +878,7 @@ impl<'d> Game<'d> {
                 }
             }
             "SERVER_UPGRADE_SELF_EQUIP" => {
-                let (_, me) = self.self_view(&piece);
+                let (_, me) = self.self_view(piece);
                 if me.is_none() { return; }
                 let items: Vec<(u32, IId)> = self.piece(piece.uid).map(|p| p.items.iter().map(|x| (x.uid, x.id)).collect()).unwrap_or_default();
                 for (iu, iid) in items {
@@ -1028,11 +891,11 @@ impl<'d> Game<'d> {
                 }
             }
             "SERVER_ADD_BOND_UPGRADE_LAYER" | "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" => {
-                let base = self.d.base_chess(copied_from.as_ref().unwrap_or(&piece).id);
+                let base = self.d.base_chess(copied_from.unwrap_or(piece).id);
                 let ck = format!("garrison:upgrade:{}:{}", self.d.ch(base).id, key);
                 let fired = self.counter(&ck).floor().max(0.0);
                 let base_n = bnum(bb.get("count"), 0.0); let delta = bnum(bb.get("delta_count"), 0.0);
-                let cap = base_n + if has_key(&bb, "max_count") { bnum(bb.get("max_count"), 0.0) } else { f64::INFINITY };
+                let cap = base_n + if has_key(bb, "max_count") { bnum(bb.get("max_count"), 0.0) } else { f64::INFINITY };
                 let interval = 1f64.max(bnum(bb.get("n"), 1.0).floor());
                 let give = 0f64.max((base_n + (fired / interval).floor() * delta).min(cap));
                 self.inc_counter(&ck, 1.0);
@@ -1042,11 +905,11 @@ impl<'d> Game<'d> {
                 // the empty battle: every fielded operator ends alive (unitsEnd of chess records)
                 let living = self.battle_living_chess as f64;
                 if !(living > 0.0) { return; }
-                let counted = if has_key(&bb, "max_count") { living.min(bnum(bb.get("max_count"), 0.0)) } else { living };
+                let counted = if has_key(bb, "max_count") { living.min(bnum(bb.get("max_count"), 0.0)) } else { living };
                 let n = counted * bnum(bb.get("count"), 0.0);
                 if !(n > 0.0) { return; }
                 let listed = ids(bbs.get("bond"));
-                let bonds: Vec<BId> = if listed.len() == 1 && listed[0] == "SELF" { self.meta_bonds_uid(piece.uid, Some(&piece)).into_iter().filter(|&b| self.bond_active(b)).collect() }
+                let bonds: Vec<BId> = if listed.len() == 1 && listed[0] == "SELF" { self.meta_bonds_uid(piece.uid, Some(piece)).into_iter().filter(|&b| self.bond_active(b)).collect() }
                     else { listed.iter().filter_map(|b| self.d.bid(b)).filter(|&b| self.bond_active(b)).collect() };
                 self.add_all_b(&bonds, n, true);
             }
@@ -1076,7 +939,7 @@ impl<'d> Game<'d> {
                 let mut sum = 0.0;
                 for v in self.board_views() { if v.kind == Kind::Chess { sum += self.piece(v.uid).map(|p| self.sell_price_of(p)).unwrap_or(0.0); } }
                 let mut n = sum * bnum(bb.get("multi"), 1.0);
-                if has_key(&bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
+                if has_key(bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
                 if n > 0.0 { for b in &bonds { if let Some(bi) = self.d.bid(b) { self.add_layers(bi, n, ra, &key_s); } } }
                 return;
             }
@@ -1092,17 +955,16 @@ impl<'d> Game<'d> {
             }
             _ => {}
         }
-        let _ = hook;
     }
     pub(crate) fn has_event(&self, c: CId, event: &str) -> bool { self.d.ch(c).garrisons.iter().filter_map(|x| self.d.garrison(x)).any(|g| g.raw.get("eventType").and_then(|e| e.as_str()) == Some(event)) }
     fn same_row_count(&self, me: Option<BView>) -> i64 { match me { Some(m) => self.board_views().into_iter().filter(|p| p.kind == Kind::Chess && p.r == m.r).count() as i64, None => 0 } }
-    fn row_condition(&self, bb: &Value, bbs: &Value, me: Option<BView>, copied_from: Option<&Piece>, event_type: &str, piece: &Piece) -> bool {
+    fn row_condition(&self, g: &Garrison, me: Option<BView>, copied_from: Option<&Piece>, piece: &Piece) -> bool {
+        let Some(min) = g.same_row else { return true };
         if let Some(from) = copied_from {
             let me_id = me.map(|m| m.id).unwrap_or(piece.id);
-            if event_type == "SERVER_PREP_START" && self.d.ch(me_id).char_id.as_deref() == Some("char_128_plosis") && matches!(self.d.ch(from.id).char_id.as_deref(), Some("char_474_glady") | Some("char_2026_yu")) { return true; }
+            if g.source_event == Some(Hook::PrepStart) && self.d.ch(me_id).char_id.as_deref() == Some("char_128_plosis") && matches!(self.d.ch(from.id).char_id.as_deref(), Some("char_474_glady") | Some("char_2026_yu")) { return true; }
         }
-        if bbs.get("conditionkey").and_then(|x| x.as_str()) == Some("character_same_row") { return self.same_row_count(me) as f64 >= bnum(bb.get("check_count"), 0.0); }
-        true
+        self.same_row_count(me) as f64 >= min
     }
     fn roll_equip(&mut self, pool_id: &str, golden: bool) -> Option<IId> {
         let pool = self.d.file("choices").and_then(|c| c.get("pools")).and_then(|p| p.get(pool_id)).cloned();
@@ -1341,3 +1203,10 @@ fn text_cap(desc: &str) -> Option<f64> {
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() { None } else { digits.parse().ok() }
 }
+
+#[cfg(test)]
+#[path = "garrison_audit/mod.rs"]
+mod garrison_audit;
+
+#[cfg(test)]
+mod layer_tests;

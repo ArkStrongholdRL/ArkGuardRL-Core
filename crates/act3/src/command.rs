@@ -514,10 +514,7 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
         }
     }
 
-    /// Pin the reference server and its data tree together with the SHA-256 manifest.
-    const REFERENCE_COMMIT: &str = "8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4";
-    /// the git tree of data/versions/act3autochess-v3_1_1 at that revision (the files' SHA-256 are in tools/reference)
-    const REFERENCE_DATA_TREE: &str = "8faabf915dc08c010610b516474398ce720fa7f0";
+    // Revision and tree are shared with tools/prepare_data.py.
     const REFERENCE_DATA: &str = "data/versions/act3autochess-v3_1_1";
 
     /// The checkout the JS parity tests run in (SP_REPO, else a sibling of this repository), which must be the
@@ -530,9 +527,10 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
         if std::env::var("PARITY_ANY_REF").is_ok_and(|v| v == "1") { return root; }
         let git = |args: &[&str]| std::process::Command::new("git").current_dir(&root).args(args).output().ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let pin: serde_json::Value = serde_json::from_str(include_str!("../data/reference.json")).unwrap();
         let head = git(&["rev-parse", "HEAD"]);
-        assert_eq!(head, REFERENCE_COMMIT, "SP_REPO is not at the reference revision (PARITY_ANY_REF=1 to run anyway)");
-        assert_eq!(git(&["rev-parse", &format!("HEAD:{REFERENCE_DATA}")]), REFERENCE_DATA_TREE, "the reference data tree");
+        assert_eq!(head, pin["stronghold_protocol"].as_str().unwrap(), "SP_REPO is not at the reference revision (PARITY_ANY_REF=1 to run anyway)");
+        assert_eq!(git(&["rev-parse", &format!("HEAD:{REFERENCE_DATA}")]), pin["data_tree"].as_str().unwrap(), "the reference data tree");
         let dirty = git(&["status", "--porcelain", "--", REFERENCE_DATA, "server", "shared", "test/match"]);
         assert!(dirty.is_empty(), "the reference checkout has local changes:\n{dirty}");
         root

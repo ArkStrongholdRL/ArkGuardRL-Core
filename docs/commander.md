@@ -4,14 +4,28 @@
 
 ## 固定参考服
 
-参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。[对拍代码](../crates/act3/src/command.rs)检查提交、数据树及参考代码和数据的工作区状态。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_1.sha256)。
+参考服固定在 `dev` 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4)。对拍与数据准备共用[版本清单](../crates/act3/data/reference.json)。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_1.sha256)。
+
+## 准备训练数据
+
+需要 Git、Node.js 和 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 Git 检出目录。使用独立的参考服检出目录，输出路径必须尚不存在。
 
 ```sh
 export SP_REPO=/path/to/Stronghold-Protocol
 export DATA=/path/to/act3-data
 git -C "$SP_REPO" switch --detach 8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4
+python3 tools/prepare_data.py "$DATA" --alphaark /path/to/alpha-ark
+python3 tools/prepare_data.py --check "$DATA"
+```
+
+迁移已有训练包时，在生成命令后加 `--source /path/to/old-data`，沿用原技能、模组、自选池、经济表和敌方增益记录。工具从参考服复制 16 份游戏表，用固定版本的 AlphaArk 脚本重建布阵表、自选表和战斗数据。可选的 `models/*.genrs` 按原名复制，权重不计入校验。准备完成后，把 `$DATA` 传给 `Act3Env`。运行模拟器无需两个上游仓库。
+
+## 运行 Rust 测试
+
+```sh
 export ECON_VERSION=act3autochess@V3_1_1
-export SH_DATA_DIR="$SP_REPO/data/versions/act3autochess-v3_1_1"
+export SH_DATA_DIR="$DATA/data/stronghold-protocol/act3autochess-v3_1_1"
+export SH_SOLO_MOVE=training
 export SH_TABLES="$DATA/engine/tables_v3_1_1.json"
 export SH_LOADOUT="$DATA/data/loadout_v3_1_1.json"
 export SH_ECON_DIR="$DATA/training/econ"
@@ -23,10 +37,15 @@ cargo test --locked -p stronghold_rs --lib
 ## 数据更新
 
 ```sh
-python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
+python3 tools/coverage.py "$SH_DATA_DIR" --upstream "$SP_REPO" --prev "$SP_REPO/data/versions/act3autochess-v3_1"
+cargo test --locked -p stronghold_rs --lib garrison_audit -- --nocapture
 ```
 
 先看 `[CHECK]`（退出码 1），再看 `[NEW]` 和 `[CHANGED]` 的新增键和参数名变化。指挥官扫描与引擎共用 [rules.json](../crates/act3/src/band/rules.json)。其他领域主要靠源码字符串匹配，触发时机和数值仍需对拍。
+
+第二条命令只读 `SH_DATA_DIR` 下的 `garrisons.json`，可直接指向候选版本。经济侧特质按引擎的时点映射和[参数表](../crates/act3/src/effects/rules.rs)检查。未知键、无法分发的时点、未支持的参数或枚举值会使测试失败。输出中的 `desc` 标出依赖描述文本的记录，更新文案时需复核。测试不检查战斗特质、动态 ID 的有效性或实际结算结果。
+
+加载时，Rust 的 `Data.unresolved_garrisons` 和 Python 的 `env.pool.unresolved_garrisons` 统计无法匹配处理时点的经济特质记录。非零时会打印汇总警告，仍可开局。计数为零时也要运行参数审计，并单独核对装备池数量、敌人倍率等数值变化。
 
 - 新指挥官复用已支持的效果时，由 [support.rs](../crates/act3/src/band/support.rs) 按模式和整条技能链判定可用性。数值、目标和升级关系由游戏数据提供。
 - 新效果键在 `buffs` 中映射到主动指令、被动或战斗处理器。标记引用的效果放在 `marks`，技能字段取值放在 `fields`，暂未支持的键在 `unsupported` 注明原因。新增行为还需扩展 [registry.rs](../crates/act3/src/band/registry.rs) 的枚举和对应 Rust 分支。注册表编译进引擎，改后需重新构建。
@@ -47,7 +66,9 @@ python3 tools/coverage.py "$SH_DATA_DIR" --prev "$SP_REPO/data/versions/act3auto
 | `fixedstep` | 用 2⁻³² 秒为单位表示步长。 |
 | `solomove` | 单人规程 20 使用记录的敌方效果时，按「急行军」修正移速。 |
 
-Python 的 [load()](../src/arkguardrl_core/act3.py) 会重新设置环境，沿用训练配置 `SH_REAL_FIXES=all,-solomove`，保留表内移速和真机时钟。直接调用普通 Rust 构建可用 `SH_SOLO_MOVE=0` 或 `1` 单独控制移速。换表时一起记录 `SH_DATA_DIR`、`SH_SIMDATA` 与 `SH_ENEMY_BUFFS` 的来源，同一版本号下的移速配置也可能不同。
+Python 的 [load()](../src/arkguardrl_core/act3.py) 使用 `SH_REAL_FIXES=all,-solomove` 和 `SH_SOLO_MOVE=training`。训练补丁只在数据版本为 V3_1_1、单人规程 20 第 3–15 回合把基础移速倍率 1.0 调为 1.3。已有的 1.3 和其他自定义倍率保持原值。波次、首领战中途召唤和布阵估算共用此规则，真机时钟独立控制。
+
+普通 Rust 构建还可选 `SH_SOLO_MOVE=0` 沿用表内移速，或 `1` 按记录的敌方效果校准。换表时一起记录 `SH_DATA_DIR`、`SH_SIMDATA` 与 `SH_ENEMY_BUFFS` 的来源。同一版本的波次表和首领召唤表可能来自不同数据包。
 
 ## JS 逐步对拍
 

@@ -37,6 +37,28 @@ fn battle_tick_for(kind: &str, boss_step: bool, fixed: bool) -> f64 {
     }
 }
 
+/// The training import used 1.3 where the pinned V3_1_1 data uses 1.
+/// Replace only neutral speed. Custom multipliers and already adjusted tables
+/// must be left intact, including when boss rules come from a separate bundle.
+pub(crate) fn training_speed(d: &crate::data::Data, round: i64, table: f64) -> f64 {
+    if super::solo_move() != super::SoloMove::Training {
+        return table;
+    }
+    training_speed_for(d.config["version"]["id"].as_str(), &d.mode_id, round, table)
+}
+
+fn training_speed_for(version: Option<&str>, mode: &str, round: i64, table: f64) -> f64 {
+    if version == Some("act3autochess@V3_1_1")
+        && mode == "mode_single_20"
+        && (3..=15).contains(&round)
+        && table == 1.0
+    {
+        1.3
+    } else {
+        table
+    }
+}
+
 /// In solo 20 the table's 1.3 bonus represents 急行军. Keep it when the
 /// recorded list includes that effect, or when calibration is disabled.
 pub(crate) fn recorded_speed(mode: &str, march: bool, table: f64) -> f64 {
@@ -102,6 +124,26 @@ mod tests {
             assert_eq!(battle_tick_for(kind, true, true), NORMAL_DT);
             assert_eq!(battle_tick_for(kind, true, false), TICK);
         }
+    }
+
+    #[test]
+    fn training_speed_is_versioned_and_never_stacks() {
+        let v = Some("act3autochess@V3_1_1");
+        let solo = "mode_single_20";
+        for round in [3, 14, 15] {
+            assert_eq!(training_speed_for(v, solo, round, 1.0), 1.3);
+            assert_eq!(training_speed_for(v, solo, round, 1.3), 1.3);
+            assert_eq!(training_speed_for(v, solo, round, 1.15), 1.15);
+        }
+        for round in [1, 2, 16] {
+            assert_eq!(training_speed_for(v, solo, round, 1.0), 1.0);
+        }
+        assert_eq!(training_speed_for(v, "mode_multi_abyss", 3, 1.0), 1.0);
+        assert_eq!(
+            training_speed_for(Some("act3autochess@V3_1_2"), solo, 3, 1.0),
+            1.0
+        );
+        assert_eq!(training_speed_for(None, solo, 3, 1.0), 1.0);
     }
 
     #[test]
