@@ -672,4 +672,34 @@ mod tests {
         req["state"]["self"]["bandId"] = json!("missing_band");
         assert!(weakest(&sh, &req).unwrap_err().contains("unknown band"));
     }
+
+    #[test]
+    fn multiplayer_dice_swap_is_readable_without_enabling_unported_action() {
+        let sh = Shared::load_mode(None, "mode_multi_abyss");
+        let mut req = json!({
+            "phase": "econ",
+            "state": {
+                "match": {"round": 4, "stageId": "act3autochess_m02"},
+                "self": {
+                    "bandId": "band_bonus", "lp": 10, "funds": 3,
+                    "command": {"effectId": "aceffect_band_94", "usesLeft": 1},
+                    "shop": {"level": 1, "slots": []}, "hand": [], "board": []
+                }
+            }
+        });
+        assert!(!decision(&sh, &req).unwrap().cands.is_empty());
+        assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
+
+        let _view = ViewGuard::new();
+        let (mut g, _) = seat(&sh, &req).unwrap();
+        assert_eq!(g.band_id.as_deref(), Some("band_bonus"));
+        assert_eq!(g.command_band(), Some("band_protect"));
+        assert_eq!(g.command_skill().unwrap()["effectId"], "aceffect_band_94");
+        assert!(!g.command_usable());
+        assert_eq!(g.use_command_effect("aceffect_band_94"), Err(crate::band::ERR_NOT_PORTED));
+        assert_eq!((g.lp, g.funds), (10.0, 3.0));
+
+        req["state"]["self"]["command"]["effectId"] = json!("missing_effect");
+        assert!(weakest(&sh, &req).unwrap_err().contains("unknown effect"));
+    }
 }

@@ -112,6 +112,9 @@ impl<'d> Game<'d> {
     }
 
     pub fn skill_row(&self, effect: &str) -> Option<&'d Value> {
+        if self.live.is_some() {
+            return self.d.unique_skill_owner(effect).map(|(_, skill)| skill);
+        }
         let find = |band: &'d Value| {
             rows(band, "skills")
                 .iter()
@@ -140,7 +143,7 @@ impl<'d> Game<'d> {
             return own;
         };
         let effect = cmd.current_effect_id.as_deref()?;
-        self.d.skill_owner(effect).map(|(id, _)| id).or(own)
+        self.d.unique_skill_owner(effect).map(|(id, _)| id).or(own)
     }
 
     /// The first Income can precede activation. Once a command exists its live
@@ -491,6 +494,9 @@ impl<'d> Game<'d> {
             Some("NONE") => return Some("locked"),
             _ => return Some("passive"),
         }
+        if self.live.is_some() && buffs(skill).iter().any(|b| rule(b).is_none()) {
+            return Some("unsupported");
+        }
         if state.ready_round > self.round {
             return Some("cooldown");
         }
@@ -676,10 +682,10 @@ impl<'d> Game<'d> {
             return Err(ERR_BAD_TARGET);
         }
         if let Some(reason) = self.command_reason(skill) {
-            return Err(if reason == "funds" {
-                ERR_NO_FUNDS
-            } else {
-                ERR_BAD_TARGET
+            return Err(match reason {
+                "funds" => ERR_NO_FUNDS,
+                "unsupported" => ERR_NOT_PORTED,
+                _ => ERR_BAD_TARGET,
             });
         }
         if !self.targets_for(skill).contains(&target) {

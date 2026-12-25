@@ -12,6 +12,7 @@ pub(crate) struct Catalog {
     // simulation eligibility to the frozen strategy token IDs.
     bands: BTreeMap<String, Result<(), String>>,
     skills: HashMap<String, (String, usize)>,
+    ambiguous: HashSet<String>,
 }
 
 impl Catalog {
@@ -32,6 +33,7 @@ impl Catalog {
                     continue;
                 };
                 if let Some((first, _)) = catalog.skills.get(effect) {
+                    catalog.ambiguous.insert(effect.to_owned());
                     for owner in [id, first] {
                         catalog
                             .bands
@@ -94,8 +96,18 @@ impl Data {
     }
 
     pub(super) fn skill_owner(&self, effect: &str) -> Option<(&str, &Value)> {
-        let (id, i) = self.catalog().skills.get(effect)?;
-        self.catalog().bands.get(id)?.as_ref().ok()?;
+        let (id, skill) = self.unique_skill_owner(effect)?;
+        self.draft_supported(id).then_some((id, skill))
+    }
+
+    // A live player may have rolled a command from a chain that the
+    // simulator cannot draft. Never guess the owner of a duplicate ID.
+    pub(super) fn unique_skill_owner(&self, effect: &str) -> Option<(&str, &Value)> {
+        let catalog = self.catalog();
+        if effect.is_empty() || catalog.ambiguous.contains(effect) {
+            return None;
+        }
+        let (id, i) = catalog.skills.get(effect)?;
         Some((id, rows(self.rec("bands", id)?, "skills").get(*i)?))
     }
 }
@@ -295,6 +307,14 @@ mod tests {
         g.sync_command();
         assert!(crate::live::restore_command(&mut g, &json!({"effectId": effect})).is_err());
         assert_eq!(g.command_band(), Some("band_random"));
+    }
+
+    #[test]
+    fn duplicate_skill_id_has_no_live_owner() {
+        let mut d = Data::load(&crate::data::version_dir(), "mode_multi_abyss");
+        d.raw.get_mut("bands").unwrap()["band_bonus"]["skills"][0]["effectId"] =
+            json!("aceffect_band_94");
+        assert!(d.unique_skill_owner("aceffect_band_94").is_none());
     }
 
     #[test]
