@@ -62,15 +62,20 @@ pub struct Cfg { pub greedy: bool, pub phi: f64, pub no_hunt: bool, pub hard_ban
 
 impl Cfg {
     /// the switches of env.sh / train_env.sh
-    pub fn from_env(greedy: bool) -> Cfg {
+    pub fn from_env(greedy: bool) -> Cfg { Self::configured(greedy, true) }
+
+    /// A seat supplying its own policy must never initialize the process's generator.
+    pub fn for_seat() -> Cfg { Self::configured(false, false) }
+
+    fn configured(greedy: bool, legacy_placement: bool) -> Cfg {
         let on = |k: &str| std::env::var(k).map(|v| v == "1").unwrap_or(false);
         let num = |k: &str, d: f64| std::env::var(k).ok().filter(|s| !s.is_empty()).and_then(|s| s.trim().parse().ok()).unwrap_or(d);
         let real = on("ECON_REAL");
-        let gen = if real { crate::teach::GenCfg::from_env() } else { None };
+        let gen = if real && legacy_placement { crate::teach::GenCfg::from_env() } else { None };
         Cfg { greedy, phi: num("ECON_PHI", 0.5), no_hunt: std::env::var("ECON_NOHUNT").map(|v| v != "0").unwrap_or(true), hard_ban: num("ECON_HARDBAN", 0.0), salt: num("ECON_SALT", 0.0), trace: false,
             teach: if !real && on("ECON_TEACH") { Some(crate::teach::TeachCfg::from_env()) } else { None }, teach_battles: on("SH_TEACH_BATTLES"), real, real_scale: num("ECON_REAL_SCALE", 10.0),
             real_tb: real && ["linear", "inverse"].contains(&std::env::var("ECON_REAL_TB_MODE").unwrap_or_default().trim().to_lowercase().as_str()),
-            pick: if real && gen.is_none() { crate::teach::PickCfg::from_env() } else { None }, gen, l14: real && on("ECON_LINEUP14"), diy: on("ECON_DIY"),
+            pick: if real && legacy_placement && gen.is_none() { crate::teach::PickCfg::from_env() } else { None }, gen, l14: real && on("ECON_LINEUP14"), diy: on("ECON_DIY"),
             band: std::env::var("ECON_BAND").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_BAND.to_string()), core: None }
     }
 }
@@ -781,17 +786,22 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
         // ECON_STAKE: the battles before the hidden round are skipped; the layout is the theoretical optimum of the predicted layers
         let stake_skip = stake && Some(r) != d.hidden_round();
         if stake_skip { stake_gain = crate::stake::optimise(&mut g, &mut stake_tally); }
-        if let (true, false, Some(gc)) = (real && !keep, stake_skip, cfg.gen.as_ref()) {
-            if gc.all || g.wave.is_none() {
-                // ECON_GEN: the generator server's layout (checked with the game's rules, applied; a failure keeps the built-in one)
-                let t0 = std::time::Instant::now();
-                match crate::teach::gen_pick_or_search(&mut g, gc) {
-                    Ok(Some(rec)) => picks.push(rec),
-                    Ok(None) => {}
-                    Err(e) => picks.push(json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()])),
-                }
-                pick_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        if real && !keep && !stake_skip {
+            let t0 = std::time::Instant::now();
+            let boss = g.wave.is_none();
+            let result = if let Some(provider) = seat.as_deref_mut().and_then(|s| s.placement(boss)) {
+                crate::placement::decide(&mut g, provider)
+            } else if let Some(gc) = cfg.gen.as_ref().filter(|gc| gc.all || boss) {
+                crate::teach::gen_pick_or_search(&mut g, gc)
+            } else {
+                Ok(None)
+            };
+            match result {
+                Ok(Some(rec)) => picks.push(rec),
+                Ok(None) => {}
+                Err(e) => picks.push(json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()])),
             }
+            pick_ms += t0.elapsed().as_secs_f64() * 1000.0;
         }
         // ECON_GEN_MEASURE: measure only — the layout against the best of the generator's samples (teach::gen_measure)
         if let (true, Some(gc)) = (real, cfg.gen.as_ref()) { if crate::teach::gen_measure_on() { crate::teach::gen_measure(&mut g, gc); } }

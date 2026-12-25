@@ -2026,7 +2026,7 @@ pub fn gen_label(g: &mut Game, gc: &GenCfg) {
 /// halves with the best of 16 samples): at a normal prep, the generator's greedy (applied as gen_pick does) and K of its samples
 /// are fought on M seeds of their own; the best by −ECON_GEN_SEARCH_LPW × LP lost + 0.5 × (battle + temp layers + positional) +
 /// 0.001 × kills (the teacher's objective at LPW 1) is applied. Records [round, changed, applied, gain, "nsearch", "best/n", null].
-fn gen_search_normal_cfg() -> Option<(usize, usize)> {
+pub fn gen_search_normal_cfg() -> Option<(usize, usize)> {
     static C: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
     *C.get_or_init(|| { let v = std::env::var("ECON_GEN_SEARCH_NORMAL").ok()?; let (a, b) = v.split_once(':')?; Some((a.trim().parse().ok()?, b.trim().parse().ok()?)) })
 }
