@@ -60,7 +60,7 @@
     "env_gbuff_new_with_verify": "Buff"
   },
   "unsupported": {
-    "skill_drop_hp_to_low_gain_coin": "requires another player's HP and end-of-prep healing"
+    "skill_drop_hp_to_low_gain_coin": "requires another player to lose HP against and heal at prep end"
   },
   "fields": {
     "type": ["NONE", "ACTIVE", "PASSIVE"],

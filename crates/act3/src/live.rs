@@ -299,7 +299,10 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     } else { g.wave = wave; }
     // ---- seat
     bring(&mut g, sh, own.get("diy").unwrap_or(&null))?;
-    g.band_id = text(own, "bandId").map(|s| s.to_string());
+    if let Some(band) = text(own, "bandId").filter(|s| !s.is_empty()) {
+        d.validate_band(band).map_err(|why| format!("self.bandId: {why}"))?;
+        g.band_id = Some(band.to_owned());
+    }
     g.lp = num(own, "lp").unwrap_or(0.0);
     g.funds = num(own, "funds").unwrap_or(0.0);
 

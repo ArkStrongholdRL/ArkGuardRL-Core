@@ -18,15 +18,18 @@ mod tests {
 
         let root = reference_root();
         let dir = root.join(REFERENCE_DATA);
-        let cases: Vec<_> = [
+        let mut cases: Vec<_> = [
             ("band_lmlee", 1, "income"), ("band_lmlee", 2, "income"), ("band_lmlee", 3, "income"),
             ("band_jesica", 7, "prep"), ("band_fang", 8, "prep"), ("band_damaztic", 5, "prep"),
             ("band_equipment", 3, "merge"), ("band_victoria", 3, "buy"),
             ("band_random", 3, "prep"), ("band_kazimier", 3, "shop"), ("band_closeout", 3, "shop"),
             ("band_closeout", 3, "empty"), ("band_fund", 3, "shop"), ("band_yan", 3, "frozen"),
             ("band_limit", 4, "unit"), ("band_evolve", 4, "unit"), ("band_pudd", 4, "unit"),
+            ("band_treasure", 13, "chests"),
             ("band_upgrade", 4, "unit"), ("band_jenga", 4, "unit"), ("band_breakaway", 4, "unit"),
         ].into_iter().map(|(band, round, op)| json!({"band":band,"round":round,"op":op,"seed":137})).collect();
+        // Followers draft from all skill chains, even commanders disabled in solo.
+        cases.push(json!({"band":"band_random","round":4,"op":"protect","seed":8}));
         let js = r#"
 import { makeMatch } from './test/match/harness.js';
 import { loadData, setData } from './server/data.js';
@@ -60,9 +63,37 @@ for (const c of cases) {
       const ev = {round, income: m.gd.income(round), pending:0};
       m.dispatch(ps, 'onIncome', ev);
       c.result = {income:ev.income};
+    } else if (c.op === 'chests') {
+      // Exercise the real command cooldown. Normalize IDs by deployment order.
+      c.stage = m.stageId;
+      for (const r of [round - 6, round - 3, round]) {
+        m.round = r;
+        beginCommandPrep(ps);
+        if (!ps.useCommand(ps.command.currentEffectId, commandView(ps).targets[0]).ok) throw Error('cannot deploy chest');
+      }
+      const ids = ps.commandMarks.map(mark => mark.id);
+      const survivors = () => commandBattleInput(ps, []).commandMarks.map(mark => ids.indexOf(mark.id));
+      const receipt = (first) => ({perfect:true, leaked:[],
+        commandChests:ids.slice(first).map((id, i) => ({id, alive:i !== 0}))});
+      m.phase = 'SETTLE';
+      const unite = {perPlayer:{[ps.playerId]:receipt(0)}};
+      m.dispatch(ps, 'onBattleResult', {result:{perfect:true,leaked:[]}, lpLoss:0, perfect:true, unite});
+      const assist = survivors();
+      m.round++; m.phase = 'FINAL_ASSAULT';
+      m.dispatch(ps, 'onBattleResult', {result:receipt(1), lpLoss:0, perfect:true, boss:true});
+      m.round++; m.phase = 'PREP'; beginCommandPrep(ps);
+      c.result = {assist, hidden:survivors()};
     } else {
       beginCommandPrep(ps);
-      if (c.op === 'merge') {
+      if (c.op === 'protect') {
+        m.dispatch(ps, 'onPrepStart', {round});
+        const draft = ps.commandDrafts[0], effect = data.bands.band_protect.skills[1].effectId;
+        if (!ps.pickCommand(draft.id, draft.cards.indexOf(effect)).ok) throw Error('protect missing from ' + draft.cards);
+        ps.lp = 27;
+        const ok = !!ps.useCommand(effect, {}).ok, view = commandView(ps);
+        c.result = {cards:draft.cards, effect:view.effectId, ok, lp:ps.lp, funds:ps.funds,
+                    left:view.usesLeft, used:ps.command.records[effect].totalUsed, marks:ps.commandMarks.length};
+      } else if (c.op === 'merge') {
         for (let i=0; i<2; i++) m.dispatch(ps, 'onMerge', {kind:'item'});
         c.result = ps.offers.map(o => ({due:o.due, ids:o.slots.map(s=>s.id)}));
       } else if (c.op === 'buy') {
@@ -165,6 +196,57 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
                 if round > 1 { g.sync_command(); }
                 g.dispatch(Hook::Income, &mut ev);
                 json!({"income":jn(ev.income)})
+            } else if case["op"] == "chests" {
+                use crate::teach::{empty_per_player, finish_final_seat, settle_normal_stay};
+                g.stage_id = result["stage"].as_str().map(str::to_owned);
+                for r in [round - 6, round - 3, round] {
+                    g.round = r;
+                    g.begin_command_prep();
+                    assert!(g.use_command(g.command_targets()[0]));
+                }
+                let ids: Vec<_> = g.command_marks.iter().map(|m| m["id"].clone()).collect();
+                assert_eq!(ids.len(), 3);
+                let survivors = |g: &Game| crate::band::active_marks(g).iter()
+                    .map(|m| ids.iter().position(|id| *id == m["id"]).unwrap()).collect::<Vec<_>>();
+                let receipt = |first: usize| {
+                    let mut pp = empty_per_player();
+                    pp["commandChests"] = json!(ids[first..].iter().enumerate()
+                        .map(|(i, id)| json!({"id":id, "alive":i != 0})).collect::<Vec<_>>());
+                    pp
+                };
+                g.phase = Phase::Settle;
+                settle_normal_stay(&mut g, &empty_per_player(), None, Some(&receipt(0)));
+                let assist = survivors(&g);
+                g.round += 1;
+                g.phase = Phase::FinalAssault;
+                finish_final_seat(&mut g, true, &receipt(1));
+                g.round += 1;
+                g.phase = Phase::Prep;
+                g.begin_command_prep();
+                let hidden = survivors(&g);
+                assert_eq!(assist, [1, 2]);
+                assert_eq!(hidden, [2]);
+                json!({"assist":assist, "hidden":hidden})
+            } else if case["op"] == "protect" {
+                assert!(!d.band_allowed("band_protect"));
+                g.begin_command_prep();
+                g.dispatch(Hook::PrepStart, &mut ev);
+                let cards = g.command_drafts[0]["cards"].clone();
+                let effect = &d.rec("bands", "band_protect").unwrap()["skills"][1]["effectId"];
+                let idx = cards.as_array().unwrap().iter().position(|id| id == effect).expect("missing protect");
+                assert!(g.pick_command_draft(idx));
+                g.lp = 27.0;
+                assert_eq!(g.command_usable_no_target(), effect.as_str());
+                let ok = g.use_command(CommandTarget::None);
+                let skill = g.command_skill().unwrap();
+                let record = g.command.as_ref().unwrap().records.iter()
+                    .find(|s| s.effect_id == effect.as_str().unwrap()).unwrap();
+                // Solo has no lower-LP teammate. The use fails before payment or stock consumption.
+                assert!(!ok && g.command_marks.is_empty());
+                assert_eq!((g.lp, g.funds, record.used, record.total_used), (27.0, 20.0, 0, 0));
+                json!({"cards":cards, "effect":skill["effectId"], "ok":ok, "lp":jn(g.lp), "funds":jn(g.funds),
+                       "left":skill["availCount"].as_i64().unwrap() - record.used,
+                       "used":record.total_used, "marks":g.command_marks.len()})
             } else if case["op"] == "merge" {
                 g.begin_command_prep();
                 for _ in 0..2 { g.dispatch(Hook::Merge, &mut Ev { kind: Some("item"), ..Default::default() }); }
@@ -643,11 +725,16 @@ console.log(JSON.stringify({ commit, cases: out }));
         let dir = root.join(REFERENCE_DATA);
         let d = Data::load(dir.to_str().unwrap(), "mode_single_20");
         let only: Option<Vec<String>> = std::env::var("PARITY_BANDS").ok().filter(|v| !v.is_empty()).map(|v| v.split(',').map(|s| s.trim().to_string()).collect());
+        if !std::env::var("PARITY_ANY_REF").is_ok_and(|v| v == "1") {
+            assert_eq!(d.playable_bands(), crate::env::PORTED_BANDS, "pinned roster changed");
+        }
         let all: Vec<String> = d.file("bands").unwrap().as_object().unwrap().keys().cloned().collect();
         let (mut bands, mut skipped) = (vec![], vec![]);
         for b in all {
             if only.as_ref().is_some_and(|o| !o.contains(&b)) { continue; }
-            if crate::env::PORTED_BANDS.contains(&b.as_str()) { bands.push(b) } else { skipped.push(b) }
+            if !d.band_allowed(&b) { skipped.push(b); continue; }
+            d.validate_band(&b).unwrap_or_else(|why| panic!("unhandled reference commander: {why}"));
+            bands.push(b);
         }
         let strict = std::env::var("PARITY_STRICT").is_ok_and(|v| v == "1");
         let live_rules: Vec<_> = [
@@ -843,7 +930,7 @@ console.log(JSON.stringify({ commit, cases: out }));
             diffs.push(failure);
         }
         eprintln!(
-            "upstream {}: {} cases, {matched} original matches, {} reference-only matches, {} diverged, {} JS errors; not ported: {:?}",
+            "upstream {}: {} cases, {matched} original matches, {} reference-only matches, {} diverged, {} JS errors; mode disabled: {:?}",
             reference["commit"], cases.len(), reference_only.len(), diffs.len(), js_fail.len(), skipped
         );
         eprintln!(

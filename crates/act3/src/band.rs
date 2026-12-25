@@ -412,6 +412,7 @@ impl<'d> Game<'d> {
         };
         let mut pool: Vec<_> = jsv::js_entries(bands)
             .into_iter()
+            .filter(|(id, _)| self.d.draft_supported(id))
             .filter_map(|(_, b)| self.draft_row(b, held))
             .collect();
         if pool.is_empty() {

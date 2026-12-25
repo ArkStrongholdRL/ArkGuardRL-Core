@@ -77,8 +77,16 @@ impl Data {
             .collect()
     }
 
+    // The server drafts commands from all chains, including bands that can't
+    // open a game in this mode. Keep their source order and filter only chains
+    // that Core cannot execute.
+    pub(super) fn draft_supported(&self, id: &str) -> bool {
+        self.catalog().bands.get(id).is_some_and(Result::is_ok)
+    }
+
     pub(super) fn skill_owner(&self, effect: &str) -> Option<(&str, &Value)> {
         let (id, i) = self.catalog().skills.get(effect)?;
+        self.catalog().bands.get(id)?.as_ref().ok()?;
         Some((id, rows(self.rec("bands", id)?, "skills").get(*i)?))
     }
 }
@@ -155,6 +163,20 @@ fn validate_buffs(
         .ok_or("missing buffs array")?
     {
         let key = st(buff, "key").ok_or("missing buff key")?;
+        // Protect is absent from the opening pool but can appear in a solo
+        // draft from round four. JS rejects its plan before payment because
+        // alivePlayers() contains no other seat. No PvP handler is required
+        // for this particular draft-only outcome.
+        if skill
+            && key == "skill_drop_hp_to_low_gain_coin"
+            && d.is_solo()
+            && !d.band_allowed(id)
+            && st(row, "targetType") == Some("NO_TARGET")
+            && st(row, "targetFilterType").is_none()
+        {
+            actions += 1;
+            continue;
+        }
         let rule = rule(buff).ok_or_else(|| match RULES.unsupported.get(key) {
             Some(why) => format!("{key} requires unsupported behavior ({why})"),
             None => format!("unregistered buff {key}"),
@@ -215,6 +237,8 @@ mod tests {
             .validate_band("band_protect")
             .unwrap_err()
             .contains("disabled"));
+        assert!(d.draft_supported("band_protect"));
+        assert_eq!(d.skill_owner("aceffect_band_94").unwrap().0, "band_protect");
         assert!(d
             .validate_band("absent")
             .unwrap_err()
@@ -242,6 +266,26 @@ mod tests {
             crate::econ::tokens::strategy_code(&d, Some("band_added")),
             62
         );
+    }
+
+    #[test]
+    fn unsupported_chain_cannot_return_through_a_draft_or_import() {
+        let mut d = Data::load(&crate::data::version_dir(), "mode_single_20");
+        let band = &mut d.raw.get_mut("bands").unwrap()["band_upgrade"];
+        let skill = &mut band["skills"][0];
+        let effect = skill["effectId"].as_str().unwrap().to_owned();
+        skill["buffs"][0]["key"] = json!("unknown_active");
+        assert!(d
+            .validate_band("band_upgrade")
+            .unwrap_err()
+            .contains("unknown_active"));
+        assert!(!d.draft_supported("band_upgrade"));
+        assert!(d.skill_owner(&effect).is_none());
+        let mut g = crate::game::Game::new(&d, 137);
+        g.band_id = Some("band_random".to_owned());
+        g.sync_command();
+        assert!(crate::live::restore_command(&mut g, &json!({"effectId": effect})).is_err());
+        assert_eq!(g.command_band(), Some("band_random"));
     }
 
     #[test]
