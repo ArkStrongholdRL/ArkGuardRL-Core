@@ -809,7 +809,7 @@ fn prep_step(
         decide(
             g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(),
             bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps,
-            sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None,
+            sr.phi, &mut sr.tr, &mut sr.dec_n, None,
         )
     };
     match prep.apply(g, sh, &mut sr.st, &mut sr.last, phase, &cands[k].act) {
@@ -929,7 +929,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                     let cands = g.diy_candidates(&sh.tabs, &bst);
                     if cands.len() == 1 { break; }
                     let ctx = g.cctx(&sh.tabs);
-                    let k = decide(g, sh, cfg, &ctx, "diy", &cands, &mut sr.ec, &sr.st, None, bans_on, diy_obs, Some(&bst), obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None);
+                    let k = decide(g, sh, cfg, &ctx, "diy", &cands, &mut sr.ec, &sr.st, None, bans_on, diy_obs, Some(&bst), obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
                     nsteps.push(cands.len());
                     let (ti, ci) = match cands[k].act { Act::Diy(ti, ci) => (ti, ci), _ => break };
                     let si = bst.picks.iter().filter(|p| p.tier == tier).count();
@@ -993,7 +993,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                     let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
                     let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
                     let pick = if cands.is_empty() { available[0] } else {
-                        let a = decide(g, sh, cfg, &ctx, "card", &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None, &mut None);
+                        let a = decide(g, sh, cfg, &ctx, "card", &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
                         match cands[a].act { Act::Card(k) => k, _ => available[0] }
                     };
                     taken.push(pick);

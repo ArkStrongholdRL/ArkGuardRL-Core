@@ -29,15 +29,3 @@ pub mod remote {
     pub fn get() -> Option<&'static Remote> { None }
     pub fn stats() -> (u64, u64, u64) { (0, 0, 0) }
 }
-
-#[cfg(feature = "legacy-tools")]
-pub use policy::Fwd;
-
-/// Zero-sized workspace for the shared decision loop when no economy network is compiled.
-#[cfg(not(feature = "legacy-tools"))]
-#[derive(Default)]
-pub struct Fwd;
-#[cfg(not(feature = "legacy-tools"))]
-impl Fwd {
-    pub fn new() -> Self { Self }
-}

@@ -1,6 +1,30 @@
 //! Economy policy inference and diagnostics for the historical CLI.
 use super::*;
-use crate::econ::policy;
+use crate::econ::policy::{self, Fwd};
+use crate::econ::encode::EncCache;
+use crate::game::Phase;
+pub(super) struct Inputs {
+    pub(super) ec: EncCache,
+    pub(super) fwd: Fwd,
+    pub(super) bans: bool,
+    pub(super) diy: bool,
+}
+
+impl Inputs {
+    pub(super) fn new(sh: &Shared, cfg: &Cfg, g: &Game, base: usize) -> (Self,usize) {
+        let ban = Game::ban_size(&sh.tabs);
+        let pol = sh.policy.as_ref();
+        let full = base + ban + crate::diy::DIY_OBS;
+        let diy = pol.map(|p| p.in_dim == full).unwrap_or(sh.attn.is_some() && cfg.diy);
+        let bans = pol.map(|p| p.in_dim == base + ban || diy).unwrap_or(sh.attn.is_some());
+        if let Some(p) = pol.filter(|_| cfg.diy && !diy) {
+            panic!("ECON_DIY=1: the net's input is {} wide, not {} (bans + 选择自编 block): widen it with rl/widen_diy.py",p.in_dim,full);
+        }
+        let dim = if diy { full } else if bans { base + ban } else { base };
+        (Self{ec:g.enc_cache(), fwd:Fwd::new(), bans,diy},dim)
+    }
+}
+
 
 thread_local! {
     /// 联合模拟 ECON_COOP_NETS (crate::coop): the acting seat's own net, in place of `Shared::attn` for its decisions
@@ -61,7 +85,7 @@ fn core_bias(g: &Game) -> Option<(crate::data::BId, f32)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn decide<'d>(g: &mut Game<'d>, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
+pub(crate) fn decide<'d>(g: &mut Game<'d>, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
           fwd: &mut Fwd, rs: &mut DoubleLcg, steps: &mut Vec<Step>, phi: f64, tr: &mut Vec<String>, dec_n: &mut usize, replay: Option<&Replay>) -> usize {
     let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs);
     let mut obs = vec![0f32; obs_dim];

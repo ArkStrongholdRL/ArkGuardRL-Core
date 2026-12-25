@@ -807,6 +807,7 @@ impl TeachCfg {
     }
 }
 /// env_full's teacher stream: trs = (Math.imul(trs, 1664525) + 1013904223) >>> 0
+#[derive(Clone)]
 pub struct TeachRng { pub s: u32 }
 impl TeachRng {
     pub fn new(seed: u32) -> TeachRng { TeachRng { s: (seed ^ 0x5bd1e995).wrapping_mul(2654435761) } }
