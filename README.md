@@ -12,15 +12,18 @@ cd ArkGuardRL-Core
 python -m pip install .
 ```
 
-游戏数据和站位生成器权重不在本仓库，需自备一个目录，结构同 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 `data/`、`engine/`、`training/econ/`、`models/`，另把游戏数据放在 `data/stronghold-protocol/act3autochess-v3_1_1/`。站位生成器用同版本发布的 `placement-v0.2.0.genrs`。
+请自备 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 `data/`、`engine/`、`training/econ/`，另把游戏数据放在 `data/stronghold-protocol/act3autochess-v3_1_1/`。默认布阵还需要 `models/placement-v0.2.0.genrs`。使用内置规则、外部布阵或回放时无需权重。
+
+默认构建包含 `native-placement`。只编译不含原生布阵推理的扩展可用 `cargo build --locked -p arkguard-act3-python --no-default-features`。这条命令只编译，安装后的能力可用 `load(data).HAS_NATIVE_PLACEMENT` 查看。
 
 ## 使用
 
 ```python
-from arkguardrl_core.act3 import Act3Env
+from arkguardrl_core.act3 import Act3Env, load
 
-env = Act3Env("/path/to/data")
-obs, result = env.reset(1, band="band_bonus", core="ursusShip")
+data = "/path/to/data"
+env = Act3Env(data)
+obs, result = env.reset(1, band="band_bonus", core="ursusShip", placement="builtin")
 while obs is not None:
     action = 0                       # 候选行下标，共 obs["kc"][0] 个
     obs, result = env.step(action)   # 对局结束时 obs 为 None，result 为整局记录
@@ -29,6 +32,7 @@ while obs is not None:
 存档、续打和指定阵容开局：
 
 ```python
+obs, result = env.reset(1, placement="builtin")
 state = env.save()                   # 任意决策点
 obs, result = env.load(state)        # 从该决策继续
 obs, result = env.load(state, {"seed": 7})   # 回到该回合开始，换后续随机数
@@ -62,11 +66,70 @@ obs, result = env.reset(1, core="ursusShip", start={
 
 `start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
 
-并行采样用 `load("/path/to/data").Act3Pool(n)`：每局一个线程，`recv` 取回已到决策点的一批，`act` 提交动作，两者不必同步。
+## 每局选择布阵方式
+
+在 `reset` 传入 `placement`。省略时沿用旧版环境变量配置。显式选择时，同一池里的各局可以用不同策略。
+
+| `placement` | 行为 |
+| --- | --- |
+| `"builtin"` | 保留引擎的初始布阵。 |
+| `"external"` | 经济决策结束后，调用方用 `env.place(plan)` 提交完整阵型。 |
+| `"recorded"` | 按回合应用 `layouts` 里的布阵。缺少所需回合或方案不合法会报错。 |
+| 注册名 | 用 `env.register_placement(name, leader, normal=None, scorer=None)` 或同名池方法注册权重路径。首领回合用 `leader`，普通回合用 `normal`（省略时用 `leader`），可选评分器只用于普通回合。调用方根据任务选择注册名，`core` 不自动切换模型。 |
+
+引擎先执行初始布阵和链接，再请求方案。场上没有干员或导入当回合指定 `keep=True` 时跳过请求。示例沿用请求中的初始阵型，然后按同样的经济动作回放。
+
+```python
+start = {"mid": True, "round": 4, "diy": [], "disabled": [],
+         "pieces": [{"id": "chess_char_4_03_a", "at": "field"}]}
+obs, result = env.reset(1, start=start, placement="external")
+while obs is not None:
+    if "placement" in obs:
+        request = obs["placement"]
+        obs, result = env.place(request["current"])
+    else:
+        obs, result = env.step(0)
+
+obs, replay = env.reset(1, start=start, placement="recorded", layouts=result["placements"])
+while obs is not None:
+    obs, replay = env.step(0)
+```
+
+请求含 `state`、`summons`、`current`、`round`、`boss`、`core` 和独立采样用的 `seed`。方案每行为 `[uid, "行,列", "RIGHT"]`，朝向可取 `UP/RIGHT/DOWN/LEFT`。每名已上场干员必须出现一次，召唤物按可用数量填写。格式错误可修正后重新提交。格式正确但不合法的外部方案会保留初始阵型，原因记入 `fallback`。
+
+`result["placements"]` 按回合记录实际采用的 `plan` 和 `fallback`。存档的 `state.layouts` 是已完成回合的 JSON 字符串，也能直接传给 `env.reset(..., layouts=...)`。重放需要相同开局和经济动作。仅续打请用 `env.load(state)`。旧版战斗搜索无法提供完整记录时，两者均为 `None`。
+
+### 并行采样
+
+`pool.recv(min=1)` 返回一部分已就绪的环境。经济观测和布阵请求可以单独出现，也可以在同一批出现，需分别处理。池接口的请求、方案及 `reset` 的 `start` 和 `layouts` 使用 JSON 字符串。每个方案要带上对应请求的 `request_id`，以免环境重开或读档后误用旧结果。
+
+```python
+import json
+
+pool = load(data).Act3Pool(2)
+for i, policy in enumerate(["external", "builtin"]):
+    pool.reset(i, i + 1, start=json.dumps(start), placement=policy)
+remaining = 2
+while remaining:
+    batch, done, errors = pool.recv()
+    if errors:
+        raise RuntimeError(errors)
+    remaining -= len(done)
+    if batch is None:
+        continue
+    if "env" in batch:
+        ids = batch["env"].tolist()
+        pool.act(ids, [0] * len(ids))
+    if "placements" in batch:
+        ids, requests = zip(*batch["placements"])
+        rows = [json.loads(req) for req in requests]
+        plans = [json.dumps(row["current"]) for row in rows]
+        pool.place(list(ids), plans, [row["request_id"] for row in rows])
+```
 
 ## 实战决策
 
-`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选和特征给出模型输入与合法动作，在 Python 进程内运行。它不含模型，推理由调用方完成：
+`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选和特征给出模型输入与合法动作，在 Python 进程内运行。无需启用 `native-placement` 或加载原生模型。调用方提供布阵词表和解码函数。
 
 ```python
 from arkguardrl_core.live import LiveEngine, Placement
@@ -84,7 +147,7 @@ engine.placement(state)              # 站位生成器的输入
 它还回答对局中的引擎问题：
 
 ```python
-engine.preview(3, ["enemy_1007_slime", …], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
+engine.preview(3, ["enemy_1007_slime"], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
 engine.layout(state, placement, fill=True)   # 先补满空位、装上被动装备，再给站位
 engine.evaluate(state, placement, [{"name": "buy", "slot": 2}])   # 假设买卖后打一场，给出扣血和漏怪
 engine.kill_chance(state, card)      # 当前阵容击杀悬赏目标的概率
@@ -96,7 +159,7 @@ engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex":
 
 ## 观测
 
-`recv` 把一批对局的行首尾相接，按 `tn`、`kc` 切分。
+`recv` 把经济决策的行首尾相接，按 `tn`、`kc` 切分。布阵请求单独放在 `placements` 中。
 
 | 字段 | 内容 |
 | --- | --- |
