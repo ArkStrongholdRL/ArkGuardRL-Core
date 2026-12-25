@@ -9,6 +9,7 @@ use crate::econ::Fwd;
 use crate::econ::policy::Policy;
 #[cfg(feature = "legacy-tools")]
 mod legacy;
+mod setup;
 #[cfg(feature = "legacy-tools")]
 pub use legacy::{net_override, set_net_override, rand_eps, set_rand_eps};
 use crate::econ::score::{Score, ScoreOut};
@@ -394,153 +395,8 @@ pub fn run_game_seat<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&R
     let mut probe_ms = 0.0f64;
     let mut pdata: Vec<Value> = vec![];
     let mut lp_track: Vec<(i64, f64, f64)> = vec![];
-    // SH_BAN_W=<bondId>:<w>,… (training curriculum): the game's non-core bans drawn again, as many as
-    // it has, weighted (listed bonds w, the other eligible non-core bonds 1; without replacement), from the seed's own hash
-    // (the game's RNG stream is untouched). The core bans (the briefing's other group) stay.
-    if let Some(bw) = ban_w_cfg() {
-        let eligible: Vec<u8> = d.bond_ids.iter().copied().filter(|b| d.bond(*b).weight > 0.0 && !d.mode_inactive_bonds.contains(b) && !d.bond(*b).is_core).collect();
-        let n = g.disabled_bonds.iter().filter(|b| eligible.contains(b)).count();
-        let mut pool: Vec<(u8, f64)> = eligible.iter().map(|b| (*b, bw.iter().find(|x| x.0 == d.bond(*b).id).map(|x| x.1).unwrap_or(1.0))).filter(|x| x.1 > 0.0).collect();
-        let mut h: u32 = seed.wrapping_mul(0x2c1b_3c6d) ^ 0x297a_2d39;
-        let mut rnd = || { h = h.wrapping_mul(1664525).wrapping_add(1013904223); (h >> 8) as f64 / 16777216.0 };
-        let mut drawn: Vec<u8> = g.disabled_bonds.iter().copied().filter(|b| !eligible.contains(b)).collect();
-        for _ in 0..n {
-            let tot: f64 = pool.iter().map(|x| x.1).sum();
-            if pool.is_empty() || tot <= 0.0 { break; }
-            let mut u = rnd() * tot; let mut k = pool.len() - 1;
-            for (i, x) in pool.iter().enumerate() { if u < x.1 { k = i; break; } u -= x.1; }
-            drawn.push(pool.remove(k).0);
-        }
-        drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-        g.disabled_bonds = drawn;
-        g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
-        g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-    }
-    // SH_CORE_BAN_W=<bondId>:<w>,… (the formal test's banned-key run): the briefing's two core groups split
-    // again, the second (the one group 0 bans) drawn with weights (listed cores w, the others 1; without replacement), from the
-    // seed's own hash
-    if let Some(cw) = core_ban_w_cfg() {
-        if let Some(([g0, g1], None)) = g.bond_choice.clone() {
-            let all: Vec<u8> = g0.iter().chain(g1.iter()).copied().collect();
-            let mut pool: Vec<(u8, f64)> = all.iter().map(|b| (*b, cw.iter().find(|x| x.0 == d.bond(*b).id).map(|x| x.1).unwrap_or(1.0))).filter(|x| x.1 > 0.0).collect();
-            let mut h: u32 = seed.wrapping_mul(0x165e_d3a1) ^ 0x3c6e_f372;
-            let mut rnd = || { h = h.wrapping_mul(1664525).wrapping_add(1013904223); (h >> 8) as f64 / 16777216.0 };
-            let mut second: Vec<u8> = vec![];
-            for _ in 0..g1.len() {
-                let tot: f64 = pool.iter().map(|x| x.1).sum();
-                if pool.is_empty() || tot <= 0.0 { break; }
-                let mut u = rnd() * tot; let mut k = pool.len() - 1;
-                for (i, x) in pool.iter().enumerate() { if u < x.1 { k = i; break; } u -= x.1; }
-                second.push(pool.remove(k).0);
-            }
-            let first: Vec<u8> = all.iter().copied().filter(|b| !second.contains(b)).collect();
-            g.bond_choice = Some(([first, second], None));
-        }
-    }
-    // hard-ban curriculum (env_full ECON_HARDBAN)
-    let mut hard_ban = false;
-    if cfg.hard_ban > 0.0 && ((seed ^ 0x5bd1_e995).wrapping_mul(2654435761) as f64 / 4294967296.0) < cfg.hard_ban {
-        let want: Vec<u8> = ["preciShip", "arcaneShip"].iter().filter_map(|b| d.bid(b)).collect();
-        let mut drawn = g.disabled_bonds.clone();
-        let mut h: u32 = seed.wrapping_mul(0x27d4_eb2f);
-        for &b in &want {
-            if drawn.contains(&b) { continue; }
-            let others: Vec<usize> = (0..drawn.len()).filter(|&i| !want.contains(&drawn[i])).collect();
-            if others.is_empty() { drawn.push(b); continue; }
-            drawn[others[(h as usize) % others.len()]] = b;
-            h = h.wrapping_mul(1664525).wrapping_add(1013904223);
-        }
-        drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-        g.disabled_bonds = drawn;
-        g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
-        g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-        hard_ban = true;
-    }
-    // ECON_DYNBAN: dynamic bans by the policy's reliance (an external controller writes ECON_DYNBAN_FILE)
-    if let Some((p, w)) = dyn_ban_cfg() {
-        if ((seed ^ 0x6a09_e667).wrapping_mul(2246822519) as f64 / 4294967296.0) < *p {
-            let mut h: u32 = seed.wrapping_mul(0x9e37_79b9) ^ 0x85eb_ca6b;
-            let mut rnd = || { h = h.wrapping_mul(1664525).wrapping_add(1013904223); (h >> 8) as f64 / 16777216.0 };
-            let n = if rnd() < 0.5 { 1 } else { 2 };
-            let mut pool: Vec<(u8, f64)> = w.iter().filter_map(|(b, x)| d.bid(b).map(|i| (i, *x))).filter(|x| x.1 > 0.0).collect();
-            let all = dyn_ban_all();
-            let mut targets: Vec<u8> = if all { pool.iter().map(|x| x.0).collect() } else { vec![] };
-            for _ in 0..(if all { 0 } else { n }) {
-                let tot: f64 = pool.iter().map(|x| x.1).sum();
-                if pool.is_empty() || tot <= 0.0 { break; }
-                let mut u = rnd() * tot; let mut k = pool.len() - 1;
-                for (i, x) in pool.iter().enumerate() { if u < x.1 { k = i; break; } u -= x.1; }
-                targets.push(pool.remove(k).0);
-            }
-            let mut drawn = g.disabled_bonds.clone(); let mut changed = false;
-            for &b in &targets {
-                if let Some((groups, _)) = g.bond_choice.as_mut() {
-                    if let Some(i) = groups[0].iter().position(|x| *x == b) {
-                        if all {
-                            // _all: swap with a disabled-group core that is not itself a target (keeps every target disabled)
-                            let free: Vec<usize> = (0..groups[1].len()).filter(|&k| !targets.contains(&groups[1][k])).collect();
-                            if !free.is_empty() { let j = free[((rnd() * free.len() as f64) as usize).min(free.len() - 1)]; let o = groups[1][j]; groups[1][j] = b; groups[0][i] = o; }
-                            continue;
-                        }
-                        let j = ((rnd() * groups[1].len() as f64) as usize).min(groups[1].len().saturating_sub(1));
-                        if !groups[1].is_empty() { let o = groups[1][j]; groups[1][j] = b; groups[0][i] = o; }
-                        continue;
-                    }
-                    if groups[1].contains(&b) { continue; }
-                }
-                if drawn.contains(&b) { continue; }
-                let others: Vec<usize> = (0..drawn.len()).filter(|&i| !targets.contains(&drawn[i])).collect();
-                if others.is_empty() { drawn.push(b); } else { drawn[others[((rnd() * others.len() as f64) as usize).min(others.len() - 1)]] = b; }
-                changed = true;
-            }
-            if changed {
-                drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-                g.disabled_bonds = drawn;
-                g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
-                g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-            }
-        }
-    }
-    // ---- m.start(): INFO_CHECK — the bot takes core group 0 (rules.forceBondGroup)
-    g.phase = Phase::InfoCheck;
-    let mut core_rec: Option<Value> = None;
-    if let Some(v) = from.as_ref().filter(|f| f.state.is_none()).and_then(|f| f.start.as_ref()) {
-        crate::seat::setup(&mut g, d, v).unwrap_or_else(|e| panic!("{}", e));
-    }
-    if let Some((groups, None)) = g.bond_choice.clone() {
-        // SH_CORE_GROUP=<bondId>[,<bondId>…] (the official briefing lets the player switch groups): keep the group holding the
-        // first listed core (else group 0, the bot default)
-        let pick = cfg.core.as_ref().map(std::slice::from_ref).unwrap_or(core_group_pref()).iter().find_map(|id| groups.iter().position(|gr| gr.iter().any(|b| d.bond(*b).id == *id))).unwrap_or(0);
-        #[cfg(feature = "legacy-tools")]
-        let pick = {
-            use legacy::{core_choice_cfg, core_group_values, CoreChoice};
-            let mut pick = pick;
-            // SH_CORE_CHOICE: probe = group 0 still, the net's value of each group recorded (training: the forced
-            // group is a random half, so every game teaches the value what a core set is worth); model = the group the net values more
-            let mode = core_choice_cfg();
-            if mode != CoreChoice::Off {
-                let v = core_group_values(&g, sh, cfg, &groups).unwrap_or_else(|| panic!("SH_CORE_CHOICE needs the attention net and ECON_DIY=1 (the value is read at the 选择自编 step)"));
-                if mode == CoreChoice::Model { pick = if v[1] > v[0] { 1 } else { 0 }; }
-                core_rec = Some(json!({ "pick": pick, "v": [crate::teach::jn(v[0] as f64), crate::teach::jn(v[1] as f64)],
-                    "groups": [groups[0].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>(), groups[1].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>()] }));
-            }
-            pick
-        };
-        let mut drawn = g.disabled_bonds.clone(); drawn.extend(groups[1 - pick].iter().copied());
-        drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-        g.banned_chess = crate::pool::banned_chess_for_bonds(d, &drawn, &g.static_inactive_bonds);
-        g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-        g.disabled_bonds = drawn;
-        g.bond_choice = Some((groups, Some(pick)));
-    }
-    // BAND_DRAFT: the env's strategy (env_full pickBand: ECON_BAND when the data offers it; the solo seat takes it)
-    g.phase = Phase::BandDraft;
-    if !PORTED_BANDS.contains(&cfg.band.as_str()) { panic!("ECON_BAND={}: this strategy's effects are not ported (ported: {})", cfg.band, PORTED_BANDS.join(", ")); }
-    if !d.band_ids().contains(&cfg.band) { panic!("ECON_BAND={}: not a strategy of this mode (bot.js botPickBand is not ported)", cfg.band); }
-    g.band_id = Some(cfg.band.clone());
-    g.lp = d.start_lp(&cfg.band) as f64;
-    g.phase = Phase::CustomCheck;
-    g.phase = Phase::BattleCheck;
+    let fresh_start = from.as_ref().filter(|f| f.state.is_none()).and_then(|f| f.start.as_ref());
+    let (hard_ban, mut core_rec) = setup::setup(&mut g, sh, cfg, seed, fresh_start);
     let mut fwd = Fwd::new();
     let mut ec: EncCache = g.enc_cache();
     let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs); let ban = Game::ban_size(&sh.tabs);
@@ -1277,17 +1133,6 @@ fn layout14_on() -> bool {
     *C.get_or_init(|| std::env::var("ECON_LAYOUT14").map(|v| v == "1").unwrap_or(false))
 }
 
-/// SH_CORE_BAN_W: (bondId, weight) of the weighted core split, or None
-fn core_ban_w_cfg() -> &'static Option<Vec<(String, f64)>> {
-    static C: std::sync::OnceLock<Option<Vec<(String, f64)>>> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        let v = std::env::var("SH_CORE_BAN_W").ok()?;
-        let w: Vec<(String, f64)> = v.split(',').filter_map(|e| { let (b, x) = e.split_once(':')?; Some((b.trim().to_string(), x.trim().parse().ok()?)) }).collect();
-        if w.is_empty() { panic!("SH_CORE_BAN_W={}: expected bondId:weight,…", v); }
-        Some(w)
-    })
-}
-
 /// SH_HC_BRANCH=<bossId>:<w>,…,*:<w> (training): the hidden cores each game also plays from the Hidden
 /// Core round's start (the listed ones, and `*` = one of the others: the game's own when it drew one, else one from the seed's
 /// hash), with their weights in the trunk's return (ppo_attn); (listed, weight of `*`) or None
@@ -1311,43 +1156,5 @@ fn hc_branch_cfg() -> &'static Option<(Vec<(String, f64)>, f64)> {
         let tot: f64 = listed.iter().map(|x| x.1).sum::<f64>() + other;
         if (tot - 1.0).abs() > 1e-6 { panic!("SH_HC_BRANCH={}: the weights sum to {}, not 1", v, tot); }
         Some((listed, other))
-    })
-}
-
-/// SH_BAN_W: (bondId, weight) of the weighted non-core ban draw, or None
-fn ban_w_cfg() -> &'static Option<Vec<(String, f64)>> {
-    static C: std::sync::OnceLock<Option<Vec<(String, f64)>>> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        let v = std::env::var("SH_BAN_W").ok()?;
-        let w: Vec<(String, f64)> = v.split(',').filter_map(|e| { let (b, x) = e.split_once(':')?; Some((b.trim().to_string(), x.trim().parse().ok()?)) }).collect();
-        if w.is_empty() { panic!("SH_BAN_W={}: expected bondId:weight,…", v); }
-        Some(w)
-    })
-}
-
-/// SH_CORE_GROUP: the preferred cores, in order (empty: unset)
-fn core_group_pref() -> &'static Vec<String> {
-    static C: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    C.get_or_init(|| std::env::var("SH_CORE_GROUP").map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default())
-}
-
-/// ECON_DYNBAN=<p> + ECON_DYNBAN_FILE=<json {bondId: weight}> or None.
-/// `"_all": 1` in the file bans every listed bond (weight > 0) in a drawn game instead of 1–2 of them (forced-ban slices)
-fn dyn_ban_all() -> bool {
-    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *C.get_or_init(|| std::env::var("ECON_DYNBAN_FILE").ok().and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("_all").and_then(|x| x.as_f64())).map(|x| x > 0.0).unwrap_or(false))
-}
-fn dyn_ban_cfg() -> &'static Option<(f64, Vec<(String, f64)>)> {
-    static C: std::sync::OnceLock<Option<(f64, Vec<(String, f64)>)>> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        let p: f64 = std::env::var("ECON_DYNBAN").ok()?.trim().parse().ok()?;
-        if !(p > 0.0) { return None; }
-        let f = std::env::var("ECON_DYNBAN_FILE").ok()?;
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap_or_else(|e| panic!("ECON_DYNBAN_FILE {}: {}", f, e))).unwrap_or_else(|e| panic!("ECON_DYNBAN_FILE {}: {}", f, e));
-        let mut w: Vec<(String, f64)> = v.as_object().map(|o| o.iter().filter(|(k, _)| !k.starts_with('_')).filter_map(|(k, x)| x.as_f64().map(|x| (k.clone(), x))).collect()).unwrap_or_default();
-        let p = v.get("_p").and_then(|x| x.as_f64()).unwrap_or(p);
-        w.sort_by(|a, b| a.0.cmp(&b.0));
-        Some((p, w))
     })
 }

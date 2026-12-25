@@ -38,12 +38,7 @@ pub(super) fn core_group_values<'d>(g: &Game<'d>, sh: &'d Shared, cfg: &Cfg, gro
     let mut out = [0f32; 2];
     for pick in 0..2 {
         let mut gc = g.clone();
-        let mut drawn = gc.disabled_bonds.clone(); drawn.extend(groups[1 - pick].iter().copied());
-        drawn.sort_by(|a, b| crate::data::js_str_cmp(&d.bond(*a).id, &d.bond(*b).id));
-        gc.banned_chess = crate::pool::banned_chess_for_bonds(d, &drawn, &gc.static_inactive_bonds);
-        gc.pool = crate::pool::SharedPool::new(d, &gc.banned_chess);
-        gc.disabled_bonds = drawn;
-        gc.bond_choice = Some((groups.clone(), Some(pick)));
+        super::setup::apply_core_group(&mut gc, groups.clone(), pick);
         gc.band_id = Some(cfg.band.clone());
         gc.lp = d.start_lp(&cfg.band) as f64;
         gc.phase = Phase::BattleCheck;
