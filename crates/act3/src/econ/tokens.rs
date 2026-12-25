@@ -317,7 +317,7 @@ impl<'d> Game<'d> {
                 tk.i[oi + 6] = stage_code(self.stage_id.as_deref());
                 if let Some(s) = self.stage_id.as_deref() { for (j, v) in tile_counts(&map_tiles(d, s), self.deploy_field_of()).iter().enumerate() { tk.i[oi + 7 + j] = *v; } }
             }
-            tk.i[oi + 12] = strategy_code(d, self.band_id.as_deref());
+            tk.i[oi + 12] = strategy_code(d, self.command_band());
             tk.i[oi + 13] = core_mask(self);
             tk.i[oi + 14] = loadout_id();
             let sig = loadout_signature(); tk.i[oi + 15] = sig.0; tk.i[oi + 16] = sig.1;

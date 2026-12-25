@@ -166,52 +166,16 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
         });
     }
     g.recompute();
-    if let Some(c) = v.get("command") { restore_command(g, c)?; }
-    let n = |k: &str| v.get("st").and_then(|s| s.get(k)).and_then(Value::as_i64).unwrap_or(0).max(0);
-    g.rc = RoundStats {
-        refreshes: n("refreshes"), buys: n("buys"), sells: n("sells"),
-        spent: n("spent") as f64, gained_chess: n("gainedChess"), arts: n("arts"),
-        ..Default::default()
-    };
-    Ok([g.rc.refreshes, g.rc.buys, g.rc.sells, n("steps")])
-}
-
-// A greyed-out button may just mean insufficient funds. Keep that restriction
-// dynamic and never disable unrelated skills on subsequent rounds.
-fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
-    if let Some(id) = c.get("effectId").and_then(Value::as_str) {
-        let skill = g.skill_row(id).ok_or_else(|| format!("start.command: unknown effect {id}"))?;
-        g.activate_command_effect(skill);
-        let cmd = g.command.as_mut().ok_or("start.command: no commander")?;
-        cmd.swapped = !g.d.rec("bands", &cmd.band_id).and_then(|b| b["skills"].as_array())
-            .is_some_and(|chain| chain.iter().any(|s| s["effectId"] == id));
-        g.command_drafts.clear();
-    }
-    let Some(skill) = g.command_skill() else { return Ok(()) };
-    let cmd = g.command.as_mut().unwrap();
-    let index = cmd.records.iter().position(|r| Some(&r.effect_id) == cmd.current_effect_id.as_ref())
-        .ok_or("start.command: missing skill record")?;
-    let r = &mut cmd.records[index];
-    r.round = g.round;
-    r.current_cost = num(c, "currentCost").or_else(|| num(c, "cost")).unwrap_or(r.current_cost);
-    let reason = c.get("reason").and_then(Value::as_str);
-    let cooldown = c.get("cooldown").and_then(Value::as_i64)
-        .unwrap_or(i64::from(reason == Some("cooldown")));
-    r.ready_round = g.round.saturating_add(cooldown.max(0));
-    let limit = skill["availCount"].as_i64().unwrap_or(0).max(0);
-    if let Some(left) = c.get("usesLeft").and_then(Value::as_i64).or_else(|| (reason == Some("exhausted")).then_some(0)) {
-        let used = limit - left.clamp(0, limit);
-        match skill["availType"].as_str() {
-            Some("ALL_LIMIT") => r.total_used = used,
-            Some("ROUND_RESET") => r.used = used,
-            _ => {}
+    if let Some(c) = v.get("command") {
+        crate::live::restore_command(g, c)?;
+        if c.get("effectId").and_then(Value::as_str).is_some() {
+            g.command_drafts.clear();
         }
     }
-    if c.get("usable").and_then(Value::as_bool) == Some(false)
-        && reason.is_none() && g.command_reason(skill).is_none() {
-        g.command.as_mut().unwrap().records[index].ready_round = g.round + 1;
-    }
-    Ok(())
+    g.rc = RoundStats::default();
+    crate::live::restore_stats(g, &v["st"]);
+    let steps = v["st"]["steps"].as_i64().unwrap_or(0).max(0);
+    Ok([g.rc.refreshes, g.rc.buys, g.rc.sells, steps])
 }
 
 /// level, pieces, layers, funds, LP

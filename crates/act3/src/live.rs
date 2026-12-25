@@ -5,7 +5,7 @@
 //! A request is {"state", "phase": "econ" | "offer" | "card" | "diy", "stats": {steps, buys, sells, refreshes}, "frozen",
 //! "fielded": [uid], "benched": [uid], "exclude": [item id prefix], "enemyScale": [hp, speed, atk?, attack speed bonus?]}. `state` is the harness's
 //! ScreenState: {"match": {round, stageId, bossId, hiddenBossId, disabledBonds, bondChoice, factions, sp}, "self": {lp, funds,
-//! bandId, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
+//! bandId, command, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
 use crate::data::Data;
 use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
@@ -310,7 +310,8 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.band_id = text(own, "bandId").map(|s| s.to_string());
     g.lp = num(own, "lp").unwrap_or(0.0);
     g.funds = num(own, "funds").unwrap_or(0.0);
-    g.shop.level = int(shop, "level").unwrap_or(1);
+
+    restore_shop_level(&mut g, shop);
     g.shop.frozen = flag(shop, "frozen");
     g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);
     g.shop.upgrade_price = num(shop, "upgradePrice").or_else(|| d.upgrade_base(g.shop.level)).unwrap_or(0.0);
@@ -350,10 +351,73 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     }).collect();
     g.bonds = g.compute_bonds();
     g.recompute();
+    if let Some(c) = own.get("command") { restore_command(&mut g, c)?; }
+    restore_stats(&mut g, &req["stats"]);
     Ok((g, known))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+
+/// Restore only the selected command. Affordability and special-recruit locks
+/// are derived from the live state each time the policy asks for candidates.
+pub(crate) fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
+    if !c.as_object().is_some_and(|o| !o.is_empty()) || g.command.is_none() { return Ok(()); }
+    if let Some(id) = c.get("effectId").and_then(Value::as_str) {
+        let skill = g.skill_row(id).ok_or_else(|| format!("self.command: unknown effect {id}"))?;
+        g.activate_command_effect(skill);
+        g.command.as_mut().unwrap().swapped = true;
+    }
+    let Some(skill) = g.command_skill() else { return Ok(()); };
+    let round = g.round;
+    let limit = skill.get("availCount").and_then(Value::as_i64).unwrap_or(0).max(0);
+    let reason = c.get("reason").and_then(Value::as_str);
+    let left = c.get("usesLeft").and_then(Value::as_i64)
+        .or_else(|| (reason == Some("exhausted")).then_some(0));
+    let cooldown = c.get("cooldown").and_then(Value::as_i64)
+        .unwrap_or(if reason == Some("cooldown") { 1 } else { 0 });
+    let cmd = g.command.as_mut().unwrap();
+    let effect = cmd.current_effect_id.as_deref();
+    let r = cmd.records.iter_mut().find(|r| Some(r.effect_id.as_str()) == effect)
+        .ok_or("self.command: missing active record")?;
+    r.round = round;
+    r.current_cost = num(c, "currentCost").or_else(|| num(c, "cost")).unwrap_or(r.current_cost);
+    r.ready_round = round.saturating_add(cooldown.max(0));
+    if let Some(n) = left {
+        let used = limit - n.clamp(0, limit);
+        match skill.get("availType").and_then(Value::as_str) {
+            Some("ROUND_RESET") => r.used = used,
+            Some("ALL_LIMIT") => r.total_used = used,
+            _ => {}
+        }
+    }
+    // A legacy snapshot can omit both the reason and counters. If the
+    // reconstructed state already explains the lock, let it clear naturally.
+    if c.get("usable").and_then(Value::as_bool) == Some(false)
+        && reason.is_none() && g.command_reason(skill).is_none() {
+        let cmd = g.command.as_mut().unwrap();
+        let effect = cmd.current_effect_id.as_deref();
+        if let Some(r) = cmd.records.iter_mut().find(|r| Some(r.effect_id.as_str()) == effect) {
+            r.ready_round = round + 1;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_shop_level(g: &mut Game, shop: &Value) {
+    g.shop.level = int(shop, "level").unwrap_or(1);
+    let (chess, items) = g.d.shop_slots(g.shop.level);
+    g.shop.layout = Some((chess as usize, items as usize));
+}
+
+pub(crate) fn restore_stats(g: &mut Game, stats: &Value) {
+    let n = |k| int(stats, k).unwrap_or(0).max(0);
+    g.rc.buys = n("buys");
+    g.rc.sells = n("sells");
+    g.rc.spent = n("spent") as f64;
+    g.rc.gained_chess = n("gainedChess");
+    g.rc.arts = n("arts");
+    crate::band::restore_refresh_count(g, n("refreshes"), int(stats, "chiaveGrants"));
+}
 
 /// the first free tile, in the caller's order, that takes a benched operator
 fn destination(g: &mut Game, uid: u32, tiles: &[Key]) -> Option<Key> {
@@ -375,9 +439,7 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
     let null = Value::Null;
     let (m, own) = (&req["state"]["match"], &req["state"]["self"]);
     let phase = text(req, "phase").ok_or("no phase")?;
-    let stats = req.get("stats").unwrap_or(&null);
-    let n = |k: &str| int(stats, k).unwrap_or(0);
-    let st = St { refreshes: n("refreshes"), buys: n("buys"), sells: n("sells"), steps: n("steps") };
+    let st = St { refreshes: g.rc.refreshes, buys: g.rc.buys, sells: g.rc.sells, steps: int(&req["stats"], "steps").unwrap_or(0) };
     let exclude: Vec<&str> = list(req, "exclude").iter().filter_map(|x| x.as_str()).collect();
     let excluded = |id: &str| exclude.iter().any(|p| id.starts_with(p));
     let reward = own.get("shop").and_then(|s| s.get("rewardOffer")).unwrap_or(&null);

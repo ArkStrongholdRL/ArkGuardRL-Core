@@ -241,21 +241,6 @@ pub fn rs_normal() -> Option<&'static GenRs> {
     G.get_or_init(|| load_env("ECON_GEN_RS_NORMAL")).as_ref()
 }
 
-/// ECON_GEN_RS_CORE=<bondId>=<bundle>[,…]: a generator of its own for the leader rounds of boards whose main active core bond
-/// is that one (ECON_GEN_RS keeps the others).
-pub fn rs_core(bond: &str) -> Option<&'static GenRs> {
-    static G: std::sync::OnceLock<Vec<(String, GenRs)>> = std::sync::OnceLock::new();
-    let models = G.get_or_init(|| {
-        let spec = std::env::var("ECON_GEN_RS_CORE").unwrap_or_default();
-        spec.split(',').map(str::trim).filter(|x| !x.is_empty()).map(|entry| {
-            let (id, path) = entry.split_once('=').expect("ECON_GEN_RS_CORE: expected <bondId>=<bundle>");
-            let model = GenRs::load_current(path.trim()).unwrap_or_else(|e| panic!("{}", e));
-            (id.trim().to_owned(), model)
-        }).collect()
-    });
-    models.iter().find(|(id, _)| id == bond).map(|(_, model)| model)
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // features (online.feats + features.encode_state + common.route_map, one state)
 

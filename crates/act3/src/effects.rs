@@ -1,6 +1,6 @@
 //! effectsMeta.js EffectDispatcher + the ctx helpers + every prep-side handler reachable with V3_1 / the ported bands (env::PORTED_BANDS)
 //! (garrisons/meta.js, builtinMeta.js items & effects & passbook, bonds/core.js 维多利亚 / 谢拉格, bonds/addon/meta.js,
-//! the command passives and the band prep keys — crate::command —, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
+//! the command passives and the band prep keys — crate::band —, content/choices.js). Dispatch order: [onPrice: the priced chess's 特质] → globals → band →
 //! bonds (gd.bondIds) → garrisons → equipped items → persistent effects; nesting capped at MAX_DEPTH = 6.
 use crate::data::{BId, CId, IId};
 use crate::ev::{Ev, Hook};
@@ -612,7 +612,7 @@ impl<'d> Game<'d> {
         true
     }
     /// ctx.setShopSlot(i, slot)
-    fn set_shop_slot(&mut self, i: usize, slot: Option<(Kind, u16, Option<f64>, Option<bool>)>) -> bool {
+    pub(crate) fn set_shop_slot(&mut self, i: usize, slot: Option<(Kind, u16, Option<f64>, Option<bool>)>) -> bool {
         if i >= self.shop.slots.len() { return false; }
         let (kind, id, price, frozen) = match slot { None => { self.shop.slots[i] = None; return true; } Some(s) => s };
         if kind == Kind::Chess && self.chess_excluded(id) { return false; }
@@ -639,54 +639,6 @@ impl<'d> Game<'d> {
             let step = delta * n;
             if step != 0.0 { self.inc_counter(&format!("passbook:{}", uid), step); }
         }
-    }
-    /// commandMetaHandler: the band's prep keys read from the live row (bands/meta.js: 华法琳 prep_finish_char_bond_add_layer
-    /// on onPrepEnd, crate::command), then commandPassive (复奏: promote_char_extra_award on onMerge; the item onPrice
-    /// discount, none queued)
-    fn band_handler(&mut self, hook: Hook, ev: &mut Ev) {
-        let _ = crate::band_c4::passive_hook(self, hook, ev);
-        if crate::band_c1::passive_hook(self, hook, ev) { return; }
-        if crate::band_c3::passive_hook(self, hook.name()) { return; }
-        if let Some(skill) = self.command_skill_row() {
-            for b in skill.get("buffs").and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
-                let key = b.get("key").and_then(|x| x.as_str()).unwrap_or("");
-                if crate::band_c2::passive_hook(self, key, b, hook, ev) { return; }
-            }
-        }
-        match hook {
-            Hook::PrepEnd => self.band_prep_end(),
-            Hook::Merge => {
-                if ev.kind == Some("chess") {
-                    for (n, count) in self.command_buffs("promote_char_extra_award") {
-                        let k = self.rc_bump("command:promote");
-                        if k <= n { for _ in 0..count as i64 { self.push_reward_offer("command", None, None, None, None); } }
-                    }
-                }
-            }
-            Hook::Price => { if ev.kind == Some("item") { modify_price(ev, -0.0); } }
-            _ => {}
-        }
-    }
-    /// the live command skill's buffs of `key` → (n, count)
-    fn command_buffs(&self, key: &str) -> Vec<(f64, f64)> {
-        let eff = match self.command.as_ref().and_then(|c| c.current_effect_id.clone()) { Some(e) => e, None => return vec![] };
-        let mut out = vec![];
-        for b in self.d.file("bands").and_then(|x| x.as_object()).map(|o| o.values().collect::<Vec<_>>()).unwrap_or_default() {
-            for s in b.get("skills").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                if s.get("effectId").and_then(|x| x.as_str()) != Some(eff.as_str()) { continue; }
-                for bf in s.get("buffs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                    if bf.get("key").and_then(|x| x.as_str()) == Some(key) { out.push((bnum(bf.get("bb").and_then(|x| x.get("n")), 0.0), bnum(bf.get("bb").and_then(|x| x.get("count")), 0.0))); }
-                }
-                return out;
-            }
-        }
-        out
-    }
-    /// ps.round[`command:key`] += 1 (a per-round counter of the command module)
-    fn rc_bump(&mut self, key: &str) -> f64 {
-        let v = self.rc.extra.iter().find(|x| x.0 == key).map(|x| x.1).unwrap_or(0.0) + 1.0;
-        if let Some(x) = self.rc.extra.iter_mut().find(|x| x.0 == key) { x.1 = v; } else { self.rc.extra.push((key.to_string(), v)); }
-        v
     }
     fn bond_buff(&self, b: BId, key: &str) -> Option<serde_json::Map<String, Value>> {
         for bf in self.d.bond(b).raw.get("buffs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
@@ -1159,7 +1111,7 @@ impl<'d> Game<'d> {
         }
         let _ = hook;
     }
-    fn has_event(&self, c: CId, event: &str) -> bool { self.d.ch(c).garrisons.iter().filter_map(|x| self.d.garrison(x)).any(|g| g.raw.get("eventType").and_then(|e| e.as_str()) == Some(event)) }
+    pub(crate) fn has_event(&self, c: CId, event: &str) -> bool { self.d.ch(c).garrisons.iter().filter_map(|x| self.d.garrison(x)).any(|g| g.raw.get("eventType").and_then(|e| e.as_str()) == Some(event)) }
     fn same_row_count(&self, me: Option<BView>) -> i64 { match me { Some(m) => self.board_views().into_iter().filter(|p| p.kind == Kind::Chess && p.r == m.r).count() as i64, None => 0 } }
     fn row_condition(&self, bb: &Value, bbs: &Value, me: Option<BView>, copied_from: Option<&Piece>, event_type: &str, piece: &Piece) -> bool {
         if let Some(from) = copied_from {
@@ -1340,7 +1292,7 @@ impl<'d> Game<'d> {
                     if self.d.ch(tid).is_golden { ev.error = Some("BAD_TARGET"); return; }
                     self.promote(target);
                 }
-                "equip_destory_skill_pool" => { /* 复奏 has a passive command only: skill_change_1 opens a draft of the other ACTIVE rows */
+                "equip_destory_skill_pool" => {
                     let name = params.get("choice_event").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("skill_change_1").to_string();
                     self.open_skill_change_draft(&name);
                 }
@@ -1378,60 +1330,6 @@ impl<'d> Game<'d> {
         let n = 1f64.max(bint(self.d.it(item.id).raw.get("params").and_then(|p| p.get("count")), 1.0));
         for b in self.meta_bonds_uid(holder, None) { self.add_layers(b, n, true, "item"); }
     }
-    /// bandCommands.js isUnlocked(ps, s): the row's unlock condition (round / shop level / gold spent / bond count)
-    pub(crate) fn command_unlocked(&self, s: &Value) -> bool {
-        let p = s.get("unlockParam").and_then(|x| x.as_array());
-        let (a, b) = (p.and_then(|v| v.first()), p.and_then(|v| v.get(1)));
-        let n = |x: Option<&Value>| crate::jsv::to_number(x);
-        match s.get("unlockType").and_then(|x| x.as_str()) {
-            Some("band_skill_load_by_round") => self.round as f64 >= n(a),
-            Some("band_skill_load_by_shop_lv") => self.shop.level as f64 >= n(a),
-            Some("band_skill_load_by_coin_cost") => self.stats.gold >= n(a),
-            Some("band_skill_load_by_bond_act_count") => {
-                let cnt = a.and_then(|x| x.as_str()).and_then(|id| self.d.bid(id)).and_then(|bi| self.bonds[bi as usize]).map(|st| st.count as f64).unwrap_or(0.0);
-                cnt >= n(b)
-            }
-            _ => false,
-        }
-    }
-    /// bandCommands.js openSkillChangeDraft (0.4.1 poolRow): one row per other band — its first row followed up the
-    /// unlocked `next` chain — when ACTIVE or PASSIVE and not a replace / pool-gain row
-    fn open_skill_change_draft(&mut self, choice_id: &str) -> bool {
-        if choice_id != "skill_change_1" && choice_id != "skill_change_2" { return false; }
-        self.sync_command();
-        let cur = match self.command.as_ref() { Some(c) => c.current_effect_id.clone(), None => return false };
-        let bands: Vec<Value> = self.d.file("bands").and_then(|x| x.as_object()).map(|o| crate::jsv::js_entries(o).into_iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()).unwrap_or_default();
-        let all_rows: Vec<Value> = bands.iter().flat_map(|b| b.get("skills").and_then(|x| x.as_array()).cloned().unwrap_or_default()).collect();
-        let eid = |r: &Value| r.get("effectId").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let mut pool: Vec<String> = vec![];
-        for b in &bands {
-            let rows: Vec<Value> = b.get("skills").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-            if rows.is_empty() || rows.iter().any(|r| Some(eid(r)) == cur) { continue; }
-            let mut c = rows[0].clone();
-            let mut seen: Vec<String> = vec![];
-            let mut n = 0;
-            while n < 74 {
-                let next = match c.get("next").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) { Some(x) => x.to_string(), None => break };
-                if seen.contains(&eid(&c)) { break; }
-                seen.push(eid(&c));
-                if !self.command_unlocked(&c) { break; }
-                let nx = rows.iter().find(|r| eid(r) == next).or_else(|| all_rows.iter().find(|r| eid(r) == next)).cloned();
-                match nx { Some(x) if !seen.contains(&eid(&x)) => c = x, _ => break }
-                n += 1;
-            }
-            let ty = c.get("type").and_then(|x| x.as_str());
-            if ty != Some("ACTIVE") && ty != Some("PASSIVE") { continue; }
-            if c.get("buffs").and_then(|x| x.as_array()).map(|a| a.iter().any(|bf| matches!(bf.get("key").and_then(|x| x.as_str()), Some("auto_chess_effect_replace") | Some("gain_band_skill_from_pool_in_prep")))).unwrap_or(false) { continue; }
-            pool.push(eid(&c));
-        }
-        self.rng_meta.shuffle(&mut pool);
-        pool.truncate(if choice_id == "skill_change_1" { 3 } else { 2 });
-        if pool.is_empty() { return false; }
-        let id = format!("command.{}", self.next_uid());
-        self.command_drafts.push(json!({"id": id, "choiceId": choice_id, "cards": pool}));
-        true
-    }
-
     // ======================================================================= content/choices.js TACTIC onPrepEnd
     fn tactic_prep_end(&mut self, r: &Value) {
         let eff_id = r.get("data").and_then(|d| d.get("effectId")).and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| r.get("key").and_then(|x| x.as_str()).unwrap_or("").trim_start_matches("choice:").to_string());

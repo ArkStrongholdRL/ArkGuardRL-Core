@@ -58,8 +58,6 @@ obs, result = env.reset(1, core="ursusShip", start={
 
 `keep=True` 跳过本轮的自动重排，仍可主动上下阵。给定的格子不可部署时会报错。可用 `disabled`、`stage`、`boss` 指定新对局的禁用盟约、地图和首领。中途保存的决策点可用 `env.load(state)` 恢复。
 
-要为首领轮指定专用布阵模型，在创建环境前设置 `ECON_GEN_RS_CORE=ursusShip=/path/to/ursus.genrs,yanShip=/path/to/yan.genrs`。引擎选取当前激活且成员数最多的核心盟约，同数按数据表顺序取首个。没有匹配项时用默认模型，普通轮保持原有选择。
-
 `start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
 
 并行采样用 `load("/path/to/data").Act3Pool(n)`：每局一个线程，`recv` 取回已到决策点的一批，`act` 提交动作，两者不必同步。

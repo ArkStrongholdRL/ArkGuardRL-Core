@@ -543,7 +543,7 @@ impl SeatTables {
     }
     /// the loadout fields of a chess battle input / bench entry (player/round.js battleInput, regulationBench): `diy` (the
     /// slot's pick), else `standIn: true`, else the loadout's skill / module; then potential / 练度 (never a stand-in's)
-    fn loadout_fields(&self, g: &Game, c: CId, u: &mut Map<String, Value>) {
+    pub(crate) fn loadout_fields(&self, g: &Game, c: CId, u: &mut Map<String, Value>) {
         let cid = g.d.ch(c).id.as_str();
         // ECON_DIY: a slot the seat brought fights as its pick (ps.diy, crate::diy), at the operator's potential / 练度
         // (cultivationFor of its composed record; none for a prototype)
@@ -583,7 +583,7 @@ fn item_progress(g: &Game, it: &Piece) -> Option<Value> {
     Some(json!({ "uid": it.uid, "id": g.d.it(it.id).id, "current": jn(n.map(|x| crate::jsmath::max(0.0, x.trunc())).unwrap_or(0.0)), "total": jn(total) }))
 }
 
-fn chess_unit(g: &Game, seat: &SeatTables, p: &Piece, k: Key) -> Value {
+pub(crate) fn chess_unit(g: &Game, seat: &SeatTables, p: &Piece, k: Key) -> Value {
     let cid = g.d.ch(p.id).id.clone();
     let mut u = Map::new();
     u.insert("uid".into(), json!(p.uid)); u.insert("kind".into(), json!("chess")); u.insert("chessId".into(), json!(cid));
@@ -608,13 +608,8 @@ pub fn battle_input(g: &Game, seat: &SeatTables, board: &Board, bonds: &[Option<
     }
     let mut input = Map::new();
     input.insert("playerId".into(), json!("ai_0")); input.insert("seat".into(), json!(0)); input.insert("side".into(), json!("L")); input.insert("colOffset".into(), json!(0));
-    // commandBattleInput
+    crate::band::battle::apply_input(g, seat, &mut units, &mut input);
     input.insert("units".into(), Value::Array(units));
-    if let Some(overrides) = crate::band_c3::battle_input_overrides(g).as_object() {
-        for (k, v) in overrides { input.insert(k.clone(), v.clone()); }
-    }
-    let bond_overrides = crate::band_c4::bond_effect_overrides(g);
-    if !bond_overrides.is_empty() { input.insert("bondEffectOverrides".into(), json!(bond_overrides)); }
     let mut bm = Map::new();
     for (i, b) in bonds.iter().enumerate() { if let Some(s) = b { bm.insert(g.d.bond(i as BId).id.clone(), json!({ "count": jn(s.count), "active": s.active, "tier": s.tier, "layers": jn(s.layers) })); } }
     input.insert("bonds".into(), Value::Object(bm));
@@ -697,7 +692,7 @@ pub fn normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs, plan: &Plan, 
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     json!({
-        "seed": seed, "kind": "normal", "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 10 },
+        "seed": seed, "kind": "normal", "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 10 },
         "timeLimit": jn(wave.time_limit), "players": [input], "spawns": spawns, "routes": wave.routes, "sharedBoss": null,
         "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0) },
         "fieldId": "r:ai_0", "enemyOverrides": wave.overrides, "waveId": wave.template_id,
@@ -721,7 +716,7 @@ pub fn live_normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs) -> Value
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     let seed = crate::rng::derive_seed(g.seed, &format!("n:{}:0", g.round));
     json!({
-        "seed": seed, "kind": "normal", "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 10 },
+        "seed": seed, "kind": "normal", "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 10 },
         "timeLimit": jn(wave.time_limit), "players": [input], "spawns": spawns, "routes": wave.routes, "sharedBoss": null,
         "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0) },
         "fieldId": "n:ai_0", "enemyOverrides": wave.overrides, "waveId": wave.template_id,
@@ -740,7 +735,6 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
     let spec = live_normal_opts(g, &sim.seat, &wave);
     let seed = spec["seed"].as_u64().unwrap() as u32;
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
-    let _ = crate::band_c4::battle_hook(&mut b);
     // layercap's live collection (sh_env layercap): the round's own field with a log (the log moves nothing)
     let lc = crate::layercap::live_attach(&mut b);
     let cap = (3700.0 / b.dt).ceil() as usize;
@@ -960,7 +954,6 @@ impl Teacher {
                 }
             }
             let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, s, "r:ai_0");
-            let _ = crate::band_c4::battle_hook(&mut b);
             let mut t = 0;
             while t < cap && !b.finished { b.step(); t += 1; }
             if !b.finished { b.force_end("timeout"); }
@@ -1248,7 +1241,7 @@ pub fn boss_candidate_opts(g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Pla
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     json!({
-        "seed": crate::rng::derive_seed(0xA11CE, &format!("fa:{}:0", g.round)), "kind": kind, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id,
+        "seed": crate::rng::derive_seed(0xA11CE, &format!("fa:{}:0", g.round)), "kind": kind, "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id,
         "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 }, "timeLimit": null, "players": [input], "spawns": sanitize_spawns(g.d, spawns, None), "routes": wave.routes,
         "sharedBoss": { "maxHp": jn(hp), "hp": jn(hp) }, "boss": { "poolHp": jn(hp), "poolMax": jn(hp) },
         "flags": { "layerGainsEnabled": g.d.boss_layer_gains_enabled(), "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": boss_flag_scale(g.d, &br, g.round) },
@@ -1403,7 +1396,7 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     let seed = crate::rng::derive_seed(g.seed, &format!("b1:{}", g.round));
     let spec = json!({
-        "fieldId": "b1", "kind": kind, "seed": seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
+        "fieldId": "b1", "kind": kind, "seed": seed, "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
         "timeLimit": null, "players": [input], "spawns": sanitize_spawns(g.d, spawns, None), "routes": wave.routes,
         "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": boss_flag_scale(g.d, &br, g.round) },
         "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid, "boss": { "poolHp": jn(max_hp), "poolMax": jn(max_hp) },
@@ -1688,28 +1681,14 @@ fn js_str(v: &Value) -> String {
     }
 }
 
-/// the active core bond with the most members on the board
-fn main_core<'a>(g: &'a Game) -> Option<&'a str> {
-    let mut best: Option<(f64, &str)> = None;
-    for &b in &g.d.bond_ids {
-        if !g.d.bond(b).is_core { continue; }
-        if let Some(s) = g.bonds[b as usize].as_ref().filter(|s| s.active) {
-            if best.map_or(true, |x| s.count > x.0) { best = Some((s.count, &g.d.bond(b).id)); }
-        }
-    }
-    best.map(|x| x.1)
-}
-
-/// Normal and leader layouts have separate overrides. Ties use bond table order.
+/// one generator request → (status, reply body, the reply parsed): answered in process by ECON_GEN_RS when it serves the
+/// request (crate::gen::GenRs::respond), else POSTed to a serve_gen server (ECON_GEN; the match seed picks the port)
+/// the in-process generator that answers this prep's request: ECON_GEN_RS_NORMAL at a normal round's prep (as gen_label tells
+/// one) when set, else ECON_GEN_RS
 fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
-    if g.wave.is_some() {
-        crate::gen::rs_normal().or_else(crate::gen::rs)
-    } else {
-        main_core(g).and_then(crate::gen::rs_core).or_else(crate::gen::rs)
-    }
+    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+    if normal { crate::gen::rs_normal().or_else(crate::gen::rs) } else { crate::gen::rs() }
 }
-
-/// Use the selected in-process generator, falling back to the configured server.
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     let m = gen_model(g);
     if let Some(m) = m {
