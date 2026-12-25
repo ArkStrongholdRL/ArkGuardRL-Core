@@ -1,6 +1,6 @@
 # ArkGuardRL-Core
 
-《卫戍协议：盟约》单人规程 20（`act3autochess@V3_1_1`，`mode_single_20`）的强化学习环境。Rust 引擎跑完整对局，买牌、升级、上阵、装备等决策交给 Python。策略研究在 [ArkGuardRL](https://github.com/HarcoChen/ArkGuardRL)。
+《卫戍协议：盟约》单人规程 20（`act3autochess@V3_1_2`，`mode_single_20`）的强化学习环境。Rust 引擎跑完整对局，买牌、升级、上阵、装备等决策交给 Python。策略研究在 [ArkGuardRL](https://github.com/HarcoChen/ArkGuardRL)。
 
 ## 安装
 
@@ -73,7 +73,7 @@ obs, result = env.reset(1, core="ursusShip", start={
 ```python
 from arkguardrl_core.live import LiveEngine, Placement
 
-engine = LiveEngine("/path/to/alpha-ark", "/path/to/act3autochess-v3_1_1")
+engine = LiveEngine("/path/to/data", "/path/to/data/data/stronghold-protocol/act3autochess-v3_1_2")
 inputs, actions = engine.inputs(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
 # inputs 是各列数组，列名同下文「观测」；actions 与候选一一对应：[{"kind": "buy", "idx": 2}, …]
 

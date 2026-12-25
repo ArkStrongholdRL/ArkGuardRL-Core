@@ -62,6 +62,8 @@ def check_data(header, actual, allow_change):
               file=sys.stderr)
         return
     require(2, header.get('version'), 'baseline format')
+    if 'game_version' in header and not allow_change:
+        require(header['game_version'], os.environ['ECON_VERSION'], 'game data version')
     expected = header.get('data_sha256')
     if not isinstance(expected, dict) or not expected:
         raise ValueError('v2 baseline requires data_sha256 digests')
@@ -333,7 +335,8 @@ def main():
     started = time.monotonic()
     # Check the requested model before creating a new output file.
     if recording:
-        header = dict(version=2, placement=args.placement or 'builtin', model=args.model)
+        header = dict(version=2, game_version=os.environ['ECON_VERSION'],
+                      placement=args.placement or 'builtin', model=args.model)
         configure_placement(ext, args.data, header['placement'], args.model)
     # Omit the output filename and timestamp from the gzip header as well.
     with (args.file.open('xb' if recording else 'rb') as raw,

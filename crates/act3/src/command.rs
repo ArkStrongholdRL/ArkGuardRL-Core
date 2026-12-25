@@ -9,15 +9,14 @@ mod tests {
     // Opt-in, real upstream reference. Keep the fixture inside this module so
     // the normal Rust suite needs neither a JS checkout nor a Node runtime.
     #[test]
-    #[ignore = "requires SP_REPO and V3_1_1 tables/loadout"]
+    #[ignore = "requires SP_REPO and the pinned tables/loadout"]
     fn commander_js_parity() {
         use crate::band::CommandTarget;
         use crate::ev::{Ev, Hook};
         use crate::teach::{battle_input, jn, SeatTables};
         use serde_json::{json, Value};
 
-        let root = reference_root();
-        let dir = root.join(REFERENCE_DATA);
+        let (root, dir) = reference_paths();
         let mut cases: Vec<_> = [
             ("band_lmlee", 1, "income"), ("band_lmlee", 2, "income"), ("band_lmlee", 3, "income"),
             ("band_jesica", 7, "prep"), ("band_fang", 8, "prep"), ("band_damaztic", 5, "prep"),
@@ -39,7 +38,7 @@ import { createRegistry } from './server/match/effectsMeta.js';
 import { createRng, deriveSeed } from './server/sim/rng.js';
 import { beginCommandPrep, commandBattleInput, commandView } from './server/match/bandCommands.js';
 
-const data = loadData('data/versions/act3autochess-v3_1_1', {log:{warn(){}}});
+const data = loadData(process.argv[2], {log:{warn(){}}});
 // createRegistry() keys the item handlers by the process's data: make that this version
 setData(data);
 setGameData(data);
@@ -150,7 +149,7 @@ for (const c of cases) {
 console.log(JSON.stringify({chess,item,victoria,cases}));
 "#;
         let out = std::process::Command::new("node").current_dir(&root)
-            .args(["--input-type=module", "-e", js]).arg(json!(cases).to_string())
+            .args(["--input-type=module", "-e", js]).arg(json!(cases).to_string()).arg(&dir)
             .output().expect("cannot start Node for commander parity");
         assert!(out.status.success(), "JS reference failed: {}", String::from_utf8_lossy(&out.stderr));
         let reference: Value = serde_json::from_slice(&out.stdout).expect("invalid JS fixture output");
@@ -340,7 +339,7 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
     }
 
     fn data() -> Option<&'static Data> {
-        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", PIN["version"].as_str().unwrap()); }
         let dir = crate::data::version_dir();
         if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return None; }
         Some(Box::leak(Box::new(Data::load(&dir, "mode_single_20"))))
@@ -480,9 +479,9 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
     #[test]
     fn amiya_battle_bonus_by_active_bonds() {
         let Some(d) = data() else { return };
-        let path = std::env::var("SH_SIMDATA").unwrap_or_else(|_| "../data/simdata_v3_1_1_diy_p1.json".into());
+        let path = std::env::var("SH_SIMDATA").unwrap_or_else(|_| format!("../data/simdata_{}_diy_p1.json", crate::version::tag()));
         if !std::path::Path::new(&path).exists() { eprintln!("skip: no sim data at {}", path); return; }
-        // the bundled sim data (data/simdata_v3_1_1_diy_p1.json) is exported at 潜能 1 (SimCtx::load checks ECON_POTENTIAL)
+        // The bundled sim data is exported at 潜能 1 (SimCtx::load checks ECON_POTENTIAL).
         if std::env::var("ECON_POTENTIAL").is_err() && path.contains("_p1") { std::env::set_var("ECON_POTENTIAL", "1"); }
         let sim = crate::teach::SimCtx::load(&path);
         let mut g = prep(d, "band_amiya", 31);
@@ -514,26 +513,30 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
         }
     }
 
-    // Revision and tree are shared with tools/prepare_data.py.
-    const REFERENCE_DATA: &str = "data/versions/act3autochess-v3_1_1";
+    // Shared by both sides of parity and tools/prepare_data.py.
+    static PIN: std::sync::LazyLock<serde_json::Value> =
+        std::sync::LazyLock::new(|| serde_json::from_str(include_str!("../data/reference.json")).unwrap());
 
     /// The checkout the JS parity tests run in (SP_REPO, else a sibling of this repository), which must be the
     /// reference revision with its data unmodified. PARITY_ANY_REF=1 runs another one: its differences are then not
     /// the engine's to answer for.
-    fn reference_root() -> std::path::PathBuf {
+    fn reference_paths() -> (std::path::PathBuf, std::path::PathBuf) {
         let root = std::env::var_os("SP_REPO").map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Stronghold-Protocol"));
-        assert!(root.join(REFERENCE_DATA).is_dir(), "set SP_REPO to a Stronghold-Protocol checkout with V3_1_1");
-        if std::env::var("PARITY_ANY_REF").is_ok_and(|v| v == "1") { return root; }
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Stronghold-Protocol"))
+            .canonicalize().expect("set SP_REPO to a Stronghold-Protocol checkout");
+        let slug = PIN["version"].as_str().unwrap().replace('@', "-").to_lowercase();
+        let data = format!("data/versions/{slug}");
+        let dir = root.join(&data);
+        assert!(dir.is_dir(), "SP_REPO is missing {data}");
+        if std::env::var("PARITY_ANY_REF").is_ok_and(|v| v == "1") { return (root, dir); }
         let git = |args: &[&str]| std::process::Command::new("git").current_dir(&root).args(args).output().ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let pin: serde_json::Value = serde_json::from_str(include_str!("../data/reference.json")).unwrap();
         let head = git(&["rev-parse", "HEAD"]);
-        assert_eq!(head, pin["stronghold_protocol"].as_str().unwrap(), "SP_REPO is not at the reference revision (PARITY_ANY_REF=1 to run anyway)");
-        assert_eq!(git(&["rev-parse", &format!("HEAD:{REFERENCE_DATA}")]), pin["data_tree"].as_str().unwrap(), "the reference data tree");
-        let dirty = git(&["status", "--porcelain", "--", REFERENCE_DATA, "server", "shared", "test/match"]);
+        assert_eq!(head, PIN["stronghold_protocol"].as_str().unwrap(), "SP_REPO is not at the reference revision (PARITY_ANY_REF=1 to run anyway)");
+        assert_eq!(git(&["rev-parse", &format!("HEAD:{data}")]), PIN["data_tree"].as_str().unwrap(), "the reference data tree");
+        let dirty = git(&["status", "--porcelain", "--", &data, "server", "shared", "test/match"]);
         assert!(dirty.is_empty(), "the reference checkout has local changes:\n{dirty}");
-        root
+        (root, dir)
     }
 
     /// The JS half of `econ_walk_js_parity`: for every case it plays the upstream PlayerState through `rounds` prep
@@ -550,7 +553,7 @@ import { createRng, deriveSeed } from './server/sim/rng.js';
 import { beginCommandPrep, commandView } from './server/match/bandCommands.js';
 
 const cfg = JSON.parse(process.argv[1]);
-const data = loadData('data/versions/act3autochess-v3_1_1', {log:{warn(){}}});
+const data = loadData(process.argv[2], {log:{warn(){}}});
 // createRegistry() keys the item handlers by the process's data: make that this version
 setData(data);
 setGameData(data);
@@ -710,14 +713,13 @@ console.log(JSON.stringify({ commit, cases: out }));
     /// empty perfect battle) on a match without bans whose streams were reseeded: the training policy, the 机变 draft and
     /// real battles are not under test.
     #[test]
-    #[ignore = "requires SP_REPO and V3_1_1 tables/loadout"]
+    #[ignore = "requires SP_REPO and the pinned tables/loadout"]
     fn econ_walk_js_parity() {
         use crate::band::CommandTarget;
         use serde_json::{json, Value};
 
         let env_n = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(d);
-        let root = reference_root();
-        let dir = root.join(REFERENCE_DATA);
+        let (root, dir) = reference_paths();
         let d = Data::load(dir.to_str().unwrap(), "mode_single_20");
         let only: Option<Vec<String>> = std::env::var("PARITY_BANDS").ok().filter(|v| !v.is_empty()).map(|v| v.split(',').map(|s| s.trim().to_string()).collect());
         if !std::env::var("PARITY_ANY_REF").is_ok_and(|v| v == "1") {
@@ -738,7 +740,7 @@ console.log(JSON.stringify({ commit, cases: out }));
         assert!(!cases.is_empty(), "no ported commander cases selected");
         let cfg = json!({"cases": cases, "rounds": env_n("PARITY_ROUNDS", 6), "steps": env_n("PARITY_STEPS", 12), "grant": env_n("PARITY_GRANT", 12)});
         let out = std::process::Command::new("node").current_dir(&root)
-            .args(["--input-type=module", "-e", WALK_JS]).arg(cfg.to_string())
+            .args(["--input-type=module", "-e", WALK_JS]).arg(cfg.to_string()).arg(&dir)
             .output().expect("cannot start Node for the economy walk");
         assert!(out.status.success(), "JS reference failed: {}", String::from_utf8_lossy(&out.stderr));
         let reference: Value = serde_json::from_slice(&out.stdout).expect("invalid JS walk output");

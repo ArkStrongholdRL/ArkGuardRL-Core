@@ -1,5 +1,6 @@
 {
-  "stronghold_protocol": "8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4",
-  "data_tree": "8faabf915dc08c010610b516474398ce720fa7f0",
+  "version": "act3autochess@V3_1_2",
+  "stronghold_protocol": "318f1ce57811f1d79c4451b842e34dda46c9396d",
+  "data_tree": "02c87568e384e18babc07b5e8b574c40b6f47df6",
   "alpha_ark": "7fe74d65d6de1d714be5e34b2bdf54d84c04758b"
 }

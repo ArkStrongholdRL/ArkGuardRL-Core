@@ -8,19 +8,23 @@ import shutil
 import subprocess
 import tempfile
 
-VERSION = 'act3autochess@V3_1_1'
+PINS = json.loads((Path(__file__).resolve().parents[1] / 'crates/act3/data/reference.json').read_bytes())
+VERSION = PINS['version']
+TAG = VERSION.split('@')[1].lower()
 SLUG = VERSION.lower().replace('@', '-')
 GAME = Path('data/stronghold-protocol') / SLUG
-PINS = json.loads((Path(__file__).resolve().parents[1] / 'crates/act3/data/reference.json').read_bytes())
 REFERENCE = PINS['stronghold_protocol']
 ALPHA = PINS['alpha_ark']
 MANIFEST = Path(__file__).parent / 'reference' / (SLUG + '.sha256')
-LOADOUT = 'data/loadout_v3_1_1.json'
+LOADOUT = f'data/loadout_{TAG}.json'
 POOL = 'data/pool/diy_pool.json'
-DIY = 'engine/diy_v3_1_1.json'
-TABLES = 'engine/tables_v3_1_1.json'
-SIM = 'data/simdata_v3_1_1_diy_p1.json'
-ECON = 'training/econ/versions/v3_1_1/'
+DIY = f'engine/diy_{TAG}.json'
+DIY_ALL = f'engine/diy_{TAG}_all.json'
+TABLES = f'engine/tables_{TAG}.json'
+SIM = f'data/simdata_{TAG}_diy_p1.json'
+ECON = f'training/econ/versions/{TAG}/'
+BOSS_RULES = {f'mode_multi_{level}': f'data/bossrules_mode_multi_{level}.json'
+              for level in ('funny', 'normal', 'hard', 'abyss')}
 INPUTS = [LOADOUT, POOL, 'training/econ/full/enemy_buffs_single20.json'] + [
     ECON + name for name in ('cycle_dps2.json', 'full/vocab.json', 'zones.json',
                              'rates.json', 'rates_user.json', 'rates_skillref.json')]
@@ -48,8 +52,12 @@ def check_game(folder, source=False):
 
 def fingerprint(root):
     check_game(root / GAME)
-    files = INPUTS + [ECON + 'loadout.json', TABLES, DIY, SIM]
-    return dict(reference=REFERENCE, generator=ALPHA,
+    definitions = json.loads((root / SIM).read_bytes())['diy']
+    for key in battle_picks(root):
+        if not definitions.get(key):
+            raise ValueError(f'Missing DIY battle definition: {key}')
+    files = INPUTS + [ECON + 'loadout.json', TABLES, DIY, DIY_ALL, SIM, *BOSS_RULES.values()]
+    return dict(version=VERSION, reference=REFERENCE, generator=ALPHA,
                 sha256={name: digest(root / name) for name in files})
 
 
@@ -78,6 +86,25 @@ def checked_loadout(repo, chess, loadout):
     return json.loads(result.stdout)
 
 
+def battle_picks(root):
+    # The live roster uses default modules. Training may select another legal
+    # module (including none) for the same operator and skill.
+    chess = json.loads((root / GAME / 'chess.json').read_bytes())
+    picks = {}
+    for path in (DIY_ALL, DIY):
+        table = json.loads((root / path).read_bytes())
+        for tier, group in table['tiers'].items():
+            for slot in group['slots'][:table['bringLimits'][tier]]:
+                for candidate in group['cands']:
+                    pick = candidate['forms'][0]['kept']
+                    potential = 6 if candidate['proto'] else 1
+                    module = pick.get('uniEquipId') or ''
+                    for form in (slot, chess[slot]['goldenId']):
+                        key = f"{form}|diy|{pick['charId']}|{pick['skillIndex']}|{module}|p{potential}"
+                        picks[key] = dict(pick, chessId=form, potential=potential)
+    return picks
+
+
 def build(source, alpha, repo, out):
     def git(*args):
         return subprocess.check_output(['git', '-C', repo, *args]).strip().decode()
@@ -88,8 +115,10 @@ def build(source, alpha, repo, out):
         raise ValueError(f'Use a clean Stronghold-Protocol checkout at {REFERENCE}')
     for name in check_game(repo / rel, source=True):
         copy(repo / rel / name, out / GAME / name)
+    # AlphaArk v0.3.2 ships V3_1_1 training inputs. Never mix versions within a set.
+    source_tag = TAG if (source / LOADOUT).exists() else 'v3_1_1'
     for name in INPUTS:
-        copy(source / name, out / name)
+        copy(source / name.replace(TAG, source_tag), out / name)
     expected = checked_loadout(repo, out / GAME / 'chess.json', out / LOADOUT)
     copy(out / LOADOUT, out / ECON / 'loadout.json')
     for model in (source / 'models').glob('*.genrs'):
@@ -107,11 +136,26 @@ def build(source, alpha, repo, out):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('ECON_', 'SH_'))}
     env.update(SP_REPO=str(repo), SRL=str(out / 'training'), ECON_VERSION=VERSION,
                ECON_DIY_POOL=str(out / POOL))
-    for name, target in [('tables', TABLES), ('diy', DIY), ('simdata', SIM)]:
+    for name, target in [('tables', TABLES), ('diy', DIY), ('diy', DIY_ALL), ('simdata', SIM)]:
         args = ['node', f'engine/tools/gen_{name}.mjs', target, '--version', VERSION]
         if name == 'simdata':
-            args.extend(['--diy', DIY, '--potential', '1'])
-        subprocess.run(args, check=True, cwd=out, env=env)
+            # Only bossRules differs by mode. Reuse the staging file before writing solo defs.
+            for mode, filename in BOSS_RULES.items():
+                subprocess.run(args + ['--mode', mode], check=True, cwd=out, env=env)
+                rules = json.loads((out / target).read_bytes())['game']['bossRules']
+                if rules['modeId'] != mode or not rules['poolHpN']:
+                    raise ValueError(f'Wrong boss rules for {mode}')
+                (out / filename).write_text(json.dumps(rules) + '\n')
+            pick_file = out / 'battle_picks.json'
+            pick_file.write_text(json.dumps(list(battle_picks(out).values())))
+            args.extend(['--diy', pick_file.name, '--potential', '1'])
+        subprocess.run(args, check=True, cwd=out, env=env | {'ECON_DIY_POOL': 'all'} if target == DIY_ALL else env)
+        if name == 'simdata':
+            pick_file.unlink()
+        if name == 'diy':
+            data = json.loads((out / target).read_bytes())
+            if data['version'] != VERSION or (target == DIY_ALL and data['pool'] != 'all'):
+                raise ValueError(f'Wrong DIY export in {target}')
     for name in scripts:
         (out / name).unlink()
     (out / 'engine/tools').rmdir()
