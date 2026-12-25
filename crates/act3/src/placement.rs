@@ -1,8 +1,9 @@
 //! The optional second placement decision, after built-in layout, links and temp resolution.
 //! A provider sees a snapshot and a separate sampling seed. Only the engine can change the board.
-use crate::game::{Game, Kind};
+use crate::game::{Board, Dir, Game, Kind, Piece};
 use crate::teach::{self, Plan};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 pub struct Request<'a> {
     pub round: i64,
@@ -51,8 +52,40 @@ pub fn parse_plan(value: &Value) -> Result<Plan, String> {
     Ok(plan)
 }
 
+// Validate identities before realize_plan pools summons by (owner, type). Only an off-board
+// stack can supply multiple rows, and returning a fielded token cannot increase its budget.
+fn validate_sources<'a>(board: &Board, stacks: impl Iterator<Item = &'a Piece>, plan: &Plan) -> Result<(), String> {
+    let has_owner = |p: &Piece| board.v.iter().any(|(_, owner)| {
+        owner.kind == Kind::Chess && Some(owner.uid) == p.owner_uid
+    });
+    let mut remaining = HashMap::new();
+    for (tile, piece) in &board.v {
+        let movable_token = piece.kind == Kind::Token && has_owner(piece);
+        if !movable_token {
+            let row = plan.iter().find(|row| row.0 == piece.uid)
+                .ok_or_else(|| format!("missing piece {}", piece.uid))?;
+            if piece.kind != Kind::Chess && (row.1 != *tile || row.2 != piece.dir.unwrap_or(Dir::Right)) {
+                return Err(format!("piece {} may not move", piece.uid));
+            }
+        }
+        remaining.insert(piece.uid, 1);
+    }
+    for stack in stacks.filter(|p| p.kind == Kind::Token && has_owner(p)) {
+        remaining.insert(stack.uid, stack.count.unwrap_or(1).max(1));
+    }
+    let mut occupied = HashSet::new();
+    for &(uid, tile, _) in plan {
+        let copies = remaining.get_mut(&uid).ok_or_else(|| format!("unavailable piece {uid}"))?;
+        if *copies == 0 { return Err(format!("too many copies of {uid}")); }
+        *copies -= 1;
+        if !occupied.insert(tile) { return Err(format!("tile {},{} taken twice", tile.0, tile.1)); }
+    }
+    Ok(())
+}
+
 // A plan may involve several swaps or splitting summon stacks. Never expose a partial move.
 fn apply(g: &mut Game, plan: &Plan) -> Result<(), String> {
+    validate_sources(&g.board, g.hand.iter().chain(&g.temp).flatten(), plan)?;
     let mut next = g.clone();
     if teach::summon_change(&next, plan) {
         teach::realize_plan(&mut next, plan)?;
@@ -109,4 +142,43 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
         fields.push(json!(g.board.v.iter().filter(|x| x.1.kind == Kind::Token).count()));
     }
     Ok(Some(rec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summon_rows_consume_the_original_uids_and_keep_fixed_pieces() {
+        let owner = Piece {
+            uid: 1, kind: Kind::Chess, id: 0, items: vec![], count: None, owner_uid: None,
+            pool_copies: 0, bought_round: 0, meta: Default::default(), dir: Some(Dir::Right),
+            defer_merge: false, pending_fusion: false, merged_into: None,
+        };
+        let token = Piece { uid: 2, kind: Kind::Token, owner_uid: Some(1), count: Some(1), ..owner.clone() };
+        let stack = Piece { uid: 3, count: Some(2), dir: None, ..token.clone() };
+        let fixed = Piece { uid: 4, owner_uid: None, ..token.clone() };
+        let item = Piece { uid: 5, kind: Kind::Item, ..owner.clone() };
+        let board = Board { v: vec![((9, 2), owner), ((9, 3), token), ((9, 4), fixed), ((9, 5), item)] };
+        let check = |p: &Plan| validate_sources(&board, std::iter::once(&stack), p);
+        let row = |uid, col| (uid, (9, col), Dir::Right);
+        // Return the fielded token and deploy both copies from the original stack.
+        let legal = vec![row(1, 2), row(4, 4), row(5, 5), row(3, 6), row(3, 7)];
+        assert!(check(&legal).is_ok());
+        for extra in [row(1, 2), row(1, 8), row(3, 8), row(2, 7)] {
+            let mut plan = legal.clone();
+            plan.push(extra);
+            assert!(check(&plan).is_err());
+        }
+        let mut plan = legal.clone();
+        plan.extend([row(2, 8), row(2, 9)]);
+        assert!(check(&plan).is_err());
+        for i in [1, 2] {
+            let mut plan = legal.clone();
+            plan[i].2 = Dir::Left;
+            assert!(check(&plan).is_err());
+            plan.remove(i);
+            assert!(check(&plan).is_err());
+        }
+    }
 }
