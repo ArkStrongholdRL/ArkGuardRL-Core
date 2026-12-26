@@ -142,4 +142,6 @@ if result.get("applied"):
 - 进入下一回合前需结清待确认动作。传 `{"match": {"round": n}, "self": ...}`，明确处于紧邻回合开始时加 `round_start=True` 重置回合计数。跨回合保留持仓、累计花费和技能计数。结算收入、商店与外部部署结果通过观察更新。
 - `save()` 返回可 JSON 序列化的 schema 1 存档，包含模式、数据版本、当前视图、序号、帧号、UID 上界和未确认动作的前态。仅恢复同模式、同版本、同 schema 的可信存档。每局独立保存，加载不重放输入。
 
-单独进程设置 `ACT3_LIVE_DATA` 指向含实局表的 V3_1_2 数据包，运行 `python tests/test_live_session.py`。离线审计优先使用 `python tools/live_replay.py DATA game*/decisions.jsonl`，旧版 `*-trajectory.jsonl` 缺少部分装备回执，输入为从首回合开始的完整 Harness 轨迹。工具分别统计单笔快照、连续交易和商店动作，比较实际回执与预测字段，另列下一次快照校准冲突。快照可能含 Harness 自身维护的状态，不能作为独立实机准确率。
+实战验证时将 `ACT3_LIVE_DATA` 指向 Harness 的 `assets/static`，单独运行 `python tests/test_live_session.py` 和 `python tools/live_replay.py "$ACT3_LIVE_DATA" game*/decisions.jsonl`。两者直接读取与 Harness 相同的 V3_1_2 游戏表和 AlphaArk 资源，也接受完整 Core 数据包。
+
+回放使用从首回合开始的完整决策日志。主统计只纳入声明相同 `gameData` 的日志，未标版本的历史轨迹单列在 `unversioned`，其他版本和混合日志列在 `skipped`。旧版 `*-trajectory.jsonl` 缺少部分装备回执。工具分别统计单笔快照、连续交易和商店动作，比较回执与预测字段，另列下一次快照校准冲突。快照可能含 Harness 自身维护的状态，不能作为独立实机准确率。

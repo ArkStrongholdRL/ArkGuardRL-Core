@@ -5,7 +5,21 @@ from pathlib import Path
 
 from . import act3
 
-VERSION = act3._LEGACY_VERSION  # Historical API constant. The active version comes from game_data.
+VERSION = 'act3autochess@V3_1_2'
+
+
+def resource_paths(root):
+    """Resolve a Harness assets/static directory or a Core data bundle for live sessions."""
+    root = Path(root)
+    slug = VERSION.lower().replace('@', '-')
+    if (root / 'alpha-ark').is_dir():
+        source, game = root / 'alpha-ark', root / 'data' / slug
+    else:
+        source, game = root, root / 'data/stronghold-protocol' / slug
+    version = json.loads((game / 'config.json').read_bytes())['version']['id']
+    if version != VERSION:
+        raise ValueError(f'Expected {VERSION} in {game}, got {version}')
+    return source, game
 
 
 def load(source, game_data):

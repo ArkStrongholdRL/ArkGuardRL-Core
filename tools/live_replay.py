@@ -7,7 +7,7 @@ import re
 from statistics import median
 from time import perf_counter_ns
 
-from arkguardrl_core.live import LiveEngine
+from arkguardrl_core.live import LiveEngine, VERSION, resource_paths
 
 
 def decode(name, receipt, own):
@@ -56,7 +56,11 @@ class Audit:
         self.counts[group][result['status']] += 1
         return result
 
-    def replay(self, source, file):
+    def summary(self):
+        return dict(counts=self.counts, first=self.first, problems=self.problems,
+                    median_ms={k: median(v) for k, v in self.times.items()})
+
+    def replay(self, paths, file):
         session = None
         seq = 0
         attachments = {}
@@ -110,15 +114,13 @@ class Audit:
             if action['op'] == 'reward' and result.get('item') is not None:
                 action['sourceItemUid'] = result['item']
             if session is None:
-                data = source / 'data/stronghold-protocol/act3autochess-v3_1_2'
-                engine = LiveEngine(source, data, mode=st['config']['modeId'])
-                version = json.loads((data / 'config.json').read_text())['version']['id']
-                session = engine.session(st, version=version, opening=st['match']['round'] == 1)
+                engine = LiveEngine(*paths, mode=st['config']['modeId'])
+                session = engine.session(st, version=VERSION, opening=st['match']['round'] == 1)
             else:
                 observe(line, st)
             trade = action['op'] in ('buy', 'sell', 'reward')
             if trade:
-                self.measure('transaction', engine.transaction, st, action, version=version)
+                self.measure('transaction', engine.transaction, st, action, version=VERSION)
             result = self.measure('trades' if trade else 'shop', session.issue, seq+1, action)
             self.counts['actions'][action['op']] += 1
             if not result.get('applied'):
@@ -141,13 +143,34 @@ class Audit:
                     self.first.setdefault('receipt', [file.name, line, seq, key, predicted, actual])
 
 
+def log_version(path):
+    """Never attribute unversioned historical observations to the loaded game tables."""
+    versions = set()
+    with path.open(encoding='utf-8') as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event.get('state') and event.get('action'):
+                versions.add(event.get('gameData'))
+    if len(versions) > 1:
+        return 'mixed'
+    return next(iter(versions), None)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('source', type=Path)
+    parser.add_argument('source', type=Path, help='Harness assets/static or Core V3_1_2 bundle')
     parser.add_argument('logs', nargs='+', type=Path)
     args = parser.parse_args()
-    audit = Audit()
+    paths = resource_paths(args.source)
+    current, unversioned = Audit(), Audit()
+    skipped = {}
     for path in args.logs:
-        audit.replay(args.source, path)
-    print(json.dumps(dict(counts=audit.counts, first=audit.first, problems=audit.problems,
-                          median_ms={k: median(v) for k, v in audit.times.items()}), indent=2))
+        version = log_version(path)
+        if version is None:
+            unversioned.replay(paths, path)
+        elif version == VERSION:
+            current.replay(paths, path)
+        else:
+            skipped[str(path)] = version
+    print(json.dumps(dict(gameData=VERSION, **current.summary(), unversioned=unversioned.summary(),
+                          skipped=skipped), indent=2))

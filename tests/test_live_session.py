@@ -4,10 +4,9 @@ import os
 from pathlib import Path
 import unittest
 
-from arkguardrl_core.live import LiveEngine
+from arkguardrl_core.live import LiveEngine, VERSION, resource_paths
 
 
-VERSION = 'act3autochess@V3_1_2'
 CARD = dict(kind='chess', id='chess_char_1_07_a', price=2, sold=False)
 BUY = dict(op='buy', slot=0, id=CARD['id'], price=2)
 ITEM = 'chess_item_1_01_e_a'
@@ -24,7 +23,7 @@ class SessionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         d = Path(os.environ['ACT3_LIVE_DATA'])
-        cls.paths = d, d / 'data/stronghold-protocol/act3autochess-v3_1_2'
+        cls.paths = resource_paths(d)
         cls.engine = LiveEngine(*cls.paths)
 
     def start(self, st=None):
