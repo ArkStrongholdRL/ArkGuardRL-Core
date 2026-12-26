@@ -106,7 +106,7 @@ AFTER=/path/to/candidate/bin/python
 
 ## 实战单笔交易
 
-`LiveEngine.transaction(state, action, version="act3autochess@V3_1_2", stats=stats)` 使用引擎加载的模式规则。若提供 `state.config.modeId`，它必须与引擎模式一致。每次从独立的 ScreenState 推演一次已选动作，不执行设备输入，也不修改调用方的状态。
+`LiveEngine.transaction(state, action, version="act3autochess@V3_1_2", stats=stats)` 使用引擎加载的模式规则。若提供 `state.config.modeId`，它必须与引擎模式一致。每次从独立的 ScreenState 推演一次已选动作，不执行设备输入，也不修改调用方的状态。交易只检查当前指挥官身份和交易前后生效的效果。后续未解锁的技能和需要手动施放的「保护」技能不阻断普通交易，未知被动效果返回 `partial`。整局模拟仍校验完整技能链。
 
 - `state.match` 提供回合、关卡和禁用盟约等信息。`self` 提供余额、指挥官、手牌 10 格、装备栏 5 格及溢出队列、棋盘和商店。商店需要等级和 `freeRefreshes`。每件装备在持有者的 `itemUids` 中与 `items` 一一对应。`self.uidBase` 是已经分配过的最大 UID，包括已经离场的实体。
 - `action` 包含 `op`、从零开始的 `slot`、`id` 和整数 `price`。`buy` 使用商店槽位，`sell` 还要传 `area`（hand 或 board）与 `uid`，槽位对应输入数组下标。`reward` 使用 `rewardOffer.slots` 的下标且价格为零。一次可多选时传入该奖励的 `picks` 和 `taken`。

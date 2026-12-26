@@ -329,14 +329,6 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
             &["hand", "temp", "board", "shop", "funds"],
         ));
     }
-    if let Some(band) = text(own, "bandId") {
-        if let Err(reason) = sh.d.validate_band(band) {
-            return Ok(uncertain(
-                &reason,
-                &["hand", "temp", "board", "shop", "funds"],
-            ));
-        }
-    }
     let reward = &shop["rewardOffer"];
     let row = if op == "sell" {
         let area = text(a, "area").ok_or("missing sale area")?;
@@ -379,7 +371,12 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
             &["hand", "temp", "board"],
         ));
     }
+    // seat validates the mode-legal identity and restores the current command.
+    // Full-chain compatibility is required only for opening a simulation.
     let (mut g, _) = seat(sh, req)?;
+    if let Err(reason) = g.validate_trade_buffs() {
+        return Ok(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
+    }
     g.live.as_mut().unwrap().projecting = true;
     restore_ids(&mut g, own)?;
     if g.bond_choice.as_ref().is_some_and(|v| v.1.is_none()) {
@@ -434,6 +431,10 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
             g.pick_reward(slot)?;
         }
         _ => g.buy(slot)?,
+    }
+    // A trade can unlock a different command.
+    if let Err(reason) = g.validate_trade_buffs() {
+        return Ok(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
     }
     if streams(&g) != rng {
         let mut result = uncertain(
