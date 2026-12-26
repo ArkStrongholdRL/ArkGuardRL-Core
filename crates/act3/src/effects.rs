@@ -751,6 +751,10 @@ impl<'d> Game<'d> {
             }
             "SERVER_GAIN_FREE_REFRESH_COUNT" => { self.grant_free_refresh(bnum(bb.get("count"), 1.0)); }
             "SERVER_POOL_EQUIP" => {
+                if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+                    view.unknown_items += bnum(bb.get("count"), 1.0).ceil().clamp(1.0, 10.0) as usize;
+                    return;
+                }
                 let golden = g.id.ends_with("_b");
                 let pool = bbs.get("pool").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let n = 10f64.min(bnum(bb.get("count"), 1.0));
@@ -866,6 +870,10 @@ impl<'d> Game<'d> {
                 }
             }
             "SERVER_GAIN_RANDOM_EQUIP" => {
+                if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+                    view.unknown_items += bnum(bb.get("count"), 1.0).ceil().clamp(1.0, 10.0) as usize;
+                    return;
+                }
                 let cnt = if has_key(bb, "count") { bnum(bb.get("count"), 1.0) } else { 1.0 }; // 0.4.1: no 两 / 二 text rule
                 let n = 10f64.min(cnt.max(0.0));
                 let mut i = 0.0;

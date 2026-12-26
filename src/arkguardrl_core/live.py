@@ -60,6 +60,14 @@ class LiveEngine:
     def _ask(self, call, request, *args):
         return json.loads(getattr(self._live, call)(json.dumps(request), *args))
 
+    def transaction(self, state, action, *, version, stats=None):
+        """Project one buy, sell or free reward from a ScreenState. No input or network is invoked.
+
+        See docs/commander.md for the target, counters and the meaning of observe.
+        Only fields present in the returned patch may be used, even for a partial result.
+        """
+        return self._ask('transaction', dict(state=state, action=action, version=version, stats=stats or {}))
+
     def inputs(self, state, phase, **options):
         """What an economy net reads and the action of each candidate: (arrays, actions). Options are the request fields of live.rs.
 

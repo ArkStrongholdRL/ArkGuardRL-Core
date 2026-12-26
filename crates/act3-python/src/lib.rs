@@ -428,6 +428,7 @@ impl Act3Live {
         cand!("ct", |c| c.t as i64); cand!("cy", |c| c.y as i64); cand!("ca", |c| c.a as i64); cand!("cb", |c| c.b as i64); cand!("ci", |c| c.i as i64);
         Ok((b, Value::Array(x.acts).to_string()))
     }
+    fn transaction(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::transaction) }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
     fn layout(&self, py: Python<'_>, request: &str, placement: &Act3Placement) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
     fn evaluate(&self, py: Python<'_>, request: &str, placement: &Act3Placement) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
