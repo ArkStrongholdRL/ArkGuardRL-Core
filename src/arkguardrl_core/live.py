@@ -156,6 +156,15 @@ class LiveSession:
         """Record a device input once. An applied result is provisional."""
         return self._request('issue', seq=seq, action=action)
 
+    def invest_repeat(self, layers):
+        """Return the on-gain multiplier for an active investor at known layers."""
+        return self._request('invest_repeat', layers=layers)
+
+    def sync_layout(self, frame, *, hand, temp, board, uidBase):
+        """Project deliberate moves without treating them as device receipts."""
+        seat = dict(hand=hand, temp=temp, board=board, uidBase=uidBase)
+        return self._request('observe', frame=frame, state={'self': seat}, layout=True)
+
     def observe(self, frame, state, *, stats=None, confirm=False, missed=None, round_start=False, rack=None):
         """Merge a normal frame. Confirm the pending batch only when its effects are known."""
         options = {} if stats is None else dict(stats=stats)

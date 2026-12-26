@@ -10,6 +10,14 @@ use serde_json::{json, Value};
 
 const MAX_DEPTH: u32 = 6;
 
+pub(crate) fn active_invest_repeat(raw: &Value, layers: f64) -> i64 {
+    let bb = raw.get("bb");
+    let base = match bb.and_then(|x| jsv::int_of(x.get("count"))) { Some(c) if c > 1 => c, _ => 2 };
+    let ms = raw.get("layerMilestones").and_then(|x| x.as_array()).and_then(|a| a.iter().find(|x| jsv::to_number(x.get("layer")) > 0.0));
+    let hi = match ms { Some(m) => jsv::to_number(m.get("layer")), None => match bb.and_then(|x| x.get("layer")).and_then(|x| x.as_f64()) { Some(l) if l.is_finite() && l > 0.0 => l, _ => 100.0 } };
+    if layers >= hi { base + 1 } else { base }
+}
+
 /// gamedata.js itemKey: strip _a / _b
 pub fn item_key(id: &str) -> String { if id.ends_with("_a") || id.ends_with("_b") { id[..id.len() - 2].to_string() } else { id.to_string() } }
 
@@ -178,12 +186,7 @@ impl<'d> Game<'d> {
     fn invest_repeat(&self) -> i64 {
         let b = match self.d.bid("investShip") { Some(b) => b, None => return 1 };
         let st = match self.bonds[b as usize] { Some(s) if s.active => s, _ => return 1 };
-        let bond = self.d.bond(b);
-        let bb = bond.raw.get("bb");
-        let base = match bb.and_then(|x| jsv::int_of(x.get("count"))) { Some(c) if c > 1 => c, _ => 2 };
-        let ms = bond.raw.get("layerMilestones").and_then(|x| x.as_array()).and_then(|a| a.iter().find(|x| jsv::to_number(x.get("layer")) > 0.0));
-        let hi = match ms { Some(m) => jsv::to_number(m.get("layer")), None => match bb.and_then(|x| x.get("layer")).and_then(|x| x.as_f64()) { Some(l) if l.is_finite() && l > 0.0 => l, _ => 100.0 } };
-        if st.layers >= hi { base + 1 } else { base }
+        active_invest_repeat(&self.d.bond(b).raw, st.layers)
     }
 
     /// _garrisons(ps, hook, ev, refreshed)

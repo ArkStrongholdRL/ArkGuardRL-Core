@@ -135,6 +135,72 @@ class SessionTest(unittest.TestCase):
         self.assertNotEqual(s.view()['state']['self']['hand'][9]['uid'], uid)
         self.assertEqual(s.view()['state']['self']['funds'], 10)
 
+    def test_grant_waits_for_pending_input_without_consuming_sequence(self):
+        s = self.start()
+        s.issue(1, dict(op='freeze'))
+        gain = dict(op='gain', source='prep', grants=[dict(kind='item', id=ITEM, slot=4)])
+        self.assertFalse(s.issue(2, gain)['applied'])
+        self.assertEqual(s.observe(1, {}, missed=1)['rolledBack'], [1])
+        self.assertTrue(s.issue(2, gain)['applied'])
+        self.assertEqual(s.view()['state']['self']['temp'][4]['id'], ITEM)
+
+    def test_expansion_then_buy_before_first_shelf_read(self):
+        st = state()
+        item = dict(kind='item', id=ITEM, price=1)
+        st['self']['shop']['slots'] = [CARD, None, CARD, item]
+        st['unread'] = ['self.shop.slots[1]']
+        s = self.start(st)
+        s.issue(1, dict(op='upgrade'))
+        s.observe(1, {'unread': [], 'self': {'funds': 5}})
+        s.issue(2, dict(BUY, slot=1))
+        s = self.engine.restore_session(s.save())
+        slots = [item, None, CARD, CARD, None]
+        r = s.observe(2, {'self': {'shop': {'slots': slots}}}, confirm=True)
+        self.assertFalse(r['rolledBack'])
+        own = s.view()['state']['self']
+        self.assertEqual((own['shop']['level'], own['funds'], own['hand'][9]['id']), (2, 3, CARD['id']))
+        self.assertNotIn('self.shop.slots[2]', s.view()['state']['unread'])
+
+    def test_sparse_rack_does_not_reinstall_missed_item(self):
+        st = state()
+        st['self']['shop']['slots'].append(dict(kind='item', id=ITEM, price=1))
+        s = self.start(st)
+        s.issue(1, dict(op='buy', slot=3, id=ITEM, price=1))
+        self.assertEqual(s.view()['state']['self']['temp'][4]['id'], ITEM)
+        r = s.observe(1, {'self': {'funds': 10}}, rack={0: None})
+        self.assertEqual(r['rolledBack'], [1])
+        self.assertEqual(s.view()['state']['self']['temp'], [None]*5)
+
+    def test_layout_is_not_purchase_receipt(self):
+        s = self.start()
+        s.issue(1, BUY)
+        own = s.view()['state']['self']
+        piece = own['hand'][9]
+        own['hand'][9] = None
+        s.sync_layout(1, hand=own['hand'], temp=own['temp'], board=[dict(piece, row=1, col=2, dir=1)],
+                      uidBase=own['uidBase'])
+        self.assertEqual(s.view()['pending'], [1])
+        s.observe(2, {'self': {'funds': 8}}, confirm=True)
+        self.assertEqual(s.view()['stats']['gold'], 2)
+        self.assertEqual(s.view()['state']['self']['board'][0]['id'], CARD['id'])
+
+    def test_unconfirmed_purchase_at_round_boundary(self):
+        s = self.start()
+        s.issue(1, BUY)
+        s.observe(1, {'self': {'funds': 8}}, confirm=True)
+        s.issue(2, dict(BUY, slot=1))
+        r = s.observe(2, {'match': {'round': 2}}, round_start=True)
+        self.assertEqual(r['unconfirmed'], [2])
+        self.assertFalse(r['rolledBack'])
+        self.assertFalse(s.view()['pending'])
+        self.assertEqual(s.view()['stats']['gold'], 2)
+        self.assertEqual(sum(bool(p) for p in s.view()['state']['self']['hand']), 1)
+
+    def test_active_investor_gain_multiplier(self):
+        s = self.start()
+        self.assertEqual(s.invest_repeat(99), 2)
+        self.assertEqual(s.invest_repeat(100), 3)
+
     def test_pager_frees_rack_before_merge(self):
         st = state()
         own = st['self']

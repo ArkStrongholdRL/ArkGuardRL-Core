@@ -182,6 +182,32 @@ impl View {
         self.needs.insert(p, reason.to_string());
     }
 
+    // Expansion rotates the old fixed equipment to slot zero and appends
+    // an empty slot. Keep unread paths in the same coordinates as the cards.
+    fn remap_expanded_shelf(&mut self, old_len: usize) {
+        if old_len == 0 || list(&self.state["self"]["shop"], "slots").len() != old_len + 1 {
+            return;
+        }
+        let Some(paths) = self.state.get_mut("unread").and_then(Value::as_array_mut) else {
+            return;
+        };
+        for path in paths {
+            let Some((index, suffix)) = path
+                .as_str()
+                .and_then(|s| s.strip_prefix("self.shop.slots["))
+                .and_then(|s| s.split_once(']'))
+            else {
+                continue;
+            };
+            let Ok(i) = index.parse::<usize>() else {
+                continue;
+            };
+            if i < old_len {
+                *path = json!(format!("self.shop.slots[{}]{suffix}", (i + 1) % old_len));
+            }
+        }
+    }
+
     fn apply(&mut self, sh: &Shared, result: &Value) {
         let patch = &result["patch"];
         let own = &mut self.state["self"];
@@ -360,6 +386,14 @@ impl Session {
                 "seq":self.seq,"frame":self.frame,"pendingAreas":areas,"highWater":self.high_water,"pending":self.pending.iter().map(|p|p.seq).collect::<Vec<_>>()}),
                 )
             }
+            Some("invest_repeat") => {
+                let layers = req["layers"].as_u64().ok_or("invalid investor layers")?;
+                let id = sh.d.bid("investShip").ok_or("missing investor bond")?;
+                Ok(json!(crate::effects::active_invest_repeat(
+                    &sh.d.bond(id).raw,
+                    layers as f64
+                )))
+            }
             Some("issue") => self.issue(sh, req),
             Some("observe") => self.observe(sh, req),
             _ => Err("unknown session request".into()),
@@ -385,6 +419,13 @@ impl Session {
         ) {
             return Err("unsupported action".into());
         }
+        // A measured grant cannot belong to a speculative rollback suffix.
+        // Leave seq available for retry after the device inputs settle.
+        if op == "gain" && !self.pending.is_empty() {
+            return Ok(
+                json!({"status":"partial","applied":false,"observe":["pending"],"reason":"pending inputs before grant"}),
+            );
+        }
         let missing = self.current.missing(op);
         if !missing.is_empty() {
             return Ok(
@@ -409,6 +450,9 @@ impl Session {
         }
         let mut next = self.current.clone();
         next.apply(sh, &result);
+        if op == "upgrade" {
+            next.remap_expanded_shelf(list(&self.current.state["self"]["shop"], "slots").len());
+        }
         if op == "gain" {
             // The grant has already happened on the frame supplying the
             // balance. No device input or additional spending took place.
@@ -442,37 +486,6 @@ impl Session {
         Ok(result)
     }
 
-    // An unread card is not a sold card. Carry its position through the
-    // expansion, then compare every other cell, including the new empty one.
-    fn expansion_matches(&self, expected: &Value, actual: &Value) -> bool {
-        let Some(last) = self
-            .pending
-            .last()
-            .filter(|p| text(&p.action, "op") == Some("upgrade"))
-        else {
-            return false;
-        };
-        let old = list(&last.before.state["self"]["shop"], "slots");
-        let (Some(pred), Some(seen)) = (expected.as_array(), actual.as_array()) else {
-            return false;
-        };
-        if old.is_empty() || pred.len() != old.len() + 1 || seen.len() != pred.len() {
-            return false;
-        }
-        pred.iter().zip(seen).enumerate().all(|(i, (a, b))| {
-            if compatible(a, b) {
-                return true;
-            }
-            let src = if i == 0 { old.len() - 1 } else { i - 1 };
-            i < old.len()
-                && a.is_null()
-                && old[src].is_null()
-                && list(&last.before.state, "unread")
-                    .iter()
-                    .any(|path| path == &format!("self.shop.slots[{src}]"))
-        })
-    }
-
     fn observe(&mut self, sh: &Shared, req: &Value) -> Res<Value> {
         let frame = req["frame"].as_u64().ok_or("missing frame")?;
         if frame <= self.frame {
@@ -482,23 +495,19 @@ impl Session {
         if !observation.is_object() {
             return Err("invalid observation".into());
         }
-        // Expand individual rack reads against the existing row. Only
-        // explicitly observed slots can discharge a pending random grant.
+        // Compare sparse reads by slot. Never copy unobserved predictions
+        // into the observation, since its baseline may change during rollback.
+        let mut rack_reads = Vec::new();
         if let Some(rack) = req["rack"].as_object() {
             if observation.get("self").is_some_and(|x| !x.is_object())
                 || observation["self"].get("temp").is_some()
             {
                 return Err("rack requires a partial seat without temp".into());
             }
-            let mut row = self.current.state["self"]["temp"]
-                .as_array()
-                .ok_or("missing rack")?
-                .clone();
             for (index, item) in rack {
                 let i = index.parse::<usize>().map_err(|_| "invalid rack slot")?;
-                *row.get_mut(i).ok_or("invalid rack slot")? = item.clone();
+                rack_reads.push((i, item));
             }
-            observation["self"]["temp"] = json!(row);
         }
         // While a reward covers the paid shop, its empty row and unchecked
         // freeze button are UI placeholders. They say nothing about that shop.
@@ -533,9 +542,9 @@ impl Session {
         if round < old_round {
             return Err("stale round".into());
         }
-        if round > old_round && !self.pending.is_empty() && !flag(req, "confirm") {
-            return Err("resolve pending actions before advancing rounds".into());
-        }
+        // A new round supplies no receipt for the previous shop. Retain
+        // only confirmed spending and report the unresolved batch separately.
+        let unknown = round > old_round && !flag(req, "confirm") && !self.pending.is_empty();
         let missed = req["missed"].as_u64();
         let mut conflict = None;
         if let Some(seq) = missed {
@@ -549,7 +558,7 @@ impl Session {
                 json!({"seq":seq,"field":"action","action":self.pending[i].action}),
             ));
         } else if round == old_round {
-            for key in [
+            let keys = [
                 "funds",
                 "level",
                 "frozen",
@@ -560,19 +569,28 @@ impl Session {
                 "temp",
                 "board",
                 "rewardOffer",
-            ] {
+            ];
+            let fields = keys.into_iter().filter_map(|key| {
+                if flag(req, "layout") && AREAS.contains(&key) {
+                    return None;
+                }
                 let field = path(key);
-                let Some(actual) = delta.pointer(&field) else {
-                    continue;
-                };
+                let actual = delta.pointer(&field)?;
+                Some((key, field, actual))
+            });
+            for (key, field, actual) in fields.chain(
+                rack_reads
+                    .iter()
+                    .map(|(i, v)| ("rack", format!("/self/temp/{i}"), *v)),
+            ) {
                 let Some(expected) = self.current.state.pointer(&field) else {
                     continue;
                 };
-                if actual.is_null() && key != "rewardOffer" {
+                if actual.is_null() && !matches!(key, "rewardOffer" | "rack") {
                     continue;
                 }
                 if compatible(expected, actual)
-                    || (key == "slots" && self.expansion_matches(expected, actual))
+                    || (key == "slots" && slots_match(&self.current.state, expected, actual))
                 {
                     continue;
                 }
@@ -589,7 +607,10 @@ impl Session {
                         .pointer(&field);
                     if before != after {
                         first.get_or_insert(i);
-                        if before.is_some_and(|v| compatible(v, actual)) {
+                        if before.is_some_and(|v| {
+                            compatible(v, actual)
+                                || (key == "slots" && slots_match(&p.before.state, v, actual))
+                        }) {
                             first = Some(i);
                             break;
                         }
@@ -609,6 +630,11 @@ impl Session {
             .as_ref()
             .map_or(&self.current, |(i, _)| &self.pending[*i].before)
             .clone();
+        let mut unconfirmed = Vec::new();
+        if unknown && conflict.is_none() {
+            next = self.pending[0].before.clone();
+            unconfirmed.extend(self.pending.iter().map(|p| p.seq));
+        }
         if round > old_round {
             next.stats
                 .as_object_mut()
@@ -669,6 +695,36 @@ impl Session {
                 }
             }
         }
+        for (i, item) in rack_reads {
+            *next.state["self"]["temp"]
+                .as_array_mut()
+                .and_then(|row| row.get_mut(i))
+                .ok_or("invalid rack slot")? = item.clone();
+        }
+        // Observations without a paid shelf cannot settle unread cards.
+        let shelf_seen = observed_state
+            .pointer("/self/shop/slots")
+            .is_some_and(Value::is_array);
+        if let Some(unread) = observed_state
+            .get_mut("unread")
+            .and_then(Value::as_array_mut)
+        {
+            if !shelf_seen {
+                unread.retain(|p| !is_shelf_path(p));
+                if round == old_round {
+                    unread.extend(
+                        list(&next.state, "unread")
+                            .iter()
+                            .filter(|p| is_shelf_path(p))
+                            .cloned(),
+                    );
+                }
+            }
+        } else if shelf_seen || round > old_round {
+            if let Some(unread) = next.state.get_mut("unread").and_then(Value::as_array_mut) {
+                unread.retain(|p| !is_shelf_path(p));
+            }
+        }
         merge(&mut next.state, &observed_state)?;
         if let Some(stats) = req.get("stats") {
             merge(&mut next.stats, stats)?;
@@ -705,7 +761,8 @@ impl Session {
         // A full identified roster closes a random grant. The session owns
         // the allocator, including IDs of pieces that have since disappeared.
         // A takeover without allocation history still requires an explicit base.
-        if next.needs.contains_key("/self/uidBase")
+        if !flag(req, "layout")
+            && next.needs.contains_key("/self/uidBase")
             && AREAS.iter().all(|area| delta["self"][area].is_array())
             && list(&delta["self"], "hand").len() == HAND_SIZE
             && list(&delta["self"], "temp").len() >= TEMP_SIZE
@@ -718,6 +775,9 @@ impl Session {
         }
         self.validate(sh, &next)?;
         next.needs.retain(|p, _| {
+            if flag(req, "layout") {
+                return true;
+            }
             if p.starts_with("/self/temp/") {
                 return req["state"]["self"].get("temp").is_none()
                     && req["rack"].get(p.rsplit('/').next().unwrap()).is_none();
@@ -735,14 +795,14 @@ impl Session {
         if let Some((i, _)) = &conflict {
             self.pending.truncate(*i);
         }
-        if flag(req, "confirm") {
+        if flag(req, "confirm") || round > old_round {
             self.pending.clear();
         }
         self.current = next;
         self.high_water = high;
         self.frame = frame;
         Ok(
-            json!({"status":if conflict.is_some(){"conflict"}else{"observed"},"divergence":conflict.map(|(_,v)|v),"rolledBack":removed,"needs":self.current.needs}),
+            json!({"status":if conflict.is_some(){"conflict"}else{"observed"},"divergence":conflict.map(|(_,v)|v),"rolledBack":removed,"unconfirmed":unconfirmed,"needs":self.current.needs}),
         )
     }
 }
@@ -759,4 +819,23 @@ fn compatible(pred: &Value, actual: &Value) -> bool {
         _ if actual.is_null() && flag(pred, "sold") => true,
         _ => pred == actual,
     }
+}
+
+fn is_shelf_path(p: &Value) -> bool {
+    p.as_str()
+        .is_some_and(|s| s.starts_with("self.shop.slots["))
+}
+
+fn slots_match(state: &Value, expected: &Value, actual: &Value) -> bool {
+    let (Some(pred), Some(seen)) = (expected.as_array(), actual.as_array()) else {
+        return false;
+    };
+    pred.len() == seen.len()
+        && pred.iter().zip(seen).enumerate().all(|(i, (a, b))| {
+            compatible(a, b)
+                || (a.is_null()
+                    && list(state, "unread")
+                        .iter()
+                        .any(|p| p == &format!("self.shop.slots[{i}]")))
+        })
 }
