@@ -123,6 +123,7 @@ fn restore_counters(g: &mut Game, stats: &Value, op: &str, target: &Value) -> Re
     for buff in buffs {
         let need = match text(buff, "key") {
             Some("buy_bond_char_cnt_gain_equip") if op == "buy" => "counters",
+            Some("gain_bond_cnt_shop_up_discount") if op != "sell" => "counters",
             Some("sell_char_swap_shop_char") if op == "sell" => "extra",
             Some(
                 "promote_char_extra_award"
@@ -187,7 +188,7 @@ fn describe(
     }
     if shop_changed {
         observe.push("shop");
-        reasons.push("shop slots changed");
+        reasons.push("shop slots or upgrade price changed");
     }
     patch["freeRefreshes"] = json!(g.shop.free_refreshes);
     patch["uidBase"] = json!(g.uid_seq);
@@ -388,6 +389,7 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     let rng = streams(&g);
     // soldSlot already describes the ordinary purchase. Detect every other
     // change, including a forced swap that needs no random draw.
+    let upgrade_price = g.shop.upgrade_price;
     let mut expected_shop = g.shop.slots.clone();
     if op == "buy" {
         if let Some(Some(card)) = expected_shop.get_mut(slot) {
@@ -451,7 +453,7 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
         stats,
         op,
         slot,
-        g.shop.slots != expected_shop,
+        g.shop.slots != expected_shop || g.shop.upgrade_price != upgrade_price,
     )
 }
 
@@ -459,4 +461,31 @@ pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {
     Ok(project(sh, req).unwrap_or_else(
         |reason| json!({"status":"rejected","reason":reason,"patch":{},"observe":[]}),
     ))
+}
+
+#[test]
+fn sargon_discount_alone_invalidates_shop() {
+    let sh = Shared::load_mode(None, SOLO);
+    let id = "chess_char_1_02_a";
+    let mut req = json!({
+        "version": VERSION,
+        "state": {
+            "match": {"round": 1, "stageId": "act3autochess_m09"},
+            "self": {
+                "bandId": "band_sargon", "funds": 10, "lp": 24,
+                "hand": vec![Value::Null; HAND_SIZE], "board": [], "temp": vec![Value::Null; TEMP_SIZE],
+                "shop": {"level": 3, "upgradePrice": 6, "freeRefreshes": 0,
+                         "slots": [{"kind": "chess", "id": id, "price": 2}]}
+            }
+        },
+        "action": {"op": "buy", "slot": 0, "id": id, "price": 2},
+        "stats": {"counters": {"command:discount": 1}, "extra": {}}
+    });
+    let ordinary = project(&sh, &req).unwrap();
+    assert_eq!(ordinary["status"], "exact", "{ordinary}");
+    req["stats"]["counters"]["command:discount"] = json!(2);
+    let discounted = project(&sh, &req).unwrap();
+    assert_eq!(discounted["status"], "partial", "{discounted}");
+    assert_eq!(discounted["observe"], json!(["shop"]));
+    assert_eq!(discounted["patch"]["soldSlot"], 0);
 }
