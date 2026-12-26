@@ -191,7 +191,10 @@ fn describe(
         reasons.push("shop slots or upgrade price changed");
     }
     patch["freeRefreshes"] = json!(g.shop.free_refreshes);
-    patch["uidBase"] = json!(g.uid_seq);
+    // A skipped random draw may allocate an additional item identity.
+    if g.live.unwrap().unknown_items == 0 {
+        patch["uidBase"] = json!(g.uid_seq);
+    }
     patch["merges"] = json!({"chess":g.stats.merges,"item":g.stats.item_merges});
     let extra: std::collections::BTreeMap<_, _> = g.rc.extra.iter().cloned().collect();
     patch["stats"] = json!({"buys":g.rc.buys,"sells":g.rc.sells,"spent":g.rc.spent as i64,
@@ -254,6 +257,8 @@ fn describe(
         {
             result["rackSlots"] = json!([TEMP_SIZE - 1]);
         } else {
+            // A worn copy can be consumed outside the ambiguous merge tiles.
+            result.as_object_mut().unwrap().remove("boardSlots");
             // A draw can consume loose or worn copies. The resulting merges
             // can in turn allocate identities and enqueue commander rewards.
             for area in ["hand", "board"] {
