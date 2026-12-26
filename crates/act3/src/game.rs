@@ -188,6 +188,8 @@ pub struct LiveView {
     pub projecting: bool,
     /// Random equipment is resolved by the reader, never by the simulator's seed.
     pub unknown_items: usize,
+    pub unknown_refresh: bool,
+    pub unknown_chess: bool,
     /// A bond reached a payout tier without an observed paid-through counter.
     pub unknown_payout: bool,
     /// the seat plays the right half of the leader field

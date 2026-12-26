@@ -1,5 +1,5 @@
 //! One decision on a match that is being played elsewhere: the seat is rebuilt from what the screen shows, then goes through
-//! the same candidates and tokens as a simulated match. Nothing is played on; every call starts from its own state. The networks
+//! the same candidates and tokens as a simulated match. Session journals speculative actions between observations. The networks
 //! are the caller's: `decision` gives what the economy net reads, and `layout` / `evaluate` take the placement as a function.
 //!
 //! A request is {"state", "phase": "econ" | "offer" | "card" | "diy", "stats": {steps, buys, sells, refreshes}, "frozen",
@@ -7,6 +7,8 @@
 //! ScreenState: {"match": {round, stageId, bossId, hiddenBossId, disabledBonds, bondChoice, factions, sp}, "self": {lp, funds,
 //! bandId, command, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
 mod transaction;
+mod session;
+pub use session::Session;
 pub use transaction::transaction;
 
 use crate::data::Data;

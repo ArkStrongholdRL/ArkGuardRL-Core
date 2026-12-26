@@ -874,7 +874,12 @@ impl<'d> Game<'d> {
         if !free && self.funds < price { return Err(ERR_NO_FUNDS); }
         if free { self.shop.free_refreshes -= 1; } else { self.spend(price); }
         self.shop.frozen = false;
-        self.roll_shop(false);
+        if self.live.is_some_and(|v| v.projecting) {
+            // Keep Refresh and spend hooks, but only the device can fill these slots.
+            self.shop.slots.fill(None);
+        } else {
+            self.roll_shop(false);
+        }
         self.stats.refreshes += 1;
         self.rc.refreshes += 1;
         let mut ev = Ev { free, price, ..Default::default() };

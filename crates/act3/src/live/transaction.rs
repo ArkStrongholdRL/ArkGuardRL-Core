@@ -1,7 +1,7 @@
 //! Project one observed target on an isolated seat. Never publish a sampled inventory.
 use super::*;
 
-const VERSION: &str = "act3autochess@V3_1_2";
+pub(super) const VERSION: &str = "act3autochess@V3_1_2";
 
 fn uncertain(reason: &str, observe: &[&str]) -> Value {
     json!({"status":"partial","reason":reason,"observe":observe,"patch":{}})
@@ -25,7 +25,7 @@ fn record(d: &Data, p: &Piece) -> Value {
         Kind::Item => &d.it(p.id).id,
         Kind::Token => &d.token_ids[p.id as usize],
     };
-    json!({"id":id,"kind":p.kind.as_str(),"uid":p.uid,"boughtRound":p.bought_round,
+    json!({"meta":p.meta,"id":id,"kind":p.kind.as_str(),"uid":p.uid,"boughtRound":p.bought_round,
         "items":p.items.iter().map(|i| &d.it(i.id).id).collect::<Vec<_>>(),
         "itemUids":p.items.iter().map(|i| i.uid).collect::<Vec<_>>(),
         "dir":p.dir.map(|v|v.as_str()),"ownerUid":p.owner_uid,"count":p.count})
@@ -52,7 +52,7 @@ fn holdings(g: &Game) -> Value {
     json!({"hand":row(&g.hand),"temp":row(&g.temp),"board":board})
 }
 
-fn restore_ids(g: &mut Game, own: &Value) -> Res<()> {
+fn restore_ids(g: &mut Game, own: &Value, shop_action: bool) -> Res<()> {
     // seat() normally assigns synthetic ids to attachments. A real return must
     // retain the original item (including any pending promotion in the caller).
     let mut ids = BTreeSet::new();
@@ -73,8 +73,16 @@ fn restore_ids(g: &mut Game, own: &Value) -> Res<()> {
                 return Err("duplicate tile".into());
             }
             let p = g.piece_mut(id).ok_or("missing piece")?;
+            if let Some(meta) = v["meta"].as_object() {
+                p.meta.extend(meta.clone());
+            }
             let items = list(v, "itemUids");
             if p.items.len() != items.len() {
+                if shop_action {
+                    // No attachment moves in an ordinary shop operation. Never
+                    // export seat()'s temporary identities if a hook moves one.
+                    continue;
+                }
                 return Err("missing itemUids".into());
             }
             for (item, x) in p.items.iter_mut().zip(items) {
@@ -121,15 +129,41 @@ fn restore_counters(g: &mut Game, stats: &Value, op: &str, target: &Value) -> Re
         .unwrap_or_default();
     for buff in buffs {
         let need = match text(buff, "key") {
+            Some(
+                "refresh_shop_count_gain_coin_bond_char_chess" | "n_round_refresh_cnt_gain_coin",
+            ) if op == "refresh" => {
+                if int(stats, "refreshes").is_none() {
+                    return Ok(Some(uncertain(
+                        "missing refresh history",
+                        &["stats.refreshes"],
+                    )));
+                }
+                if text(buff, "key") == Some("n_round_refresh_cnt_gain_coin") {
+                    continue;
+                }
+                if !stats["extra"].is_object() {
+                    return Ok(Some(uncertain("missing grant history", &["stats.extra"])));
+                }
+                "counters"
+            }
+            Some("shop_up_bond_refresh_once" | "up_shop_next_refresh_must_present_bond_char")
+                if matches!(op, "refresh" | "upgrade") =>
+            {
+                "counters"
+            }
             Some("buy_bond_char_cnt_gain_equip") if op == "buy" => "counters",
-            Some("gain_bond_cnt_shop_up_discount") if op != "sell" => "counters",
+            Some("gain_bond_cnt_shop_up_discount")
+                if matches!(op, "buy" | "reward" | "upgrade") =>
+            {
+                "counters"
+            }
             Some("sell_char_swap_shop_char") if op == "sell" => "extra",
             Some(
                 "promote_char_extra_award"
                 | "promote_equip_extra_award"
                 | "buy_bond_char_gain_coin"
                 | "round_start_gain_coin_by_bond_char_chess_buy",
-            ) => "extra",
+            ) if matches!(op, "buy" | "sell" | "reward") => "extra",
             _ => continue,
         };
         if !stats[need].is_object() {
@@ -202,6 +236,11 @@ fn describe(
         if !stats[key].is_object() {
             patch["stats"].as_object_mut().unwrap().remove(key);
         }
+    }
+    if g.live.unwrap().unknown_refresh {
+        patch.as_object_mut().unwrap().remove("freeRefreshes");
+        observe.push("freeRefreshes");
+        reasons.push("random free refresh");
     }
     if op == "buy" {
         patch["soldSlot"] = json!(slot);
@@ -296,15 +335,25 @@ fn describe(
 }
 
 fn project(sh: &Shared, req: &Value) -> Res<Value> {
+    simulate(sh, req, false)
+}
+
+pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     let _view = ViewGuard::new();
     let state = &req["state"];
     let own = &state["self"];
     let shop = &own["shop"];
     let a = &req["action"];
     let op = text(a, "op").ok_or("missing op")?;
-    let id = text(a, "id").ok_or("missing target id")?;
-    let price = int(a, "price").filter(|x| *x >= 0).ok_or("invalid price")?;
-    let slot = a["slot"].as_u64().ok_or("missing slot")? as usize;
+    let shop_action = session && matches!(op, "refresh" | "freeze" | "upgrade");
+    let (id, price, slot) = if shop_action {
+        ("", 0, 0)
+    } else {
+        let id = text(a, "id").ok_or("missing target id")?;
+        let price = int(a, "price").filter(|x| *x >= 0).ok_or("invalid price")?;
+        let slot = a["slot"].as_u64().ok_or("missing slot")? as usize;
+        (id, price, slot)
+    };
     let mode = sh.d.mode_id.as_str();
     if !sh.d.config["modes"][mode].is_object()
         || text(&state["config"], "modeId").is_some_and(|s| s != mode)
@@ -313,7 +362,7 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     {
         return Err("unsupported mode or data version".into());
     }
-    if !matches!(op, "buy" | "sell" | "reward") {
+    if !shop_action && !matches!(op, "buy" | "sell" | "reward") {
         return Err("unsupported action".into());
     }
     if !int(&state["match"], "round").is_some_and(|r| (1..=sh.d.last_round()).contains(&r))
@@ -330,31 +379,39 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
         ));
     }
     let reward = &shop["rewardOffer"];
-    let row = if op == "sell" {
-        let area = text(a, "area").ok_or("missing sale area")?;
-        if !matches!(area, "board" | "hand") {
-            return Err("invalid sale area".into());
-        }
-        list(own, area)
-    } else if op == "reward" {
-        list(reward, "slots")
+    if shop_action && (reward.is_object() || flag(shop, "rewardPending")) {
+        return Err("outstanding reward".into());
+    }
+    let target = if shop_action {
+        &Value::Null
     } else {
-        list(shop, "slots")
+        let row = if op == "sell" {
+            let area = text(a, "area").ok_or("missing sale area")?;
+            if !matches!(area, "board" | "hand") {
+                return Err("invalid sale area".into());
+            }
+            list(own, area)
+        } else if op == "reward" {
+            list(reward, "slots")
+        } else {
+            list(shop, "slots")
+        };
+        let target = row.get(slot).ok_or("slot out of range")?;
+        if text(target, "id") != Some(id)
+            || flag(target, "sold")
+            || !matches!(text(target, "kind"), Some("chess" | "item"))
+        {
+            return Err("stale or unavailable target".into());
+        }
+        if op == "buy"
+            && (int(target, "price") != Some(price)
+                || reward.is_object()
+                || flag(shop, "rewardPending"))
+        {
+            return Err("stale price or outstanding reward".into());
+        }
+        target
     };
-    let target = row.get(slot).ok_or("slot out of range")?;
-    if text(target, "id") != Some(id)
-        || flag(target, "sold")
-        || !matches!(text(target, "kind"), Some("chess" | "item"))
-    {
-        return Err("stale or unavailable target".into());
-    }
-    if op == "buy"
-        && (int(target, "price") != Some(price)
-            || reward.is_object()
-            || flag(shop, "rewardPending"))
-    {
-        return Err("stale price or outstanding reward".into());
-    }
     if ["hand", "temp", "board"]
         .iter()
         .flat_map(|k| list(own, k))
@@ -363,7 +420,7 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
                 && (!p["uid"]
                     .as_u64()
                     .is_some_and(|n| (1..=1_000_000_000).contains(&n))
-                    || list(p, "items").len() != list(p, "itemUids").len())
+                    || (!shop_action && list(p, "items").len() != list(p, "itemUids").len()))
         })
     {
         return Ok(uncertain(
@@ -375,16 +432,30 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     // Full-chain compatibility is required only for opening a simulation.
     let (mut g, _) = seat(sh, req)?;
     if let Err(reason) = g.validate_trade_buffs() {
-        return Ok(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
+        return Ok(uncertain(
+            &reason,
+            &["hand", "temp", "board", "shop", "funds"],
+        ));
     }
     g.live.as_mut().unwrap().projecting = true;
-    restore_ids(&mut g, own)?;
+    restore_ids(&mut g, own, shop_action)?;
     if g.bond_choice.as_ref().is_some_and(|v| v.1.is_none()) {
         return Ok(uncertain("bond choice unresolved", &["bonds"]));
     }
     let stats = &req["stats"];
+    if session
+        && text(g.command_skill().unwrap_or(&Value::Null), "unlockType")
+            == Some("band_skill_load_by_coin_cost")
+        && num(stats, "gold").is_none()
+        && matches!(op, "buy" | "upgrade" | "refresh")
+    {
+        return Ok(uncertain("missing cumulative spend", &["stats.gold"]));
+    }
     if let Some(partial) = restore_counters(&mut g, stats, op, target)? {
         return Ok(partial);
+    }
+    if session {
+        g.stats.gold = num(stats, "gold").unwrap_or(0.);
     }
     let before = holdings(&g);
     let funds = g.funds;
@@ -399,6 +470,24 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
         }
     }
     match op {
+        "refresh" => {
+            let cost = if g.shop.free_refreshes > 0 {
+                0.
+            } else {
+                g.d.refresh_price()
+            };
+            if num(a, "price").is_some_and(|p| p != cost) {
+                return Err("stale refresh quote".into());
+            }
+            g.refresh()?;
+        }
+        "freeze" => g.freeze()?,
+        "upgrade" => {
+            if num(a, "price").is_some_and(|p| p != upgrade_price) {
+                return Err("stale upgrade quote".into());
+            }
+            g.level_up()?;
+        }
         "sell" => {
             if a["uid"] != target["uid"] {
                 return Err("stale sale uid".into());
@@ -434,13 +523,56 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     }
     // A trade can unlock a different command.
     if let Err(reason) = g.validate_trade_buffs() {
-        return Ok(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
+        return Ok(uncertain(
+            &reason,
+            &["hand", "temp", "board", "shop", "funds"],
+        ));
+    }
+    if g.live.unwrap().unknown_chess {
+        let mut result = uncertain(
+            "random operator grant",
+            &[
+                "slots",
+                "hand",
+                "temp",
+                "board",
+                "rewardOffer",
+                "freeRefreshes",
+                "funds",
+                "bonds",
+                "upgradePrice",
+                "uidBase",
+                "stats",
+            ],
+        );
+        result["patch"] = json!({"frozen":false,"refreshCost": if int(shop,"freeRefreshes").unwrap_or(0)>0 {0} else {g.d.refresh_price() as i64}});
+        return Ok(result);
     }
     if streams(&g) != rng {
         let mut result = uncertain(
             "random grant or hidden pool",
             &["hand", "temp", "board", "funds", "shop"],
         );
+        if session {
+            result["observe"] = json!([
+                "hand",
+                "temp",
+                "board",
+                "funds",
+                "slots",
+                "freeRefreshes",
+                "rewardOffer",
+                "upgradePrice",
+                "bonds",
+                "command"
+            ]);
+            if op == "refresh" {
+                result["patch"]["frozen"] = json!(false);
+            }
+            if op == "upgrade" {
+                result["patch"]["level"] = json!(g.shop.level);
+            }
+        }
         if op == "buy" {
             result["patch"]["soldSlot"] = json!(slot);
         }
@@ -452,15 +584,116 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
         }
         return Ok(result);
     }
-    describe(
+    if shop_action
+        && before != holdings(&g)
+        && ["hand", "board", "temp"]
+            .iter()
+            .flat_map(|k| list(own, k))
+            .any(|p| list(p, "items").len() != list(p, "itemUids").len())
+    {
+        return Ok(uncertain(
+            "equipment identity needed by shop effect",
+            &["hand", "board", "temp"],
+        ));
+    }
+    let mut result = describe(
         &g,
         before,
         funds,
         stats,
         op,
         slot,
-        g.shop.slots != expected_shop || g.shop.upgrade_price != upgrade_price,
-    )
+        if session {
+            !shop_action && g.shop.slots != expected_shop
+        } else {
+            g.shop.slots != expected_shop || g.shop.upgrade_price != upgrade_price
+        },
+    )?;
+    if session {
+        // The device can reorder existing cards when the shop expands.
+        // A simulation slot index is then unsafe for the next device input.
+        let observe_slots = match op {
+            "refresh" => Some("refresh draw"),
+            "upgrade" if g.shop.slots.len() != expected_shop.len() => Some("shop layout changed"),
+            _ => None,
+        };
+        let patch = &mut result["patch"];
+        if !own["uidBase"].is_u64() {
+            patch.as_object_mut().unwrap().remove("uidBase");
+        }
+        if op == "upgrade"
+            || (shop["upgradePrice"].is_number() && upgrade_price != g.shop.upgrade_price)
+        {
+            patch["upgradePrice"] = json!(g.shop.upgrade_price as i64);
+        }
+        if shop_action {
+            patch["level"] = json!(g.shop.level);
+            patch["frozen"] = json!(g.shop.frozen);
+            if observe_slots.is_none() {
+                let slots: Vec<_> = g
+                    .shop
+                    .slots
+                    .iter()
+                    .map(|s| {
+                        let x = s.as_ref()?;
+                        let id = if x.kind == Kind::Chess {
+                            &g.d.ch(x.id).id
+                        } else {
+                            &g.d.it(x.id).id
+                        };
+                        Some(
+                            json!({"kind":x.kind.as_str(),"id":id,"price":x.base_price as i64,
+                        "sold":x.sold,"frozen":x.frozen}),
+                        )
+                    })
+                    .collect();
+                patch["slots"] = json!(slots);
+            }
+        }
+        if patch.get("stats").is_some() {
+            if let Some(effect) = g
+                .command
+                .as_ref()
+                .and_then(|c| c.current_effect_id.as_deref())
+            {
+                if text(&own["command"], "effectId") != Some(effect) {
+                    patch["command"] = json!({"effectId":effect});
+                }
+            }
+            patch["stats"]["gold"] = json!(g.stats.gold as i64);
+            patch["stats"]
+                .as_object_mut()
+                .unwrap()
+                .retain(|k, _| stats.get(k).is_some_and(|v| !v.is_null()));
+            let bonds: Vec<_> = g
+                .bonds
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    let v = b.as_ref()?;
+                    Some(
+                        json!({"bondId":g.d.bond(i as u8).id,"count":v.count,"layers":v.layers,
+                    "tier":v.tier,"active":v.active}),
+                    )
+                })
+                .collect();
+            patch["bonds"] = json!(bonds);
+        }
+        if let Some(reason) = observe_slots {
+            result["observe"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("slots"));
+            result["status"] = json!("partial");
+            result["reason"] = json!(format!(
+                "{reason}{}",
+                text(&result, "reason")
+                    .map(|r| format!(", {r}"))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+    Ok(result)
 }
 
 pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {

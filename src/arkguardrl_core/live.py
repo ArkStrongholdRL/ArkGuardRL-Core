@@ -60,6 +60,14 @@ class LiveEngine:
     def _ask(self, call, request, *args):
         return json.loads(getattr(self._live, call)(json.dumps(request), *args))
 
+    def session(self, state, *, version, stats=None, opening=False):
+        """Start one match. Only set opening before the first action of round one."""
+        return LiveSession(self, dict(state=state, stats=stats or {}, version=version, opening=opening))
+
+    def restore_session(self, checkpoint):
+        """Restore a session saved with the same mode, schema and game data."""
+        return LiveSession(self, dict(save=checkpoint))
+
     def transaction(self, state, action, *, version, stats=None):
         """Project one buy, sell or free reward from a ScreenState. No input or network is invoked.
 
@@ -118,3 +126,37 @@ class LiveEngine:
     def squad(self, picks):
         """The records of 自选 operators in their slots and as elites, {id: record}. picks: {slot id: {charId, skillIndex}}."""
         return self._ask('squad', picks)
+
+
+class LiveSession:
+    """A Rust-owned match on the existing LiveEngine. See docs/commander.md."""
+
+    def __init__(self, engine, request):
+        self._engine = engine
+        self._session = engine._live.session(json.dumps(request))
+
+    def _request(self, method, **kwargs):
+        return json.loads(self._session.request(json.dumps(dict(method=method, **kwargs))))
+
+    def issue(self, seq, action):
+        """Record a device input once. An applied result is provisional."""
+        return self._request('issue', seq=seq, action=action)
+
+    def observe(self, frame, state, *, stats=None, confirm=False, missed=None, round_start=False, rack=None):
+        """Merge a normal frame. Confirm the pending batch only when its effects are known."""
+        options = {} if stats is None else dict(stats=stats)
+        return self._request('observe', frame=frame, state=state, confirm=confirm,
+                             missed=missed, round_start=round_start, rack=rack, **options)
+
+    def view(self):
+        """Return detached state, stats, pending sequences and unknown fields."""
+        return self._request('view')
+
+    def save(self):
+        """Return a JSON-compatible checkpoint including unconfirmed actions."""
+        return self._request('save')
+
+    def inputs(self, phase, **options):
+        view = self.view()
+        options.setdefault('stats', view['stats'])
+        return self._engine.inputs(view['state'], phase, **options)

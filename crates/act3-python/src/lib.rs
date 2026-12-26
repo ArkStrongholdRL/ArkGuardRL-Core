@@ -401,8 +401,26 @@ impl Act3Live {
     }
 }
 
+#[pyclass]
+struct Act3Session {
+    sh: &'static Shared,
+    session: stronghold_rs::live::Session,
+}
+
+#[pymethods]
+impl Act3Session {
+    fn request(&mut self, request: &str) -> PyResult<String> {
+        let req = serde_json::from_str(request).map_err(bad)?;
+        self.session.request(self.sh, &req).map(|v| v.to_string()).map_err(PyRuntimeError::new_err)
+    }
+}
+
 #[pymethods]
 impl Act3Live {
+    fn session(&self, py: Python<'_>, request: &str) -> PyResult<Act3Session> {
+        let session = self.compute(py, request, stronghold_rs::live::Session::open)?;
+        Ok(Act3Session { sh: self.sh, session })
+    }
     /// `mode`: the game mode, mode_single_* or mode_multi_*
     #[new]
     #[pyo3(signature = (mode=SOLO))]

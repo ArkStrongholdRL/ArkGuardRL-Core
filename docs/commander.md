@@ -115,3 +115,31 @@ AFTER=/path/to/candidate/bin/python
 返回的 `status` 为 `exact`、`partial` 或 `rejected`。只消费 `patch` 中存在的字段。持仓按变动的整行替换，`fundsDelta` 仅供解释，禁止再加到返回的余额上。`rewards` 表示队首是否消耗及新增奖励，不填充未展示的卡牌。随机抽取、缺失计数和合成位置不唯一时，查看 `reason`、`observe` 及可选的 `rackSlots`、`boardSlots`。未返回的待观察行不能当作未变化。推演成功不证明输入已生效，调用方应在下一次正常观察时校准。
 
 换货影响商店时，`observe` 包含 `shop`，调用方须丢弃旧货架缓存。随机赠装可能参与合成时，穿戴装备的区域也会列为待观察，结果不返回依赖抽取结果的持仓、UID、合成和奖励计数。
+
+## 实局连续推演
+
+每局通过同一个 `LiveEngine` 创建独立 Rust 会话。会话持有 ScreenState、计数和待确认动作，每次从工作状态构造临时规则对象。模型和布阵继续使用这台引擎，无需加载训练环境。设备输入和识别仍由 Harness 负责。
+
+```python
+session = engine.session(screen, version="act3autochess@V3_1_2", opening=True)
+# Harness 已发出刷新。seq 是这笔输入的持久序号，重试传同一个值。
+result = session.issue(1, {"op": "refresh", "price": 1})
+if result.get("applied"):
+    checkpoint = session.save()  # 随 Harness 断点一起原子保存
+    session = engine.restore_session(checkpoint)
+    # 从正常流程的下一帧读取，示例假设已看到刷新生效
+    report = session.observe(1, {"self": {"shop": {"slots": visible_slots}}}, confirm=True)
+    view = session.view()
+    if not report["divergence"] and not view["needs"]:
+        arrays, actions = session.inputs("econ")
+        placement_input = engine.placement(view["state"])
+```
+
+- 仅开局第一笔输入前设置 `opening=True`，初始化 UID 分配进度和计数。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。缺失的历史不会写成零，`stats.gold` 为累计花费。正刷新价可确定免费次数为零，零价不能确定剩余次数。
+- `buy`、`sell`、`reward` 沿用单笔格式。另有 `refresh`、`freeze`（切换）、`upgrade`，刷新和升级可传整数报价。序号从 1 递增，只有 `applied=True` 消耗序号。重复序号返回 `duplicate`。未应用时先看 `reason` 和 `observe`，若设备已经执行，用后续实测状态重建，不得重发输入或把旧状态当成已校准。
+- `partial` 可能已应用。只读取 `view()` 的当前值，禁止再叠加 patch。`needs` 用 JSON Pointer 标明不可依赖的字段或槽位。刷新后新商品和升级扩容后的槽位顺序待观察，`rewardQueue` 记录已推演出的奖励，`rewardOffer` 由实际展示补入。出现单格赠装时可用 `session.observe(frame, {"self": {"uidBase": high}}, rack={4: item})` 只补装备格和分配进度。推理前检查所需字段，未知区域不能按空格解释。
+- 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。若看到冲突，会话撤回首个相关动作及后续预测，再合入实测值。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
+- 进入下一回合前需结清待确认动作。传 `{"match": {"round": n}, "self": ...}`，明确处于紧邻回合开始时加 `round_start=True` 重置回合计数。跨回合保留持仓、累计花费和技能计数。结算收入、商店与外部部署结果通过观察更新。
+- `save()` 返回可 JSON 序列化的 schema 1 存档，包含模式、数据版本、当前视图、序号、帧号、UID 上界和未确认动作的前态。仅恢复同模式、同版本、同 schema 的可信存档。每局独立保存，加载不重放输入。
+
+单独进程设置 `ACT3_LIVE_DATA` 指向含实局表的 V3_1_2 数据包，运行 `python tests/test_live_session.py`。离线审计使用 `python tools/live_replay.py DATA *-trajectory.jsonl`，输入为从首回合开始的完整 Harness 轨迹。工具分别统计单笔快照、连续交易和商店动作，比较实际回执与预测字段，另列下一次快照校准冲突。快照可能含 Harness 自身维护的状态，不能作为独立实机准确率。

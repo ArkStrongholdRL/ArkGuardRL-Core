@@ -678,6 +678,11 @@ impl<'d> Game<'d> {
         if self.grant_free_refresh(0.0) > 0 { return; }
         let p = self.bond_buff(b, "bond_refresh_shop_next_free").unwrap_or_default();
         let chance = 0f64.max(1f64.min(bnum_n(p.get("baseprob"), 0.0) + bnum_n(p.get("prob"), 0.0) * self.layers_of(b)));
+        if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+            if chance >= 1.0 { self.grant_free_refresh(1.0); }
+            else if chance > 0.0 { view.unknown_refresh = true; }
+            return;
+        }
         if self.rng_meta.next() < chance { self.grant_free_refresh(1.0); }
     }
     fn skillful_refresh(&mut self, b: BId, ev: &mut Ev) {
