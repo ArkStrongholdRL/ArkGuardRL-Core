@@ -2,7 +2,6 @@
 use super::*;
 
 const VERSION: &str = "act3autochess@V3_1_2";
-const SOLO: &str = "mode_single_20";
 
 fn uncertain(reason: &str, observe: &[&str]) -> Value {
     json!({"status":"partial","reason":reason,"observe":observe,"patch":{}})
@@ -306,8 +305,9 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     let id = text(a, "id").ok_or("missing target id")?;
     let price = int(a, "price").filter(|x| *x >= 0).ok_or("invalid price")?;
     let slot = a["slot"].as_u64().ok_or("missing slot")? as usize;
-    if sh.d.mode_id != SOLO
-        || text(&state["config"], "modeId").is_some_and(|s| s != SOLO)
+    let mode = sh.d.mode_id.as_str();
+    if !sh.d.config["modes"][mode].is_object()
+        || text(&state["config"], "modeId").is_some_and(|s| s != mode)
         || text(req, "version") != Some(VERSION)
         || text(&sh.d.config["version"], "id") != Some(VERSION)
     {
@@ -328,14 +328,6 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
             "incomplete seat",
             &["hand", "temp", "board", "shop", "funds"],
         ));
-    }
-    if let Some(band) = text(own, "bandId") {
-        if let Err(reason) = sh.d.validate_band(band) {
-            return Ok(uncertain(
-                &reason,
-                &["hand", "temp", "board", "shop", "funds"],
-            ));
-        }
     }
     let reward = &shop["rewardOffer"];
     let row = if op == "sell" {
@@ -379,7 +371,12 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
             &["hand", "temp", "board"],
         ));
     }
+    // seat validates the mode-legal identity and restores the current command.
+    // Full-chain compatibility is required only for opening a simulation.
     let (mut g, _) = seat(sh, req)?;
+    if let Err(reason) = g.validate_trade_buffs() {
+        return Ok(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
+    }
     g.live.as_mut().unwrap().projecting = true;
     restore_ids(&mut g, own)?;
     if g.bond_choice.as_ref().is_some_and(|v| v.1.is_none()) {
@@ -435,6 +432,10 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
         }
         _ => g.buy(slot)?,
     }
+    // A trade can unlock a different command.
+    if let Err(reason) = g.validate_trade_buffs() {
+        return Ok(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
+    }
     if streams(&g) != rng {
         let mut result = uncertain(
             "random grant or hidden pool",
@@ -470,7 +471,7 @@ pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {
 
 #[test]
 fn sargon_discount_alone_invalidates_shop() {
-    let sh = Shared::load_mode(None, SOLO);
+    let sh = Shared::load_mode(None, "mode_single_20");
     let id = "chess_char_1_02_a";
     let mut req = json!({
         "version": VERSION,

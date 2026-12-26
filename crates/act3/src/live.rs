@@ -676,6 +676,27 @@ mod tests {
         assert!(!decision(&sh, &req).unwrap().cands.is_empty());
         assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
 
+        let id = "chess_char_1_02_a";
+        req["version"] = json!("act3autochess@V3_1_2");
+        req["state"]["config"] = json!({"modeId": "mode_multi_abyss"});
+        req["state"]["self"]["hand"] = json!(vec![Value::Null; HAND_SIZE]);
+        req["state"]["self"]["temp"] = json!(vec![Value::Null; TEMP_SIZE]);
+        req["state"]["self"]["shop"] = json!({"level": 1, "freeRefreshes": 0,
+            "slots": [{"kind": "chess", "id": id, "price": 2}]});
+        req["action"] = json!({"op": "buy", "slot": 0, "id": id, "price": 2});
+        req["stats"] = json!({"counters": {}, "extra": {}});
+        let purchase = transaction(&sh, &req).unwrap();
+        assert_eq!(purchase["status"], "exact", "{purchase}");
+        assert_eq!(purchase["patch"]["funds"], 1);
+        assert_eq!(purchase["patch"]["soldSlot"], 0);
+        assert!(list(&purchase["patch"], "hand").iter().any(|p| p["id"] == id));
+
+        req["state"]["config"]["modeId"] = json!("mode_single_20");
+        let mismatch = transaction(&sh, &req).unwrap();
+        assert_eq!(mismatch["status"], "rejected", "{mismatch}");
+        assert_eq!(mismatch["patch"], json!({}));
+        req["state"]["config"]["modeId"] = json!("mode_multi_abyss");
+
         req["state"]["self"]["bandId"] = json!("missing_band");
         assert!(weakest(&sh, &req).unwrap_err().contains("unknown band"));
     }

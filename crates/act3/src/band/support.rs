@@ -170,6 +170,27 @@ fn validate_skill(
     Ok(())
 }
 
+fn unported_action(row: &Value, key: &str) -> bool {
+    st(row, "type") == Some("ACTIVE") && key == "skill_drop_hp_to_low_gain_coin"
+}
+
+// An explicit command cannot be invoked by buying, selling or taking a reward.
+// Unknown buffs could carry transaction passives, so fail closed on those.
+impl crate::game::Game<'_> {
+    pub(crate) fn validate_trade_buffs(&self) -> Result<(), String> {
+        let Some(row) = self.band_meta_row() else {
+            return Ok(());
+        };
+        for buff in row["buffs"].as_array().ok_or("missing buffs array")? {
+            let key = st(buff, "key").ok_or("missing buff key")?;
+            if rule(buff).is_none() && !unported_action(row, key) {
+                return Err(format!("unsupported transaction buff {key}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn validate_buffs(
     d: &Data,
     id: &str,
@@ -189,7 +210,7 @@ fn validate_buffs(
         // alivePlayers() contains no other seat. No PvP handler is required
         // for this particular draft-only outcome.
         if skill
-            && key == "skill_drop_hp_to_low_gain_coin"
+            && unported_action(row, key)
             && d.is_solo()
             && !d.band_allowed(id)
             && st(row, "targetType") == Some("NO_TARGET")
