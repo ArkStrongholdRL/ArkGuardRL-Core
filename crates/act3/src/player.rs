@@ -373,12 +373,19 @@ impl<'d> Game<'d> {
         let elite_uid = elite.uid;
         for (i, (p, _)) in pieces.iter_mut().enumerate() { if consumed[i].0.is_some() { p.merged_into = Some(elite_uid); } }
         // deployed copies whose tile is now free
-        let deployed: Vec<(Key, Dir)> = pieces.iter().filter_map(|(p, k)| k.filter(|k| !self.board.has(*k)).map(|k| (k, p.dir.unwrap_or(Dir::Right)))).collect();
-        // mergeTile: left board column first, top to bottom within a column
-        let mut sorted = deployed.clone();
-        sorted.sort_by(|a, b| a.0 .1.cmp(&b.0 .1).then(b.0 .0.cmp(&a.0 .0)));
-        let tile = sorted.into_iter().find(|(k, _)| in_field(k.0, k.1) && self.legal(&elite, k.0, k.1, None));
-        let where_ = if let Some((k, d)) = tile { elite.dir = Some(d); self.board.set(k, elite); "board" } else { self.stow(elite, true, None).unwrap_or("temp") };
+        let projecting = self.live.is_some_and(|v| v.projecting);
+        let mut deployed: Vec<_> = pieces.iter().filter_map(|(p, k)| {
+            k.filter(|k| !self.board.has(*k)).map(|k| (k, p.dir))
+        }).collect();
+        // Keep the reference order internally. The live projection withholds
+        // the destination if more than one occupied tile could survive.
+        deployed.sort_by_key(|(k, _)| (k.1, std::cmp::Reverse(k.0)));
+        let tile = deployed.into_iter().find(|(k, _)| in_field(k.0, k.1) && self.legal(&elite, k.0, k.1, None));
+        let where_ = if let Some((k, dir)) = tile {
+            elite.dir = if projecting { dir } else { dir.or(Some(Dir::Right)) };
+            self.board.set(k, elite);
+            "board"
+        } else { self.stow(elite, true, None).unwrap_or("temp") };
         for it in items { self.stow(it, true, None); }
         self.check_item_merges(false);
         if where_ == "board" { self.grant_tokens_for(elite_uid); }
@@ -408,6 +415,12 @@ impl<'d> Game<'d> {
     fn push_reward_offer_js(&mut self, source: &str, tier: Option<i64>, ids: Option<Vec<CId>>, label: Option<String>, picks: Option<i64>) -> bool {
         let (count, tier_offset, max_tier, price) = self.d.reward_offer();
         let t = tier.unwrap_or_else(|| (self.shop.level + tier_offset).min(max_tier));
+        if ids.is_none() && self.live.is_some_and(|v| v.projecting) {
+            // The queue entry is known. Never fabricate its cards or advance the game RNG.
+            self.offers.push(Offer { tier: Some(t), source: source.into(), label, slots: vec![],
+                picks, taken: 0, due: self.temp_due_now() });
+            return true;
+        }
         let list: Vec<CId> = match ids {
             Some(ids) => { let mut v: Vec<CId> = vec![]; for id in ids { if !v.contains(&id) && !self.chess_excluded(id) { v.push(id); } } v }
             None => {

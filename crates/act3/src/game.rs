@@ -79,7 +79,7 @@ pub struct Piece {
     pub merged_into: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
     pub kind: Kind, // chess | item
     pub id: u16,
@@ -184,6 +184,12 @@ impl Board {
 /// what the screen settles for a live seat, where a simulated match would derive it
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LiveView {
+    /// A real trade cannot know the next random draw.
+    pub projecting: bool,
+    /// Random equipment is resolved by the reader, never by the simulator's seed.
+    pub unknown_items: usize,
+    /// A bond reached a payout tier without an observed paid-through counter.
+    pub unknown_payout: bool,
     /// the seat plays the right half of the leader field
     pub right_half: bool,
     /// the round's enemy (HP, speed) multipliers, when the caller knows better than the mode table

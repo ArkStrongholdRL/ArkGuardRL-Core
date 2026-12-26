@@ -6,6 +6,9 @@
 //! "fielded": [uid], "benched": [uid], "exclude": [item id prefix], "enemyScale": [hp, speed, atk?, attack speed bonus?]}. `state` is the harness's
 //! ScreenState: {"match": {round, stageId, bossId, hiddenBossId, disabledBonds, bondChoice, factions, sp}, "self": {lp, funds,
 //! bandId, command, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
+mod transaction;
+pub use transaction::transaction;
+
 use crate::data::Data;
 use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
@@ -266,7 +269,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.loadout.sort_by_key(|x| x.0);
     let scale = |i: usize| req.get("enemyScale").and_then(|x| Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)));
     g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
-        enemy_scale: scale(0), enemy_attack: scale(2) });
+        enemy_scale: scale(0), enemy_attack: scale(2), ..Default::default() });
     // ---- match
     g.round = int(m, "round").ok_or("match.round")?;
     g.phase = Phase::Prep;
@@ -428,6 +431,12 @@ fn tiles_of(own: &Value) -> Vec<Key> {
 /// a decision as the net reads it, and the action each candidate stands for
 pub struct Decision { pub tok: Toks, pub cands: Vec<Cand>, pub acts: Vec<Value> }
 
+fn offer_slots(d: &Data, reward: &Value) -> Res<Vec<OfferSlot>> {
+    let sold = OfferSlot { kind: Kind::Chess, id: 0, price: 0.0, sold: true };
+    list(reward, "slots").iter().map(|s| if s.is_null() { Ok(sold.clone()) } else {
+            kind_id(d, s).map(|(kind, id)| OfferSlot { kind, id, price: 0.0, sold: flag(s, "sold") }) }).collect()
+}
+
 pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
     let _view = ViewGuard::new();
     let (mut g, _) = seat(sh, req)?;
@@ -440,9 +449,7 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
     let reward = own.get("shop").and_then(|s| s.get("rewardOffer")).unwrap_or(&null);
     if phase == "diy" { g.lp = g.d.start_lp(g.band_id.as_deref().unwrap_or(crate::env::DEFAULT_BAND)) as f64; }
     if phase == "offer" {
-        let sold = OfferSlot { kind: Kind::Chess, id: 0, price: 0.0, sold: true };
-        let slots = list(reward, "slots").iter().map(|s| if s.is_null() { Ok(sold.clone()) } else {
-            kind_id(g.d, s).map(|(kind, id)| OfferSlot { kind, id, price: 0.0, sold: flag(s, "sold") }) }).collect::<Res<Vec<_>>>()?;
+        let slots = offer_slots(g.d, reward)?;
         g.offers = vec![Offer { tier: None, source: "live".into(), label: None, slots, picks: None, taken: 0, due: i64::MAX }];
     }
     let ctx = g.cctx(&sh.tabs);
