@@ -2,7 +2,6 @@
 use super::*;
 
 const VERSION: &str = "act3autochess@V3_1_2";
-const SOLO: &str = "mode_single_20";
 
 fn uncertain(reason: &str, observe: &[&str]) -> Value {
     json!({"status":"partial","reason":reason,"observe":observe,"patch":{}})
@@ -306,8 +305,9 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     let id = text(a, "id").ok_or("missing target id")?;
     let price = int(a, "price").filter(|x| *x >= 0).ok_or("invalid price")?;
     let slot = a["slot"].as_u64().ok_or("missing slot")? as usize;
-    if sh.d.mode_id != SOLO
-        || text(&state["config"], "modeId").is_some_and(|s| s != SOLO)
+    let mode = sh.d.mode_id.as_str();
+    if !sh.d.config["modes"][mode].is_object()
+        || text(&state["config"], "modeId").is_some_and(|s| s != mode)
         || text(req, "version") != Some(VERSION)
         || text(&sh.d.config["version"], "id") != Some(VERSION)
     {
@@ -470,7 +470,7 @@ pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {
 
 #[test]
 fn sargon_discount_alone_invalidates_shop() {
-    let sh = Shared::load_mode(None, SOLO);
+    let sh = Shared::load_mode(None, "mode_single_20");
     let id = "chess_char_1_02_a";
     let mut req = json!({
         "version": VERSION,
