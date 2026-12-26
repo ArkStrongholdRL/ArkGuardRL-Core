@@ -186,7 +186,14 @@ impl View {
         let patch = &result["patch"];
         let own = &mut self.state["self"];
         for key in [
-            "hand", "temp", "board", "funds", "uidBase", "bonds", "command",
+            "hand",
+            "temp",
+            "board",
+            "funds",
+            "uidBase",
+            "bonds",
+            "command",
+            "tacticUpgrades",
         ] {
             if let Some(v) = patch.get(key) {
                 own[key] = v.clone();
@@ -339,10 +346,20 @@ impl Session {
     pub fn request(&mut self, sh: &Shared, req: &Value) -> Res<Value> {
         match text(req, "method") {
             Some("save") => serde_json::to_value(&*self).map_err(|e| e.to_string()),
-            Some("view") => Ok(
-                json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
-                "seq":self.seq,"frame":self.frame,"pending":self.pending.iter().map(|p|p.seq).collect::<Vec<_>>()}),
-            ),
+            Some("view") => {
+                let areas: Vec<_> = AREAS
+                    .into_iter()
+                    .filter(|k| {
+                        self.pending
+                            .iter()
+                            .any(|p| p.before.state["self"][*k] != self.current.state["self"][*k])
+                    })
+                    .collect();
+                Ok(
+                    json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
+                "seq":self.seq,"frame":self.frame,"pendingAreas":areas,"highWater":self.high_water,"pending":self.pending.iter().map(|p|p.seq).collect::<Vec<_>>()}),
+                )
+            }
             Some("issue") => self.issue(sh, req),
             Some("observe") => self.observe(sh, req),
             _ => Err("unknown session request".into()),
@@ -364,7 +381,7 @@ impl Session {
         let op = text(a, "op").ok_or("missing op")?;
         if !matches!(
             op,
-            "buy" | "sell" | "reward" | "refresh" | "upgrade" | "freeze"
+            "buy" | "sell" | "reward" | "refresh" | "upgrade" | "freeze" | "gain"
         ) {
             return Err("unsupported action".into());
         }
@@ -383,20 +400,77 @@ impl Session {
             result["applied"] = json!(false);
             return Ok(result);
         }
+        if op == "gain" && text(a, "source") == Some("prep") && result["status"] != "exact" {
+            // A scheduled batch is optional. The reader can still resolve it
+            // normally, but must never apply half of it and then read it again.
+            result["applied"] = json!(false);
+            result["patch"] = json!({});
+            return Ok(result);
+        }
         let mut next = self.current.clone();
         next.apply(sh, &result);
+        if op == "gain" {
+            // The grant has already happened on the frame supplying the
+            // balance. No device input or additional spending took place.
+            next.state["self"]["funds"] = self.current.state["self"]["funds"].clone();
+            result["patch"]
+                .as_object_mut()
+                .unwrap()
+                .remove("fundsDelta");
+            result["patch"].as_object_mut().unwrap().remove("funds");
+            if let Some(n) = self.current.stats.get("steps") {
+                next.stats["steps"] = n.clone();
+            }
+        }
         let mut high = self.high_water;
+        if let Some(uid) = result["allocatedThrough"].as_u64() {
+            high = high.max(uid);
+        }
         next.normalize(&mut high)?;
         self.high_water = high;
-        self.pending.push(Pending {
-            seq,
-            action: a.clone(),
-            before: std::mem::replace(&mut self.current, next),
-        });
+        let before = std::mem::replace(&mut self.current, next);
+        if op != "gain" {
+            self.pending.push(Pending {
+                seq,
+                action: a.clone(),
+                before,
+            });
+        }
         self.seq = seq;
         result["applied"] = json!(true);
         result["seq"] = json!(seq);
         Ok(result)
+    }
+
+    // An unread card is not a sold card. Carry its position through the
+    // expansion, then compare every other cell, including the new empty one.
+    fn expansion_matches(&self, expected: &Value, actual: &Value) -> bool {
+        let Some(last) = self
+            .pending
+            .last()
+            .filter(|p| text(&p.action, "op") == Some("upgrade"))
+        else {
+            return false;
+        };
+        let old = list(&last.before.state["self"]["shop"], "slots");
+        let (Some(pred), Some(seen)) = (expected.as_array(), actual.as_array()) else {
+            return false;
+        };
+        if old.is_empty() || pred.len() != old.len() + 1 || seen.len() != pred.len() {
+            return false;
+        }
+        pred.iter().zip(seen).enumerate().all(|(i, (a, b))| {
+            if compatible(a, b) {
+                return true;
+            }
+            let src = if i == 0 { old.len() - 1 } else { i - 1 };
+            i < old.len()
+                && a.is_null()
+                && old[src].is_null()
+                && list(&last.before.state, "unread")
+                    .iter()
+                    .any(|path| path == &format!("self.shop.slots[{src}]"))
+        })
     }
 
     fn observe(&mut self, sh: &Shared, req: &Value) -> Res<Value> {
@@ -425,6 +499,33 @@ impl Session {
                 *row.get_mut(i).ok_or("invalid rack slot")? = item.clone();
             }
             observation["self"]["temp"] = json!(row);
+        }
+        // While a reward covers the paid shop, its empty row and unchecked
+        // freeze button are UI placeholders. They say nothing about that shop.
+        if let Some(shop) = observation
+            .pointer_mut("/self/shop")
+            .and_then(Value::as_object_mut)
+        {
+            if shop.get("rewardOffer").is_some_and(Value::is_object)
+                || ["rewardPhase", "rewardPending"]
+                    .iter()
+                    .any(|k| shop.get(*k) == Some(&Value::Bool(true)))
+            {
+                shop.remove("slots");
+                shop.remove("frozen");
+            }
+            if let Some(row) = shop.get_mut("slots").and_then(Value::as_array_mut) {
+                for card in row {
+                    if card["frozen"].is_null() {
+                        if let Some(fields) = card.as_object_mut() {
+                            fields.remove("frozen");
+                        }
+                    }
+                    if flag(card, "sold") && text(card, "id").is_none() {
+                        *card = Value::Null;
+                    }
+                }
+            }
         }
         let delta = &observation;
         let old_round = int(&self.current.state["match"], "round").unwrap();
@@ -470,7 +571,9 @@ impl Session {
                 if actual.is_null() && key != "rewardOffer" {
                     continue;
                 }
-                if compatible(expected, actual) {
+                if compatible(expected, actual)
+                    || (key == "slots" && self.expansion_matches(expected, actual))
+                {
                     continue;
                 }
                 // An observed prefix identifies the first unreflected input.
@@ -599,6 +702,20 @@ impl Session {
         }
         let mut high = self.high_water;
         next.normalize(&mut high)?;
+        // A full identified roster closes a random grant. The session owns
+        // the allocator, including IDs of pieces that have since disappeared.
+        // A takeover without allocation history still requires an explicit base.
+        if next.needs.contains_key("/self/uidBase")
+            && AREAS.iter().all(|area| delta["self"][area].is_array())
+            && list(&delta["self"], "hand").len() == HAND_SIZE
+            && list(&delta["self"], "temp").len() >= TEMP_SIZE
+            && AREAS
+                .iter()
+                .flat_map(|a| list(&next.state["self"], a))
+                .all(|p| list(p, "items").len() == list(p, "itemUids").len())
+        {
+            next.state["self"]["uidBase"] = json!(high);
+        }
         self.validate(sh, &next)?;
         next.needs.retain(|p, _| {
             if p.starts_with("/self/temp/") {

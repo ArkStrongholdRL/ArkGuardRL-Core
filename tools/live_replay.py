@@ -1,4 +1,4 @@
-"""Offline audit of Harness *-trajectory.jsonl. No device calls or local draws."""
+"""Offline audit of Harness decisions.jsonl and *-trajectory.jsonl. No device calls or local draws."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -32,13 +32,14 @@ def decode(name, receipt, own):
 
 
 def screen(state):
-    own = state['own']
+    own = state.get('self') or state['own']
     shop = own['shop']
     shop['slots'] = [s if s and s.get('id') and s.get('price') is not None else None
                      for s in shop.get('slots') or []]
     if (shop.get('refreshPrice') or 0) > 0:
         shop['freeRefreshes'] = 0
-    return {'match': state['public'], 'self': own, 'config': state['config']}
+    return {'match': state.get('match') or state['public'], 'self': own, 'config': state['config'],
+            'unread': state.get('unread', [])}
 
 
 class Audit:
@@ -46,6 +47,7 @@ class Audit:
         self.counts = defaultdict(Counter)
         self.times = defaultdict(list)
         self.first = {}
+        self.problems = []
 
     def measure(self, group, call, *args, **kwargs):
         start = perf_counter_ns()
@@ -57,29 +59,63 @@ class Audit:
     def replay(self, source, file):
         session = None
         seq = 0
+        attachments = {}
+        previous = None
+
+        def observe(line, snapshot):
+            report = session.observe(line * 2, snapshot, confirm=True, round_start=True)
+            if difference := report.get('divergence'):
+                field = difference['field']
+                self.counts['snapshot_conflicts'][field] += 1
+                self.first.setdefault('snapshot', [str(file), line, difference['seq'], field])
+                self.problems.append(dict(file=str(file), previous=previous, line=line, **difference))
+
         for line, raw in enumerate(file.read_text().splitlines(), 1):
             event = json.loads(raw)
-            if not event.get('action') or not event.get('state'):
+            result = event['result'] if isinstance(event.get('result'), dict) else {}
+            receipt = result.get('receipt', result)
+            if session and event.get('decision') == 'equip income doll' and receipt.get('sourceCleared'):
+                slot, after = receipt['itemSlot'], receipt['slotAfter']
+                if after['screenSlot'] == slot and after['status'] == 'empty':
+                    # Separate the pre-use balance from the verified post-use slot.
+                    observe(line, {'self': {'funds': receipt['before']['funds']}})
+                    session.observe(line * 2 + 1, {}, rack={slot: None})
+                    self.counts['observations']['cleared_rack'] += 1
+                continue
+            if not isinstance(event.get('action'), str) or not event.get('state'):
                 continue
             st = screen(event['state'])
             own = st['self']
-            receipt = event.get('result') or {}
-            receipt = receipt.get('receipt', receipt)
+            # Older logs omit itemUids on worn items. Recover only identities
+            # linked by an actual equipment receipt and the pre-layout rack.
+            for piece in own['board'] + own['hand']:
+                if not piece or not piece.get('items') or 'itemUids' in piece:
+                    continue
+                ids = [attachments.get((piece['uid'], item)) for item in piece['items']]
+                if None not in ids and len(set(ids)) == len(ids):
+                    piece['itemUids'] = ids
+            if event['action'] == 'end':
+                if session:
+                    observe(line, st)
+                    self.counts['observations']['before_layout'] += 1
+                rack = {p['uid']: p['id'] for p in own['temp'] if p}
+                for equip in result.get('equipment') or []:
+                    if equip.get('item') in rack and equip.get('target'):
+                        uid = equip['item']
+                        attachments[equip['target'], rack[uid]] = uid
+                continue
             action = decode(event['action'], receipt, own)
             if not action:
                 continue
+            if action['op'] == 'reward' and result.get('item') is not None:
+                action['sourceItemUid'] = result['item']
             if session is None:
                 data = source / 'data/stronghold-protocol/act3autochess-v3_1_2'
                 engine = LiveEngine(source, data, mode=st['config']['modeId'])
                 version = json.loads((data / 'config.json').read_text())['version']['id']
                 session = engine.session(st, version=version, opening=st['match']['round'] == 1)
             else:
-                # Reconcile the previous prediction against the next available snapshot.
-                frame = session.observe(line, st, confirm=True, round_start=True)
-                if frame['divergence']:
-                    field = frame['divergence']['field']
-                    self.counts['snapshot_conflicts'][field] += 1
-                    self.first.setdefault('snapshot', [file.name, line, frame['divergence']['seq'], field])
+                observe(line, st)
             trade = action['op'] in ('buy', 'sell', 'reward')
             if trade:
                 self.measure('transaction', engine.transaction, st, action, version=version)
@@ -87,8 +123,11 @@ class Audit:
             self.counts['actions'][action['op']] += 1
             if not result.get('applied'):
                 self.counts['unapplied'][result['reason']] += 1
+                self.problems.append(dict(file=str(file), line=line, action=action, reason=result['reason'],
+                                          missing=result.get('observe', [])))
                 continue
             seq += 1
+            previous = line
             after = receipt.get('after', {})
             current = session.view()['state']['self']
             for key in ('funds', 'level', 'frozen'):
@@ -110,5 +149,5 @@ if __name__ == '__main__':
     audit = Audit()
     for path in args.logs:
         audit.replay(args.source, path)
-    print(json.dumps(dict(counts=audit.counts, first=audit.first,
+    print(json.dumps(dict(counts=audit.counts, first=audit.first, problems=audit.problems,
                           median_ms={k: median(v) for k, v in audit.times.items()}), indent=2))

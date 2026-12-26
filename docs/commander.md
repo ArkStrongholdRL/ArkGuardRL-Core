@@ -136,10 +136,10 @@ if result.get("applied"):
 ```
 
 - 仅开局第一笔输入前设置 `opening=True`，初始化 UID 分配进度和计数。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。缺失的历史不会写成零，`stats.gold` 为累计花费。正刷新价可确定免费次数为零，零价不能确定剩余次数。
-- `buy`、`sell`、`reward` 沿用单笔格式。另有 `refresh`、`freeze`（切换）、`upgrade`，刷新和升级可传整数报价。序号从 1 递增，只有 `applied=True` 消耗序号。重复序号返回 `duplicate`。未应用时先看 `reason` 和 `observe`，若设备已经执行，用后续实测状态重建，不得重发输入或把旧状态当成已校准。
-- `partial` 可能已应用。只读取 `view()` 的当前值，禁止再叠加 patch。`needs` 用 JSON Pointer 标明不可依赖的字段或槽位。刷新后新商品和升级扩容后的槽位顺序待观察，`rewardQueue` 记录已推演出的奖励，`rewardOffer` 由实际展示补入。出现单格赠装时可用 `session.observe(frame, {"self": {"uidBase": high}}, rack={4: item})` 只补装备格和分配进度。推理前检查所需字段，未知区域不能按空格解释。
-- 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。若看到冲突，会话撤回首个相关动作及后续预测，再合入实测值。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
+- `buy`、`sell`、`reward` 沿用单笔格式。装备触发的领奖传 `sourceItemUid`，消耗干员时传 `consumeUid`。已识别的赠送用 `op="gain"` 和 `grants=[{"kind":"item","id":item_id,"slot":4}]` 应用一次，合成由 Core 处理，不计设备动作。另有 `refresh`、`freeze`（切换）、`upgrade`，刷新和升级可传整数报价。序号从 1 递增，只有 `applied=True` 消耗序号。重复序号返回 `duplicate`。未应用时先看 `reason` 和 `observe`，若设备已经执行，用后续实测状态重建，不得重发输入或把旧状态当成已校准。
+- `partial` 可能已应用。只读取 `view()` 的当前值，禁止再叠加 patch。`needs` 用 JSON Pointer 标明不可依赖的字段或槽位。刷新后新商品待观察。单装备商店扩一格时按原卡屏幕坐标映射动作索引，保留未读格标记，`rewardQueue` 记录已推演出的奖励，`rewardOffer` 由实际展示补入。出现单格赠装时可用 `session.observe(frame, {"self": {"uidBase": high}}, rack={4: item})` 只补装备格和分配进度。推理前检查所需字段，未知区域不能按空格解释。
+- 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。动作前可补入点击帧实际读到的字段，不能把缓存的模型输入整份写回。若看到冲突，会话撤回首个相关动作及后续预测，再合入实测值。奖励弹窗遮挡的付费槽位和冻结状态不参与校准。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
 - 进入下一回合前需结清待确认动作。传 `{"match": {"round": n}, "self": ...}`，明确处于紧邻回合开始时加 `round_start=True` 重置回合计数。跨回合保留持仓、累计花费和技能计数。结算收入、商店与外部部署结果通过观察更新。
 - `save()` 返回可 JSON 序列化的 schema 1 存档，包含模式、数据版本、当前视图、序号、帧号、UID 上界和未确认动作的前态。仅恢复同模式、同版本、同 schema 的可信存档。每局独立保存，加载不重放输入。
 
-单独进程设置 `ACT3_LIVE_DATA` 指向含实局表的 V3_1_2 数据包，运行 `python tests/test_live_session.py`。离线审计使用 `python tools/live_replay.py DATA *-trajectory.jsonl`，输入为从首回合开始的完整 Harness 轨迹。工具分别统计单笔快照、连续交易和商店动作，比较实际回执与预测字段，另列下一次快照校准冲突。快照可能含 Harness 自身维护的状态，不能作为独立实机准确率。
+单独进程设置 `ACT3_LIVE_DATA` 指向含实局表的 V3_1_2 数据包，运行 `python tests/test_live_session.py`。离线审计优先使用 `python tools/live_replay.py DATA game*/decisions.jsonl`，旧版 `*-trajectory.jsonl` 缺少部分装备回执，输入为从首回合开始的完整 Harness 轨迹。工具分别统计单笔快照、连续交易和商店动作，比较实际回执与预测字段，另列下一次快照校准冲突。快照可能含 Harness 自身维护的状态，不能作为独立实机准确率。

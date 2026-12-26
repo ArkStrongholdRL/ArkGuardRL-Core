@@ -2,6 +2,10 @@
 use super::*;
 
 pub(super) const VERSION: &str = "act3autochess@V3_1_2";
+const TACTICS: [(&str, &str); 2] = [
+    ("chess", "effect:builtin_next_buy_elite"),
+    ("item", "effect:builtin_next_buy_golden_item"),
+];
 
 fn uncertain(reason: &str, observe: &[&str]) -> Value {
     json!({"status":"partial","reason":reason,"observe":observe,"patch":{}})
@@ -38,12 +42,14 @@ fn holdings(g: &Game) -> Value {
             .map(|p| p.as_ref().map(|p| record(g.d, p)))
             .collect::<Vec<_>>()
     };
+    // The board map retains insertion order. ScreenState enumerates tiles
+    // in board order, including after a merge replaces an earlier piece.
     let board: Vec<_> = g
         .board
-        .v
-        .iter()
-        .map(|((r, c), p)| {
-            let mut v = record(g.d, p);
+        .order()
+        .into_iter()
+        .map(|(r, c)| {
+            let mut v = record(g.d, g.board.get((r, c)).unwrap());
             v["row"] = json!(r);
             v["col"] = json!(c);
             v
@@ -153,7 +159,7 @@ fn restore_counters(g: &mut Game, stats: &Value, op: &str, target: &Value) -> Re
             }
             Some("buy_bond_char_cnt_gain_equip") if op == "buy" => "counters",
             Some("gain_bond_cnt_shop_up_discount")
-                if matches!(op, "buy" | "reward" | "upgrade") =>
+                if matches!(op, "buy" | "reward" | "upgrade" | "gain") =>
             {
                 "counters"
             }
@@ -163,7 +169,7 @@ fn restore_counters(g: &mut Game, stats: &Value, op: &str, target: &Value) -> Re
                 | "promote_equip_extra_award"
                 | "buy_bond_char_gain_coin"
                 | "round_start_gain_coin_by_bond_char_chess_buy",
-            ) if matches!(op, "buy" | "sell" | "reward") => "extra",
+            ) if matches!(op, "buy" | "sell" | "reward" | "gain") => "extra",
             _ => continue,
         };
         if !stats[need].is_object() {
@@ -346,7 +352,8 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     let a = &req["action"];
     let op = text(a, "op").ok_or("missing op")?;
     let shop_action = session && matches!(op, "refresh" | "freeze" | "upgrade");
-    let (id, price, slot) = if shop_action {
+    let gain = session && op == "gain";
+    let (id, price, slot) = if shop_action || gain {
         ("", 0, 0)
     } else {
         let id = text(a, "id").ok_or("missing target id")?;
@@ -362,7 +369,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     {
         return Err("unsupported mode or data version".into());
     }
-    if !shop_action && !matches!(op, "buy" | "sell" | "reward") {
+    if !shop_action && !gain && !matches!(op, "buy" | "sell" | "reward") {
         return Err("unsupported action".into());
     }
     if !int(&state["match"], "round").is_some_and(|r| (1..=sh.d.last_round()).contains(&r))
@@ -382,7 +389,9 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     if shop_action && (reward.is_object() || flag(shop, "rewardPending")) {
         return Err("outstanding reward".into());
     }
-    let target = if shop_action {
+    let target = if gain {
+        list(a, "grants").first().ok_or("empty observed grant")?
+    } else if shop_action {
         &Value::Null
     } else {
         let row = if op == "sell" {
@@ -456,12 +465,19 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     }
     if session {
         g.stats.gold = num(stats, "gold").unwrap_or(0.);
+        for (kind, key) in TACTICS {
+            if let Some(n) = int(&own["tacticUpgrades"], kind).filter(|n| *n > 0) {
+                let effect = json!({"id":key,"key":key,"battle":false,"counter":n});
+                g.add_effect(effect.as_object().unwrap().clone());
+            }
+        }
     }
     let before = holdings(&g);
     let funds = g.funds;
     let rng = streams(&g);
     // soldSlot already describes the ordinary purchase. Detect every other
     // change, including a forced swap that needs no random draw.
+    let old_layout = g.shop.layout;
     let upgrade_price = g.shop.upgrade_price;
     let mut expected_shop = g.shop.slots.clone();
     if op == "buy" {
@@ -470,6 +486,43 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         }
     }
     match op {
+        "gain" => {
+            let grants = list(a, "grants");
+            let source = match text(a, "source") {
+                Some("prep") => "prep",
+                Some("choice") => "choice",
+                _ => return Err("unknown grant source".into()),
+            };
+            for grant in grants {
+                let (kind, id) = kind_id(g.d, grant)?;
+                let uid = match kind {
+                    Kind::Chess if grants.len() == 1 => g.acquire_chess(id, source, false, false),
+                    Kind::Item => g.acquire_item(id, source, false, false, false, true),
+                    _ => return Err("expected one operator or a batch of items".into()),
+                }
+                .ok_or("cannot apply observed grant")?;
+                if let Some(index) = grant.get("slot") {
+                    let slot = index.as_u64().ok_or("invalid grant slot")? as usize;
+                    let row = if kind == Kind::Item {
+                        &g.temp[..]
+                    } else {
+                        &g.hand[..]
+                    };
+                    let piece = row
+                        .get(slot)
+                        .and_then(Option::as_ref)
+                        .filter(|p| p.uid == uid)
+                        .ok_or("grant position differs")?;
+                    if kind == Kind::Item
+                        && grant["golden"]
+                            .as_bool()
+                            .is_some_and(|gold| g.d.it(piece.id).is_golden != gold)
+                    {
+                        return Err("grant variant differs".into());
+                    }
+                }
+            }
+        }
         "refresh" => {
             let cost = if g.shop.free_refreshes > 0 {
                 0.
@@ -493,7 +546,9 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
                 return Err("stale sale uid".into());
             }
             let uid = target["uid"].as_u64().unwrap() as u32;
-            if g.sell_price_of(g.piece(uid).ok_or("missing sale piece")?) != price as f64 {
+            if !(session && flag(a, "estimated"))
+                && g.sell_price_of(g.piece(uid).ok_or("missing sale piece")?) != price as f64
+            {
                 return Err("sale quote differs".into());
             }
             g.sell(uid)?;
@@ -517,6 +572,33 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
                 taken,
                 due: i64::MAX,
             });
+            // The source is consumed before the chosen recruit can merge
+            // and return worn equipment to the newly freed rack slot.
+            if let Some(uid) = a.get("sourceItemUid").filter(|_| session) {
+                let uid = uid
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("invalid reward source uid")?;
+                if !g
+                    .temp
+                    .iter()
+                    .take(TEMP_SIZE)
+                    .flatten()
+                    .any(|p| p.uid == uid && p.kind == Kind::Item)
+                    || !g.destroy_piece(uid)
+                {
+                    return Err("unavailable reward source".into());
+                }
+            }
+            if let Some(uid) = a.get("consumeUid").filter(|_| session) {
+                let uid = uid
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("invalid sacrifice uid")?;
+                if !g.piece(uid).is_some_and(|p| p.kind == Kind::Chess) || !g.destroy_piece(uid) {
+                    return Err("unavailable sacrifice target".into());
+                }
+            }
             g.pick_reward(slot)?;
         }
         _ => g.buy(slot)?,
@@ -545,10 +627,20 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
                 "stats",
             ],
         );
-        result["patch"] = json!({"frozen":false,"refreshCost": if int(shop,"freeRefreshes").unwrap_or(0)>0 {0} else {g.d.refresh_price() as i64}});
+        result["patch"] = if op == "sell" {
+            json!({"removedUid":a["uid"]})
+        } else {
+            json!({"frozen":false,"refreshCost": if int(shop,"freeRefreshes").unwrap_or(0)>0 {0} else {g.d.refresh_price() as i64}})
+        };
         return Ok(result);
     }
     if streams(&g) != rng {
+        if gain {
+            return Ok(uncertain(
+                "unresolved grant effects",
+                &["hand", "temp", "board"],
+            ));
+        }
         let mut result = uncertain(
             "random grant or hidden pool",
             &["hand", "temp", "board", "funds", "shop"],
@@ -596,6 +688,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
             &["hand", "board", "temp"],
         ));
     }
+    let allocated = g.uid_seq;
     let mut result = describe(
         &g,
         before,
@@ -610,13 +703,26 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         },
     )?;
     if session {
-        // The device can reorder existing cards when the shop expands.
-        // A simulation slot index is then unsafe for the next device input.
+        // Harness numbers chess first and equipment last. Expansion keeps
+        // existing cards at their screen coordinates. The new empty cell takes
+        // the old equipment index in screen order (last in Harness order).
+        let expanded = op == "upgrade" && g.shop.slots.len() != expected_shop.len();
+        let mapped = expanded
+            && old_layout == Some((expected_shop.len().saturating_sub(1), 1))
+            && g.shop.layout == Some((expected_shop.len(), 1))
+            && g.shop.slots.len() == expected_shop.len() + 1
+            && !expected_shop.is_empty()
+            && g.shop.slots[expected_shop.len() - 1].is_none();
         let observe_slots = match op {
             "refresh" => Some("refresh draw"),
-            "upgrade" if g.shop.slots.len() != expected_shop.len() => Some("shop layout changed"),
+            "upgrade" if expanded && !mapped => Some("unknown shop layout"),
             _ => None,
         };
+        // Even if a later draw is unknown, already allocated identities
+        // cannot be issued again while the reader resolves the draw.
+        if own["uidBase"].is_u64() {
+            result["allocatedThrough"] = json!(allocated);
+        }
         let patch = &mut result["patch"];
         if !own["uidBase"].is_u64() {
             patch.as_object_mut().unwrap().remove("uidBase");
@@ -630,7 +736,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
             patch["level"] = json!(g.shop.level);
             patch["frozen"] = json!(g.shop.frozen);
             if observe_slots.is_none() {
-                let slots: Vec<_> = g
+                let mut slots: Vec<_> = g
                     .shop
                     .slots
                     .iter()
@@ -647,6 +753,10 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
                         )
                     })
                     .collect();
+                if mapped {
+                    // [item, chess..., empty] in device action numbering.
+                    slots.rotate_right(1);
+                }
                 patch["slots"] = json!(slots);
             }
         }
@@ -658,6 +768,19 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
             {
                 if text(&own["command"], "effectId") != Some(effect) {
                     patch["command"] = json!({"effectId":effect});
+                }
+            }
+            if own["tacticUpgrades"].is_object() {
+                patch["tacticUpgrades"] = json!({});
+                for (kind, key) in TACTICS {
+                    if let Some(n) = g
+                        .effects
+                        .iter()
+                        .find(|e| e.get("id").and_then(Value::as_str) == Some(key))
+                        .and_then(|e| e.get("counter")?.as_f64())
+                    {
+                        patch["tacticUpgrades"][kind] = json!(n as i64);
+                    }
                 }
             }
             patch["stats"]["gold"] = json!(g.stats.gold as i64);

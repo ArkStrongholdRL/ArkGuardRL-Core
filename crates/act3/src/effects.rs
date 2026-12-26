@@ -791,6 +791,12 @@ impl<'d> Game<'d> {
                     let c = self.bond_count(b);
                     if c > bc { bc = c; best = vec![b]; } else if c == bc && c > 0.0 { best.push(b); }
                 }
+                if !best.is_empty() {
+                    if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+                        view.unknown_chess = true;
+                        return;
+                    }
+                }
                 let order = if best.len() > 1 { let mut v = best.clone(); self.rng_meta.shuffle(&mut v); v } else { best };
                 let no_self = g.desc.contains("自身除外") || g.desc.contains("无法获得自身");
                 let _ = me; let self_base = if no_self { Some(self.d.base_chess(live.id)) } else { None };
