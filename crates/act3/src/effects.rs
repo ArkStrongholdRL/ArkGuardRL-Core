@@ -622,6 +622,14 @@ impl<'d> Game<'d> {
         let due = (self.layers_of(b) / step).floor();
         let paid = self.counter(counter);
         if due <= paid { return; }
+        // A restored seat can already have collected these tiers. Only an
+        // explicit zero is evidence that the entire payout is still owed.
+        if !self.counters.contains_key(counter) {
+            if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+                view.unknown_payout = true;
+                return;
+            }
+        }
         self.set_counter(counter, due);
         let gain = (due - paid) * count;
         let prep_ended = self.phase == Phase::Prep && self.counter("bondaddon:prepEndedRound") == self.round as f64;

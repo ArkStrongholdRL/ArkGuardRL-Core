@@ -169,14 +169,26 @@ fn describe(
     stats: &Value,
     op: &str,
     slot: usize,
+    shop_changed: bool,
 ) -> Res<Value> {
     let mut patch = holdings(g);
     patch
         .as_object_mut()
         .unwrap()
         .retain(|k, v| before[k] != *v);
-    patch["funds"] = json!(g.funds as i64);
-    patch["fundsDelta"] = json!((g.funds - funds) as i64);
+    let mut observe = Vec::new();
+    let mut reasons = Vec::new();
+    if g.live.unwrap().unknown_payout {
+        observe.push("funds");
+        reasons.push("missing paid bond tiers");
+    } else {
+        patch["funds"] = json!(g.funds as i64);
+        patch["fundsDelta"] = json!((g.funds - funds) as i64);
+    }
+    if shop_changed {
+        observe.push("shop");
+        reasons.push("shop slots changed");
+    }
     patch["freeRefreshes"] = json!(g.shop.free_refreshes);
     patch["uidBase"] = json!(g.uid_seq);
     patch["merges"] = json!({"chess":g.stats.merges,"item":g.stats.item_merges});
@@ -205,8 +217,6 @@ fn describe(
             patch["rewards"]["taken"] = json!(g.offers[0].taken);
         }
     }
-    let mut observe = Vec::new();
-    let mut reasons = Vec::new();
     let mut result = json!({});
     if g.stats.merges > 0 {
         // Different clients can keep different tiles. Never expose a guessed
@@ -242,9 +252,28 @@ fn describe(
                 .all(|p| p.items.is_empty())
         {
             result["rackSlots"] = json!([TEMP_SIZE - 1]);
+        } else {
+            // A draw can consume loose or worn copies. The resulting merges
+            // can in turn allocate identities and enqueue commander rewards.
+            for area in ["hand", "board"] {
+                let worn = list(&before, area)
+                    .iter()
+                    .chain(list(&patch, area))
+                    .any(|p| !list(p, "items").is_empty());
+                if (worn || patch.get(area).is_some()) && !observe.contains(&area) {
+                    observe.push(area);
+                }
+            }
+            patch.as_object_mut().unwrap().retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "soldSlot" | "takenSlot" | "funds" | "fundsDelta"
+                )
+            });
+            observe.extend(["rewardOffer", "freeRefreshes"]);
         }
     }
-    if !added.is_empty() || (op == "reward" && !retained) {
+    if (!added.is_empty() || (op == "reward" && !retained)) && !observe.contains(&"rewardOffer") {
         observe.push("rewardOffer");
         reasons.push("observe next offer");
     }
@@ -357,6 +386,14 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
     let before = holdings(&g);
     let funds = g.funds;
     let rng = streams(&g);
+    // soldSlot already describes the ordinary purchase. Detect every other
+    // change, including a forced swap that needs no random draw.
+    let mut expected_shop = g.shop.slots.clone();
+    if op == "buy" {
+        if let Some(Some(card)) = expected_shop.get_mut(slot) {
+            card.sold = true;
+        }
+    }
     match op {
         "sell" => {
             if a["uid"] != target["uid"] {
@@ -407,7 +444,15 @@ fn project(sh: &Shared, req: &Value) -> Res<Value> {
         }
         return Ok(result);
     }
-    describe(&g, before, funds, stats, op, slot)
+    describe(
+        &g,
+        before,
+        funds,
+        stats,
+        op,
+        slot,
+        g.shop.slots != expected_shop,
+    )
 }
 
 pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {

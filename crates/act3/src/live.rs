@@ -268,8 +268,8 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.loadout = sh.tabs.loadout.iter().map(|(&c, (s, module))| (c, *s, module.clone())).collect();
     g.loadout.sort_by_key(|x| x.0);
     let scale = |i: usize| req.get("enemyScale").and_then(|x| Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)));
-    g.live = Some(LiveView { projecting: false, unknown_items: 0, right_half: text(own, "deployField") == Some("bossRight"),
-        enemy_scale: scale(0), enemy_attack: scale(2) });
+    g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
+        enemy_scale: scale(0), enemy_attack: scale(2), ..Default::default() });
     // ---- match
     g.round = int(m, "round").ok_or("match.round")?;
     g.phase = Phase::Prep;
