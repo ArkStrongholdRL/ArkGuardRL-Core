@@ -1291,11 +1291,18 @@ impl GenRs {
         if mode == "b" {
             if let (Some(form), (Some(base), _)) = (&self.formation, &props[0]) {
                 let sample=if cfg!(feature="legacy-tools"){req.get("formation_sample").and_then(Value::as_u64)}else{None};
-                if let Some((source, plan, trace)) = form.choose(self, s, &c, base, sample) {
+                let mut runners = truthy(req.get("alternatives")).then(Vec::new);
+                let choice = form.choose(self, s, &c, base, sample, runners.as_mut());
+                let runners = json!(runners);
+                if let Some((source, plan, trace)) = choice {
                     let mut out=reply(&plan, source, Value::Null, 0, Value::Null);
+                    out["alternatives"] = runners;
                     if let Some(record)=trace {out["experience"]=record;}
                     return Ok(out);
                 }
+                let mut out = reply(base, "greedy", Value::Null, nill, Value::Null);
+                out["alternatives"] = runners;
+                return Ok(out);
             }
             return Ok(match &props[0] {
                 (Some(p), _) => reply(p, "greedy", Value::Null, nill, Value::Null),

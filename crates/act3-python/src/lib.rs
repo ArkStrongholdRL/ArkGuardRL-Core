@@ -206,22 +206,23 @@ impl Act3Pool {
     }
     #[cfg(feature = "native-placement")]
     /// Register immutable model weights once per pool. The caller chooses the name for each episode.
-    #[pyo3(signature = (name, leader, normal=None, scorer=None))]
-    fn register_placement(&mut self, py: Python<'_>, name: &str, leader: &str, normal: Option<&str>, scorer: Option<&str>) -> PyResult<()> {
+    #[pyo3(signature = (name, leader, normal=None, scorer=None, rehearse=None))]
+    fn register_placement(&mut self, py: Python<'_>, name: &str, leader: &str, normal: Option<&str>, scorer: Option<&str>, rehearse: Option<(usize, usize)>) -> PyResult<()> {
         if matches!(name, "" | "builtin" | "external" | "recorded") || self.models.contains_key(name) {
             return Err(bad("reserved or duplicate placement name"));
         }
+        let budget = rehearse.map(|(k, n)| stronghold_rs::rehearsal::Budget::new(k, n)).transpose().map_err(bad)?;
         let registered = &self.models;
-        let models = py.detach(|| catch_unwind(|| Models::load(registered, leader, normal, scorer))
+        let models = py.detach(|| catch_unwind(|| Models::load(registered, leader, normal, scorer, budget))
             .map_err(text).and_then(|m| m)).map_err(bad)?;
         self.models.insert(name.to_owned(), Arc::new(models));
         Ok(())
     }
 
     #[cfg(not(feature = "native-placement"))]
-    #[pyo3(signature = (name, leader, normal=None, scorer=None))]
-    fn register_placement(&self, name: &str, leader: &str, normal: Option<&str>, scorer: Option<&str>) -> PyResult<()> {
-        let _ = (name, leader, normal, scorer);
+    #[pyo3(signature = (name, leader, normal=None, scorer=None, rehearse=None))]
+    fn register_placement(&self, name: &str, leader: &str, normal: Option<&str>, scorer: Option<&str>, rehearse: Option<(usize, usize)>) -> PyResult<()> {
+        let _ = (name, leader, normal, scorer, rehearse);
         Err(bad("register_placement requires a Core build with native-placement enabled"))
     }
 
@@ -393,8 +394,15 @@ impl Act3Live {
     fn run(&self, py: Python<'_>, req: &str, f: impl Fn(&Shared, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
         self.compute(py, req, f).map(|v| v.to_string())
     }
-    /// `run` with a placement; what its `decode` raises reaches the caller as it is
-    fn place(&self, py: Python<'_>, req: &str, p: &Act3Placement, f: impl Fn(&Shared, Place, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
+    /// `run` with a native bundle or a placement; what a placement's `decode` raises reaches the caller as it is
+    fn place(&self, py: Python<'_>, req: &str, p: &Bound<'_, PyAny>, f: impl Fn(&Shared, Place, &Value) -> Result<Value, String> + Send + Sync) -> PyResult<String> {
+        #[cfg(feature = "native-placement")]
+        if let Ok(model) = p.extract::<PyRef<placement::Act3Formation>>() {
+            let model: &placement::Act3Formation = &model;
+            return self.run(py, req, |sh, q| f(sh, &|s| model.respond(s), q));
+        }
+        let p = p.extract::<PyRef<Act3Placement>>()?;
+        let p: &Act3Placement = &p;
         let raised = Mutex::new(None);
         let r = self.run(py, req, |sh, q| f(sh, &|s| p.tables.respond(s, &|x| p.ask(x).map_err(|e| { let why = e.to_string(); *raised.lock().unwrap() = Some(e); why })), q));
         match raised.into_inner().unwrap() { Some(e) => Err(e), None => r }
@@ -450,8 +458,8 @@ impl Act3Live {
     }
     fn transaction(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::transaction) }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
-    fn layout(&self, py: Python<'_>, request: &str, placement: &Act3Placement) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
-    fn evaluate(&self, py: Python<'_>, request: &str, placement: &Act3Placement) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
+    fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
+    fn evaluate(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
     fn preview(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::preview) }
     fn kill_chance(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::kill_chance) }
     fn weakest(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::weakest) }
