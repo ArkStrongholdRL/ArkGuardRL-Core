@@ -592,7 +592,7 @@ pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
         json!({ "plan": plan, "changed": false, "fallback": "no wave fits the enemies shown" })
     };
     let Some(equips) = equips else { return Ok(out) };
-    let summons = field(&mut g, &mut out, whole);
+    let summons = field(&mut g, own, &mut out, whole);
     out["equips"] = json!(equips);
     out["summons"] = json!(summons);
     Ok(out)
@@ -613,14 +613,14 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
         other.setup.picks[g.round as usize] = Some(pick.clone());
         waves.push(full_wave(&other));
     }
-    let start = teach::board_plan(g);
+    let terms = Terms { start: teach::board_plan(g), tiles: tiles_of(&req["state"]["self"]), whole, fill };
     let mut answer = crate::placement::Proposal::new(crate::placement::parse_plan(&out["plan"])?, text(&out, "source").unwrap_or("proposal"));
     answer.fallback = out["fallback"].take();
     answer.alternatives = offers.as_ref().and_then(Value::as_array).into_iter().flatten()
         .filter_map(|x| Some((x[0].as_str()?.to_owned(), crate::placement::parse_plan(&x[1]).ok()?))).collect();
-    crate::rehearsal::choose(g, &mut answer, &start, budget, &crate::rehearsal::Arena::new(g, boss, waves),
-        &|seat, plan| settle(seat, &start, plan, whole, fill), deadline);
-    out["changed"] = json!(teach::sig_of(&answer.plan) != teach::sig_of(&start));
+    crate::rehearsal::choose(g, &mut answer, &terms.start, budget, &crate::rehearsal::Arena::new(g, boss, waves),
+        &|seat, plan| terms.settle(seat, plan), deadline);
+    out["changed"] = json!(teach::sig_of(&answer.plan) != teach::sig_of(&terms.start));
     out["plan"] = teach::plan_out(&answer.plan);
     out["fallback"] = answer.fallback;
     out["gain"] = answer.gain;
@@ -634,36 +634,45 @@ fn generated(g: &mut Game, place: Place, own: &Value, fill: bool) -> Res<(Value,
     let mut state = generator_state(g, own);
     if fill { state["summons"] = teach::summon_info(g); }
     let mut out = place(&state)?;
-    let whole = out.as_object_mut().and_then(|o| o.remove("whole")).is_some_and(|x| x == json!(true));
+    let whole = out.as_object_mut().and_then(|o| o.remove("whole")).is_some_and(|x| x == json!(true)) && out["fallback"].is_null();
     Ok((out, whole))
 }
-/// A layout on the seat with the game's own moves. The summons it does not decide itself take their usual places with `fill`.
-/// A `whole` layout that is refused leaves the seat as it was.
-fn settle(g: &mut Game, start: &Plan, plan: &Plan, whole: bool, fill: bool) -> bool {
-    let same = teach::sig_of(plan) == teach::sig_of(start);
-    if whole && !same { return crate::placement::apply(g, plan).is_ok(); }
-    let ok = same || teach::apply_plan(g, &teach::plan_out(plan), 8);
-    if ok && fill { g.place_summons(); }
-    ok
+/// How a layout reaches the seat. `whole`: its rows decide the summons too, so what it leaves in hand stays there, whichever
+/// layout is chosen. Otherwise `fill` puts the waiting summons on the free tiles they suit best. `tiles`: the caller's
+/// deployable tiles, all when empty.
+struct Terms { start: Plan, tiles: Vec<Key>, whole: bool, fill: bool }
+impl Terms {
+    /// A `whole` layout that is refused leaves the seat as it was.
+    fn settle(&self, g: &mut Game, plan: &Plan) -> bool {
+        let same = teach::sig_of(plan) == teach::sig_of(&self.start);
+        if self.whole {
+            let open = |k: &Key| self.tiles.is_empty() || self.tiles.contains(k) || self.start.iter().any(|x| x.1 == *k);
+            return same || (plan.iter().all(|x| open(&x.1)) && crate::placement::apply(g, plan).is_ok());
+        }
+        let ok = same || teach::apply_plan(g, &teach::plan_out(plan), 8);
+        if ok && self.fill { g.place_summons_on(&self.tiles); }
+        ok
+    }
 }
 /// The plan on the board, then the summons: those now standing where they did not, as [id, owner uid, "row,col", dir]. An operator
 /// just fielded brings summons the screen has yet to show, so a uid would mean nothing to the caller. "plan" keeps the rows of
 /// the operators and of the summons that did not move.
-fn field(g: &mut Game, out: &mut Value, whole: bool) -> Vec<Value> {
+fn field(g: &mut Game, own: &Value, out: &mut Value, whole: bool) -> Vec<Value> {
     type Summon = (u16, Option<u32>, Key, Dir);
     let standing = |g: &Game| -> Vec<(u32, Summon)> {
         g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|(k, p)| (p.uid, (p.id, p.owner_uid, *k, p.dir.unwrap_or(Dir::Right)))).collect()
     };
-    let (before, start) = (standing(g), teach::board_plan(g));
+    let before = standing(g);
+    let terms = Terms { start: teach::board_plan(g), tiles: tiles_of(own), whole, fill: true };
     let tokens: BTreeSet<u32> = before.iter().map(|x| x.0).chain(g.hand.iter().chain(&g.temp).flatten().filter(|p| p.kind == Kind::Token).map(|p| p.uid)).collect();
     let plan = crate::placement::parse_plan(&out["plan"]);
-    if !plan.as_ref().is_ok_and(|p| settle(g, &start, p, whole, true)) {
+    if !plan.as_ref().is_ok_and(|p| terms.settle(g, p)) {
         if whole {
-            out["plan"] = teach::plan_out(&start);
+            out["plan"] = teach::plan_out(&terms.start);
             out["changed"] = json!(false);
             out["fallback"] = json!("the layout did not apply");
         }
-        g.place_summons();
+        g.place_summons_on(&terms.tiles);
     }
     let after = standing(g);
     if let Some(rows) = out["plan"].as_array_mut() {
@@ -704,7 +713,7 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     let (funds, offers, lp) = (g.funds, g.offers.len(), g.lp);
     fill(&mut g, own);
     let (mut plan, whole) = generated(&mut g, place, own, true)?;
-    field(&mut g, &mut plan, whole);
+    field(&mut g, own, &mut plan, whole);
     prep_end(&mut g);
     let wave = full_wave(&g);
     let board: Plan = g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();

@@ -314,7 +314,9 @@ impl<'d> Game<'d> {
     /// weight, in the best facing; when the game refuses a tile (owner range, class, owner off the board) the next best is
     /// tried. Summons do not count toward the deploy cap (deployCount counts operators). Ties keep the scan order (rows from
     /// the back, columns left to right; facings right, up, down, left).
-    pub fn place_summons(&mut self) {
+    pub fn place_summons(&mut self) { self.place_summons_on(&[]) }
+    /// `place_summons` on the caller's tiles alone. An empty list leaves the whole deploy map open.
+    pub fn place_summons_on(&mut self, tiles: &[Key]) {
         let d = self.d;
         let model = self.field_model();
         let gw = |k: Key| model.ground.iter().find(|x| x.0 == k).map(|x| x.1).unwrap_or(0.0);
@@ -332,7 +334,7 @@ impl<'d> Game<'d> {
                 let mut cands: Vec<(f64, Key, Dir)> = vec![];
                 for r in (FIELD_R0..=FIELD_R1).rev() {
                     for col in FIELD_C0..=FIELD_C1 {
-                        if !crate::player::can_place(&map, cls, r, col) || self.board.has((r, col)) { continue; }
+                        if !crate::player::can_place(&map, cls, r, col) || self.board.has((r, col)) || !(tiles.is_empty() || tiles.contains(&(r, col))) { continue; }
                         for dir in [Dir::Right, Dir::Up, Dir::Down, Dir::Left] {
                             let v: f64 = rg.iter().map(|&(dr, dc)| { let (a, b) = rotate_offset(dr, dc, dir); gw((r + a, col + b)) }).sum();
                             cands.push((v, (r, col), dir));

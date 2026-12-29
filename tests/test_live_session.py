@@ -72,20 +72,29 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(sorted(row[0] for row in fought['plan']), [1, 2, 3, 4])
 
     @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
-    def test_formation_places_waiting_summons(self):
+    def test_formation_summons_stay_on_usable_tiles(self):
         formation = Formation(os.environ['ACT3_FORMATION'])
         st = state()
         st['match'].update(round=9, stageId='act3autochess_m10')
         st['self'].update(lp=20, deployCap=8, nextEnemies=['enemy_1148_dssbr', 'enemy_1148_dssbr_2', 'enemy_1439_dslntf'],
                           shop=dict(slots=[], level=5), board=[dict(kind='chess', id='chess_char_4_05_a', uid=1, row=9, col=3, dir='RIGHT')])
         st['self']['hand'][0] = dict(SUMMON, uid=2, ownerUid=1)
-        for options in ({}, dict(rehearse=(8, 3))):
-            with self.subTest(**options):
-                out = self.engine.layout(st, formation, fill=True, **options)
-                self.assertIsNone(out['fallback'])
-                self.assertEqual([row[0] for row in out['plan']], [1])
-                self.assertTrue(out['summons'])
-                self.assertEqual({(row[0], row[1]) for row in out['summons']}, {(SUMMON['id'], 1)})
+        # The bundle may keep the summon in hand. What it fields must stand on a tile the caller can use.
+        for tiles in ([], ['9,3'], ['9,3', '9,4', '9,5'], ['10,4', '10,5']):
+            st['self']['deployTiles'] = {k: {} for k in tiles}
+            for options in ({}, dict(rehearse=(8, 3))):
+                with self.subTest(tiles=tiles, **options):
+                    out = self.engine.layout(st, formation, fill=True, **options)
+                    self.assertEqual([row[0] for row in out['plan']], [1])
+                    self.assertLessEqual(len(out['summons']), 1)
+                    used = {row[1] for row in out['plan']}
+                    for name, owner, tile, _ in out['summons']:
+                        self.assertEqual((name, owner), (SUMMON['id'], 1))
+                        self.assertNotIn(tile, used)
+                        if tiles:
+                            self.assertIn(tile, tiles)
+                    if tiles == ['9,3']:
+                        self.assertEqual(out['summons'], [])
 
     def test_explicit_observation_overrides_prediction(self):
         s = self.start()
