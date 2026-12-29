@@ -42,6 +42,81 @@ def screen(state):
             'unread': state.get('unread', [])}
 
 
+def calibration(result):
+    """Read only the physical slots actually examined, even after a failed scan."""
+    cells = {}
+    for row in result.get('hand') or []:
+        if not row or 'screenSlot' not in row:
+            continue
+        slot = row['screenSlot']
+        if row.get('status') == 'empty':
+            cells[slot] = None
+        elif row.get('status') == 'occupied':
+            cells[slot] = (dict(id=row['id'], kind=row.get('kind') or 'chess')
+                           if row.get('id') else dict(occupied=True))
+    return cells
+
+
+def apply_layout(session, actions):
+    """Use completed move receipts, never a desired layout or deferred command."""
+    view = session.view()
+    own = view['state']['self']
+    if not all(k in own for k in ('hand', 'board', 'temp', 'uidBase')):
+        return 0
+    hand = own['hand']
+    board = {(p['row'], p['col']): p for p in own['board']}
+    count = 0
+    for step in actions:
+        r = step.get('receipt') or {}
+        if r.get('deferred') or r.get('submitted') is False or not {'row', 'col'} <= r.keys():
+            continue
+        uid, op = step.get('uid'), step.get('op')
+        dest = r['row'], r['col']
+        slot = r.get('handSlot')
+        if op == 'deploy' and slot is not None:
+            piece = hand[slot]
+            if not piece or piece.get('uid') != uid or dest in board:
+                continue
+            hand[slot] = None
+        elif op == 'bench' and slot is not None:
+            if board.get(dest, {}).get('uid') != uid or hand[slot]:
+                continue
+            hand[slot] = board.pop(dest)
+            for k in ('row', 'col', 'dir'):
+                hand[slot].pop(k, None)
+            count += 1
+            continue
+        elif op == 'move':
+            src = r.get('fromRow'), r.get('fromCol')
+            if src not in board or board[src].get('uid') != uid:
+                continue
+            piece = board.pop(src)
+            if dest in board:
+                board[src] = dict(board.pop(dest), row=src[0], col=src[1])
+        else:
+            continue
+        board[dest] = dict(piece, row=dest[0], col=dest[1], dir=r.get('facing'))
+        count += 1
+    if count:
+        session.sync_layout(view['frame']+1, hand=hand, temp=own['temp'], board=list(board.values()),
+                            uidBase=own['uidBase'])
+    return count
+
+
+def measured_effect(op, receipt):
+    """Older logs include measured results. A submitted click alone proves nothing."""
+    if receipt.get('estimated') or receipt.get('pendingConfirmation'):
+        return False
+    before, after = receipt.get('before') or {}, receipt.get('after') or {}
+    if op == 'reward':
+        return receipt.get('rewardClaimed') is True
+    if op == 'buy':
+        return (receipt.get('sold') is True or receipt.get('rewardOpened') is True) and (
+            receipt.get('fundsAfter') is not None)
+    key = {'freeze': 'frozen', 'upgrade': 'level'}.get(op, 'funds')
+    return before.get(key) is not None and after.get(key) is not None and before[key] != after[key]
+
+
 class Audit:
     def __init__(self):
         self.counts = defaultdict(Counter)
@@ -66,8 +141,10 @@ class Audit:
         attachments = {}
         previous = None
 
-        def observe(line, snapshot):
-            report = session.observe(line * 2, snapshot, confirm=True, round_start=True)
+        def observe(line, snapshot, **options):
+            before = session.view()
+            report = session.observe(before['frame']+1, snapshot, **options)
+            self.counts['observations']['unconfirmed'] += len(report.get('unconfirmed', []))
             if difference := report.get('divergence'):
                 field = difference['field']
                 self.counts['snapshot_conflicts'][field] += 1
@@ -78,12 +155,28 @@ class Audit:
             event = json.loads(raw)
             result = event['result'] if isinstance(event.get('result'), dict) else {}
             receipt = result.get('receipt', result)
+            if session and event.get('decision') == 'calibration':
+                hand = calibration(result)
+                if hand:
+                    observe(line, {'match': {'round': event['round']}}, hand=hand)
+                    self.counts['observations']['calibrations'] += 1
+                continue
+            if session and event.get('action') == 'move':
+                if receipt.get('deferred'):
+                    self.counts['observations']['deferred'] += 1
+                    continue
+                command = event.get('command') or {}
+                op = 'bench' if (command.get('to') or {}).get('area') == 'hand' else (
+                    'deploy' if 'handSlot' in receipt else 'move')
+                step = dict(op=op, uid=command.get('uid'), receipt=receipt)
+                self.counts['observations']['moves'] += apply_layout(session, [step])
+                continue
             if session and event.get('decision') == 'equip income doll' and receipt.get('sourceCleared'):
                 slot, after = receipt['itemSlot'], receipt['slotAfter']
                 if after['screenSlot'] == slot and after['status'] == 'empty':
                     # Separate the pre-use balance from the verified post-use slot.
                     observe(line, {'self': {'funds': receipt['before']['funds']}})
-                    session.observe(line * 2 + 1, {}, rack={slot: None})
+                    observe(line, {}, rack={slot: None})
                     self.counts['observations']['cleared_rack'] += 1
                 continue
             if not isinstance(event.get('action'), str) or not event.get('state'):
@@ -102,11 +195,16 @@ class Audit:
                 if session:
                     observe(line, st)
                     self.counts['observations']['before_layout'] += 1
+                    actions = (result.get('layout') or {}).get('actions') or []
+                    self.counts['observations']['moves'] += apply_layout(session, actions)
                 rack = {p['uid']: p['id'] for p in own['temp'] if p}
                 for equip in result.get('equipment') or []:
                     if equip.get('item') in rack and equip.get('target'):
                         uid = equip['item']
                         attachments[equip['target'], rack[uid]] = uid
+                continue
+            if receipt.get('submitted') is False:
+                self.counts['observations']['not_submitted'] += 1
                 continue
             action = decode(event['action'], receipt, own)
             if not action:
@@ -131,7 +229,9 @@ class Audit:
             seq += 1
             previous = line
             after = receipt.get('after', {})
-            current = session.view()['state']['self']
+            view = session.view()
+            current = view['state']['self']
+            consistent = True
             for key in ('funds', 'level', 'frozen'):
                 actual = after.get(key, receipt.get(key+'After'))
                 predicted = (current if key == 'funds' else current['shop']).get(key)
@@ -139,8 +239,13 @@ class Audit:
                     continue
                 self.counts['compared'][key] += 1
                 if actual != predicted:
+                    consistent = False
                     self.counts['receipt_conflicts'][key] += 1
                     self.first.setdefault('receipt', [file.name, line, seq, key, predicted, actual])
+
+            if consistent and view['pending'] == [seq] and measured_effect(action['op'], receipt):
+                observe(line, {}, confirm_through=seq)
+                self.counts['observations']['measured_receipts'] += 1
 
 
 def log_version(path):
