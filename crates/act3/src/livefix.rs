@@ -5,12 +5,12 @@
 crate::fixes::declare! { u32, PrepLayers, "SH_LIVE_LAYERS";
     /// `difflv`: 维娜·维多利亚's 「场上每有一名不同阶的【维多利亚】干员，使已激活的【维多利亚】【奇迹】层数+2」 counts the distinct tiers of
     /// the board's 维多利亚 operators only (the first bond of bbStr.bond) and gives that count × multi to each listed bond; off,
-    /// each listed bond counts its own members' tiers (奇迹 then counts 复奏 / 云迹 too) — effects.rs SERVER_ADD_BOND_METHOD
+    /// each listed bond counts its own members' tiers (奇迹 then counts 复奏 / 云迹 too) — effects/layers.rs SERVER_ADD_BOND_METHOD
     DIFFLV = 0 => "difflv";
     /// `toplayer`: the 休整期结束时 traits run in the real game's piece order — the 整备区 first (slot 0 → 9), then the board row by row
     /// from the lowest row, left to right (the server's position code ascending) — and 夏栎 / 星源's 「使当前已激活且层数最多的盟约层数
     /// +N」 breaks a tie by the board in that order (the first bond met); off, the board first (top row first) then the 整备区, a tie
-    /// to the earlier bond id — effects.rs run_garrisons (onPrepEnd), SERVER_ADD_BOND_ACTIVATED_MOST_LAYER
+    /// to the earlier bond id — effects/garrisons.rs run_garrisons (onPrepEnd), SERVER_ADD_BOND_ACTIVATED_MOST_LAYER
     TOPLAYER = 1 => "toplayer";
 }
 

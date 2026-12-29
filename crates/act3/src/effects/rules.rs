@@ -1,6 +1,6 @@
 //! Resolve dispatch timing and decode layer parameters once when loading a version.
 //! List enum fields separately from open-ended strings such as pool and bond IDs.
-use super::{bnum, ids, layers::{Amount, Layer, Method}, require_active_of};
+use super::{bnum, context::ids, layers::{Amount, Layer, Method}};
 use crate::{data::Garrison, ev::Hook};
 use serde_json::Value;
 
@@ -90,6 +90,8 @@ impl Garrison {
         }
     }
 }
+
+fn require_active_of(desc: &str) -> bool { if desc.contains("无需激活") { return false; } desc.contains("已激活") || desc.contains("激活且") }
 
 fn offset(s: &Value) -> i32 { if s["dir"] == "behind" { -1 } else { 1 } }
 

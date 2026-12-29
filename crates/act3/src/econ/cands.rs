@@ -423,7 +423,7 @@ impl<'d> Game<'d> {
                 let consume = rec.kind.as_deref().map(|k| k.starts_with("consume_on_equip")).unwrap_or(false);
                 if !consume && p.items.len() >= cap { continue; }
                 // 博士投影的两种形态（普通/金）在 Hook::Equip 里都会对已精锐目标返回 BAD_TARGET
-                // （effects.rs: equip_round_start_upgrade_char / use_equip_upgrade_char）。
+                // （effects/items.rs: equip_round_start_upgrade_char / use_equip_upgrade_char）。
                 // 先过滤掉必然回滚的候选，避免策略尝试不可能执行的装备动作。
                 if rejects_golden_target && d.ch(p.id).is_golden { continue; }
                 // 信标: not on a 自选 piece (the game refuses it)
@@ -449,7 +449,7 @@ impl<'d> Game<'d> {
     }
 
     /// Whether an equipment's Hook::Equip handler refuses an already-golden target.
-    /// Mirrors effects.rs `equip_round_start_upgrade_char` / `use_equip_upgrade_char` (both return BAD_TARGET
+    /// Mirrors effects/items.rs `equip_round_start_upgrade_char` / `use_equip_upgrade_char` (both return BAD_TARGET
     /// for is_golden targets). Candidate enumeration must share this legality check with the runtime; otherwise
     /// the model is offered an EQUIP action that equip() rolls back.
     fn equip_rejects_golden_target(raw: &serde_json::Value) -> bool {
