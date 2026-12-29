@@ -88,12 +88,12 @@ class SessionTest(unittest.TestCase):
         st = state()
         st['self'].update(nextEnemies=[], board=[
             dict(kind='chess', id='chess_char_4_05_a', uid=1, row=9, col=3, dir='RIGHT'),
-            dict(SUMMON, uid=2, ownerUid=1, row=9, col=6, dir='LEFT')])
+            dict(SUMMON, uid=2, ownerUid=1, row=12, col=3, dir='DOWN')])
         formation = Formation(os.environ['ACT3_FORMATION'])
         for fill in (False, True):
             out = self.engine.layout(st, formation, fill=fill, rehearse=(8, 3))
             self.assertEqual(out['fallback'], 'no wave fits the enemies shown')
-            self.assertIn([2, '9,6', 'LEFT'], out['plan'])
+            self.assertIn([2, '12,3', 'DOWN'], out['plan'])
             self.assertFalse(out.get('summons'))
 
     @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
