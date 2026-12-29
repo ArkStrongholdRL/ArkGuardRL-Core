@@ -271,6 +271,80 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(audit.counts['observations']['confirmed_by_next_read'], 1, audit.summary())
         self.assertEqual(view['pending'], [2])
 
+    def test_settlement_requires_tactic_read_after_unprojected_purchase(self):
+        st = state()
+        own = st['self']
+        own['tacticUpgrades'] = {'chess': 1}
+        own['hand'][0] = dict(CARD, uid=1, items=[ITEM])
+        s = self.start(st)
+        self.assertFalse(s.issue(1, BUY)['applied'])
+        s = self.engine.restore_session(s.save())
+        own['hand'][0]['itemUids'] = [2]
+        own['hand'][9] = dict(CARD, uid=3, id='chess_char_1_07_b')
+        own['shop']['slots'][0] = None
+        s.observe(1, {'self': dict(hand=own['hand'], funds=8, shop=own['shop'])}, settled_seq=1)
+        s = self.engine.restore_session(s.save())
+        self.assertIn('/self/tacticUpgrades', s.view()['needs'])
+        self.assertIn('/self/tacticUpgrades', s.issue(2, dict(BUY, slot=1))['observe'])
+        s.observe(2, {'self': {'tacticUpgrades': {}}}, stats={'extra': {}, 'counters': {}, 'gold': 2})
+        self.assertNotIn('/self/tacticUpgrades', s.view()['needs'])
+        result = s.issue(2, dict(BUY, slot=1))
+        self.assertTrue(result['applied'], result)
+        self.assertEqual(result['patch']['hand'][8]['id'], CARD['id'])
+
+    def test_explicit_move_wins_over_same_slot_guess(self):
+        for full in (False, True):
+            st = state()
+            st['self']['hand'][1] = dict(CARD, uid=7, items=[ITEM], itemUids=[8])
+            s = self.start(st)
+            old = dict(CARD, uid=7, items=[ITEM])
+            if full:
+                s.observe(1, {'self': {'board': [dict(old, row=2, col=3)]}}, hand={1: CARD})
+            else:
+                s.observe(1, {}, hand={1: CARD}, board={(2, 3): old})
+            own = s.view()['state']['self']
+            self.assertEqual(own['board'][0]['itemUids'], [8])
+            self.assertEqual(own['hand'][1]['uid'], 9)
+            self.assertNotIn('itemUids', own['hand'][1])
+
+    def test_replay_old_copy_is_not_a_purchase(self):
+        for uid in ({'uid': 7}, {}):
+            st = dict(state(), config=dict(modeId='mode_single_20'))
+            st['self']['hand'][0] = dict(CARD, uid=7)
+            event = dict(state=st, action='buy0', result=dict(submitted=True, **CARD))
+            scan = dict(round=1, decision='calibration', result=dict(hand=[
+                dict(screenSlot=0, status='empty'), dict(screenSlot=9, status='occupied', id=CARD['id'], **uid)]))
+            audit, view = self.replay([event, scan])
+            self.assertFalse(audit.counts['observations']['confirmed_by_hand'])
+            self.assertFalse(audit.settlements)
+            self.assertEqual(view['state']['self']['funds'], 10)
+            self.assertEqual(view['stats']['buys'], 0)
+            self.assertEqual(view['state']['self']['hand'][9]['uid'], 7)
+            # The same move cannot settle a rejected projection either.
+            event['result']['price'] = 99
+            audit, view = self.replay([event, scan])
+            self.assertFalse(audit.settlements)
+            self.assertEqual(view['seq'], 0)
+            self.assertEqual(view['state']['self']['hand'][9]['uid'], 7)
+
+    def test_replay_resumes_after_unprojected_shop_or_sale(self):
+        for action, receipt in [('refresh', dict(clicked=True, price=99)),
+                                ('sell0', dict(submitted=True, handSlot=0, price=99))]:
+            st = dict(state(), config=dict(modeId='mode_single_20'))
+            st['self']['hand'][0] = dict(CARD, uid=7)
+            after = dict(state(), config=st['config'])
+            after['self']['funds'] = 9
+            after['self']['shop']['slots'][0] = None
+            events = [dict(state=st, action=action, result=receipt),
+                      dict(state=dict(after, unread=['self.hand']), action='refresh', result=dict(clicked=True)),
+                      dict(state=dict(after, unread=['match.bossId']), action='freeze', result=dict(clicked=True))]
+            audit, view = self.replay(events)
+            self.assertEqual(sum(audit.counts['isolated_after_gap'].values()), 1)
+            self.assertEqual(audit.counts['observations']['resumed_from_snapshot'], 1, audit.summary())
+            self.assertEqual(len(audit.gaps), 1)
+            self.assertTrue(view['state']['self']['shop']['frozen'])
+            self.assertEqual(view['highWater'], 7)
+
     def test_replay_two_rewards_then_calibration(self):
         def reward(card, hand, base):
             st = dict(state(), config=dict(modeId='mode_multi_abyss'))
@@ -279,20 +353,39 @@ class SessionTest(unittest.TestCase):
             st['self']['shop']['rewardOffer'] = dict(slots=[dict(card, price=0)])
             return dict(state=st, action='reward0', result=dict(receipt=dict(id=card['id'], price=0, submitted=True)))
 
-        first = dict(CARD, uid=97)
-        second = dict(CARD, id='chess_char_2_05_a')
-        held = [dict(CARD, id=f'chess_char_2_{n:02}_a', uid=n) for n in range(6, 15)]
-        events = [reward(first, held+[None], 96), reward(second, held+[first], 97)]
+        first = dict(CARD, id='chess_char_6_11_a', uid=97)
+        second = dict(CARD, id='chess_char_6_18_a')
+        held = [dict(CARD, id=f'chess_char_2_{n:02}_a', uid=uid) if uid else None
+                for n, uid in enumerate([92, 11, 12, 13, None, 37, 16, 17, 18, 66], 5)]
+        events = [reward(first, held, 96), reward(second, held[:4]+[first]+held[5:], 97)]
         scan = dict(round=15, decision='calibration', result=dict(hand=[
+            dict(screenSlot=0, status='occupied', id='chess_char_5_04_a'),
             dict(screenSlot=4, status='empty'), dict(screenSlot=5, status='occupied', id=second['id']),
             dict(screenSlot=9, status='occupied', id=first['id'])]))
         audit, view = self.replay(events+[scan, scan])
         self.assertEqual(view['seq'], 2, audit.summary())
         self.assertFalse(view['pending'], audit.summary())
         own = view['state']['self']
-        self.assertEqual([p and p['uid'] for p in own['hand'][4:6]+own['hand'][9:]], [None, 98, 97])
+        self.assertEqual([own['hand'][i] and own['hand'][i]['uid'] for i in (0, 4, 5, 9)], [99, None, 98, 97])
+        self.assertEqual(view['highWater'], 99)
         self.assertEqual(len(own['temp']), 5)
         self.assertEqual(len(audit.settlements), 1, audit.summary())
+        self.assertEqual(audit.settlements[0]['slot'], 5)
+        self.assertEqual(audit.settlements[0]['hand'], {i: own['hand'][i] for i in (0, 4, 5, 9)})
+        engine = LiveEngine(*self.paths, mode='mode_multi_abyss')
+        s = engine.session(events[1]['state'], version=VERSION)
+        action = dict(op='reward', id=second['id'], price=0, slot=0)
+        self.assertFalse(s.issue(1, action)['applied'])
+        cells = {r['screenSlot']: dict(id=r['id'], kind='chess') if r.get('id') else None
+                 for r in scan['result']['hand']}
+        s.observe(1, {}, hand=cells, settled_seq=1)
+        original = s.view()['state']['self']['hand']
+        self.assertEqual([original[i] and original[i]['uid'] for i in (0, 4, 5, 9)], [99, None, 98, 97])
+        s = engine.restore_session(json.loads(json.dumps(s.save())))
+        self.assertEqual(s.observe(2, {}, hand=cells, settled_seq=1)['status'], 'duplicate')
+        s.observe(2, {}, hand=cells)
+        self.assertEqual(s.view()['state']['self']['hand'], original)
+        self.assertEqual(s.view()['highWater'], 99)
 
     def test_unconfirmed_purchase_at_round_boundary(self):
         s = self.start()

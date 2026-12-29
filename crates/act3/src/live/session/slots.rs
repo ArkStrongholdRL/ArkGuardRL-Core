@@ -66,6 +66,72 @@ pub(super) fn parse(req: &Value) -> Res<Vec<Read>> {
     Ok(reads)
 }
 
+// Explicit destinations win over same-slot guesses. Only a uniquely
+// displaced copy can follow an ID-only read to a different physical cell.
+pub(super) fn resolve_frame(
+    view: &View,
+    own: &Value,
+    reads: &mut [Read],
+    action: Option<&Value>,
+    high: &mut u64,
+) -> Res<()> {
+    let mut claimed = BTreeSet::new();
+    let full = AREAS.iter().flat_map(|a| list(own, a));
+    for piece in full.chain(reads.iter().map(|r| &r.value)) {
+        for uid in piece.get("uid").into_iter().chain(list(piece, "itemUids")) {
+            if let Some(uid) = uid.as_u64() {
+                claimed.insert(uid);
+                *high = (*high).max(uid);
+            }
+        }
+    }
+    *high = (*high).max(own["uidBase"].as_u64().unwrap_or(0));
+    if *high > 1_000_000_000 {
+        return Err("invalid uid or uidBase".into());
+    }
+    let mut displaced = Vec::new();
+    let mut incoming = std::collections::BTreeMap::new();
+    for read in reads.iter() {
+        if let Some(id) = text(&read.value, "id") {
+            if !read.value["uid"].is_u64()
+                && read.get(&view.state).and_then(|p| text(p, "id")) != Some(id)
+            {
+                *incoming.entry(id.to_owned()).or_insert(0) += 1;
+            }
+        }
+        if let Some(old) = read.get(&view.state) {
+            if old["uid"].is_u64()
+                && (read.value.is_null()
+                    || text(&read.value, "id").is_some() && old["id"] != read.value["id"])
+            {
+                displaced.push(old);
+            }
+        }
+    }
+    displaced.extend(list(&view.state["self"], "temp").iter().skip(TEMP_SIZE));
+    // Allocate the input's reward before unrelated new sightings, regardless
+    // of the order in which the reader serialized the physical cells.
+    let acquired = action.and_then(|a| text(a, "id"));
+    reads.sort_by(|a, b| {
+        let priority = |r: &Read| text(&r.value, "id") != acquired;
+        priority(a)
+            .cmp(&priority(b))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    for read in reads {
+        let ambiguous = text(&read.value, "id")
+            .and_then(|id| incoming.get(id))
+            .is_some_and(|&n| n > 1);
+        let candidates = if ambiguous {
+            &[][..]
+        } else {
+            displaced.as_slice()
+        };
+        read.resolve(view, candidates, &mut claimed, high)?;
+    }
+    Ok(())
+}
+
 impl Read {
     pub fn get<'a>(&self, state: &'a Value) -> Option<&'a Value> {
         let row = state["self"][self.area].as_array()?;
@@ -79,40 +145,42 @@ impl Read {
         }
     }
 
-    pub fn resolve(&mut self, view: &View, high: &mut u64) -> Res<()> {
+    fn resolve(
+        &mut self,
+        view: &View,
+        displaced: &[&Value],
+        claimed: &mut BTreeSet<u64>,
+        high: &mut u64,
+    ) -> Res<()> {
         if self.value.is_null() || text(&self.value, "id").is_none() {
             return Ok(());
         }
         let old = self
             .get(&view.state)
-            .cloned()
             .ok_or("missing row for slot observation")?;
-        let hint = view.slot_hints.get(&self.path);
         let value = &mut self.value;
-        let mut previous = hint.unwrap_or(&old);
-        // A physical sighting may expose a queued piece. Prefer the
-        // same slot, then an explicit UID or a unique queued identity.
-        if previous["id"] != value["id"] {
-            let mut matches = list(&view.state["self"], "temp")
-                .iter()
-                .skip(TEMP_SIZE)
-                .filter(|p| {
-                    p["id"] == value["id"]
-                        && (value.get("uid").is_none() || value["uid"] == p["uid"])
-                });
-            if let (Some(candidate), None) = (matches.next(), matches.next()) {
-                previous = candidate;
-            }
-        }
-        let known = previous["id"] == value["id"] && previous["uid"].is_u64();
+        let mut previous = view.slot_hints.get(&self.path).unwrap_or(old);
         if value.get("uid").is_none() {
-            if known {
-                value["uid"] = previous["uid"].clone();
+            let available = |p: &Value| {
+                p["id"] == value["id"]
+                    && p["uid"].as_u64().is_some_and(|uid| !claimed.contains(&uid))
+            };
+            if !available(previous) {
+                let mut matches = displaced.iter().copied().filter(|p| available(p));
+                if let (Some(candidate), None) = (matches.next(), matches.next()) {
+                    previous = candidate;
+                }
+            }
+            let uid = if available(previous) {
+                previous["uid"].as_u64().unwrap()
             } else {
                 *high += 1;
-                value["uid"] = json!(*high);
-            }
+                *high
+            };
+            claimed.insert(uid);
+            value["uid"] = json!(uid);
         }
+        let known = previous["id"] == value["id"] && previous["uid"].is_u64();
         if known && previous["uid"] == value["uid"] {
             for k in ["kind", "items", "meta", "boughtRound", "itemUids"] {
                 if value.get(k).is_none()

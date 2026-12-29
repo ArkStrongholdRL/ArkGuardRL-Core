@@ -35,6 +35,10 @@ pub struct Session {
     high_water: u64,
     current: View,
     pending: Vec<Pending>,
+    // A failed projection reserves no sequence. Its action is needed if
+    // the caller later settles that input from a measured frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unprojected: Option<Value>,
 }
 
 const AREAS: [&str; 3] = ["hand", "temp", "board"];
@@ -51,7 +55,8 @@ const ROUND_STATS: [&str; 7] = [
 fn path(key: &str) -> String {
     match key {
         "stats" => "/stats".into(),
-        "funds" | "hand" | "temp" | "board" | "uidBase" | "bonds" | "command" => {
+        "funds" | "hand" | "temp" | "board" | "uidBase" | "bonds" | "command"
+        | "tacticUpgrades" => {
             format!("/self/{key}")
         }
         _ => format!("/self/shop/{key}"),
@@ -203,6 +208,9 @@ impl View {
         }
         if !own["uidBase"].is_u64() && !matches!(op, "freeze" | "refresh" | "upgrade") {
             missing.push(path("uidBase"));
+        }
+        if op == "buy" && self.needs.contains_key("/self/tacticUpgrades") {
+            missing.push(path("tacticUpgrades"));
         }
         if op == "upgrade" && !shop["upgradePrice"].is_u64() {
             missing.push(path("upgradePrice"));
@@ -405,6 +413,7 @@ impl Session {
                     slot_hints: Default::default(),
                 },
                 pending: vec![],
+                unprojected: None,
             }
         };
         if s.schema != 1
@@ -465,7 +474,15 @@ impl Session {
                     layers as f64
                 )))
             }
-            Some("issue") => self.issue(sh, req),
+            Some("issue") => {
+                let result = self.issue(sh, req)?;
+                if text(&result, "status") != Some("duplicate") {
+                    self.unprojected = (!flag(&result, "applied")
+                        && text(&req["action"], "op") != Some("gain"))
+                    .then(|| req["action"].clone());
+                }
+                Ok(result)
+            }
             Some("observe") => self.observe(sh, req),
             _ => Err("unknown session request".into()),
         }
@@ -785,21 +802,15 @@ impl Session {
         // Resolve all identities against the same rollback baseline, before
         // any row replacement or source-slot removal can erase a moved piece.
         reads.retain(|r| !next.needs.contains_key(&path(r.area)));
-        let mut high = self
-            .high_water
-            .max(observed_state["self"]["uidBase"].as_u64().unwrap_or(0));
-        let full = AREAS.iter().flat_map(|a| list(&observed_state["self"], a));
-        for piece in full.chain(reads.iter().map(|r| &r.value)) {
-            for uid in piece.get("uid").into_iter().chain(list(piece, "itemUids")) {
-                high = high.max(uid.as_u64().unwrap_or(0));
-            }
-        }
-        if high > 1_000_000_000 {
-            return Err("invalid uid or uidBase".into());
-        }
-        for read in &mut reads {
-            read.resolve(&next, &mut high)?;
-        }
+        let action = settled.and(self.unprojected.as_ref());
+        let mut high = self.high_water;
+        slots::resolve_frame(
+            &next,
+            &observed_state["self"],
+            &mut reads,
+            action,
+            &mut high,
+        )?;
         if settled.is_some() {
             let accepted = AREAS
                 .iter()
@@ -811,6 +822,13 @@ impl Session {
             }
             // The unprojected input may have spent money or consumed a card.
             // Only this frame can supply their post-input values.
+            if action.is_none_or(|a| text(a, "op") == Some("buy"))
+                && next.state["self"]["tacticUpgrades"]
+                    .as_object()
+                    .is_some_and(|m| !m.is_empty())
+            {
+                next.invalidate("tacticUpgrades", "purchase may have consumed upgrade");
+            }
             for key in ["funds", "slots", "rewardOffer", "rewardQueue", "stats"] {
                 next.invalidate(key, "unprojected receipt");
             }
@@ -911,6 +929,9 @@ impl Session {
             {
                 return !complete_row(area, &observed_state["self"][area]);
             }
+            if p == "/self/tacticUpgrades" {
+                return !observed_state["self"]["tacticUpgrades"].is_object();
+            }
             if p == "/stats" {
                 req.get("stats").is_none()
             } else {
@@ -978,6 +999,7 @@ impl Session {
         }
         if let Some(seq) = settled {
             self.seq = seq;
+            self.unprojected = None;
         }
         self.current = next;
         self.high_water = high;

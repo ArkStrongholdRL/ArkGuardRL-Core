@@ -15,7 +15,10 @@ def decode(name, receipt, own):
     match = re.fullmatch(r'(buy|sell|reward)(\d+)', name)
     if not match:
         if name in ('freeze', 'refresh', 'level'):
-            return dict(op='upgrade' if name == 'level' else name)
+            action = dict(op='upgrade' if name == 'level' else name)
+            if name != 'freeze' and receipt.get('price') is not None:
+                action['price'] = receipt['price']
+            return action
         return None
     op, slot = match.groups()
     if op != 'sell':
@@ -123,17 +126,40 @@ def measured_effect(op, receipt):
 class SubmittedInput:
     line: int
     action: dict
-    hand: list
+    own: dict
     rnd: int
-    funds: int | None
 
     def gained_slot(self, rnd, cells):
-        """Require a newly sighted copy, not an already owned card of the same type."""
-        if self.rnd != rnd or self.action['op'] not in ('reward', 'buy') or not self.action.get('id'):
+        """A change of location alone is not evidence of an acquisition."""
+        card = self.action.get('id')
+        if self.rnd != rnd or self.action['op'] not in ('reward', 'buy') or not card:
             return None
-        matches = [i for i, p in cells.items() if p and p.get('id') == self.action['id']
-                   and i < len(self.hand) and (self.hand[i] or {}).get('id') != self.action['id']]
+        held = [p for area in ('hand', 'board', 'temp') for p in self.own[area] if p]
+        known = {p.get('uid') for p in held}
+        seen = {i: p for i, p in cells.items() if p and p.get('id') == card}
+        increased = len(seen) > sum(p.get('id') == card for p in held)
+        matches = []
+        for i, piece in seen.items():
+            if piece.get('uid') is not None:
+                if piece['uid'] not in known:
+                    matches.append(i)
+            elif increased and (self.own['hand'][i] or {}).get('id') != card:
+                matches.append(i)
         return matches[0] if len(matches) == 1 else None
+
+
+def complete_snapshot(st):
+    """A new replay segment requires a readable paid shop and a full roster."""
+    own = st['self']
+    shop = own['shop']
+    unread = (key.replace('/', '.').lstrip('.') for key in st.get('unread') or [])
+    required = ('self.hand', 'self.temp', 'self.board', 'self.funds', 'self.shop.slots', 'self.shop.level')
+    return (not any(key.startswith(required) for key in unread)
+            and not shop.get('rewardOffer') and not shop.get('rewardPending')
+            and bool(shop.get('slots')) and isinstance(own.get('funds'), int)
+            and len(own['hand']) == 10 and len(own['temp']) >= 5
+            and all(p is None or (p.get('uid') and p.get('id'))
+                    for area in ('hand', 'board', 'temp') for p in own[area]))
 
 
 def observed_control(view, previous, receipt):
@@ -148,7 +174,8 @@ def observed_control(view, previous, receipt):
     if op == 'upgrade':
         return before.get('level') is not None and before['level'] == own['shop'].get('level')
     funds = receipt.get('fundsBefore', before.get('funds'))
-    return funds is not None and funds == own.get('funds') and previous.funds is not None and funds < previous.funds
+    initial = previous.own.get('funds')
+    return funds is not None and funds == own.get('funds') and initial is not None and funds < initial
 
 
 class Audit:
@@ -158,6 +185,7 @@ class Audit:
         self.first = {}
         self.problems = []
         self.settlements = []
+        self.gaps = []
 
     def measure(self, group, call, *args, **kwargs):
         start = perf_counter_ns()
@@ -167,17 +195,23 @@ class Audit:
         return result
 
     def summary(self):
-        return dict(counts=self.counts, first=self.first, problems=self.problems, settlements=self.settlements,
+        return dict(counts=self.counts, first=self.first, problems=self.problems, gaps=self.gaps,
+                    settlements=self.settlements,
                     median_ms={k: median(v) for k, v in self.times.items()})
 
     def replay(self, paths, file):
-        session = None
+        engine = session = None
         seq = 0
         attachments = {}
         previous = None
         waiting = deque()
+        gap = False
         projected = {}
         observations = self.counts['observations']
+
+        def record_gap(sent):
+            observations['unsettled'] += 1
+            self.gaps.append(dict(file=str(file), line=sent.line, action=sent.action))
 
         def observe(line, snapshot, **options):
             before = session.view()
@@ -241,7 +275,7 @@ class Audit:
                     calibrate(line, event['round'], hand)
                     self.counts['observations']['calibrations'] += 1
                 continue
-            if session and event.get('action') == 'move':
+            if session and not gap and event.get('action') == 'move':
                 if receipt.get('deferred'):
                     self.counts['observations']['deferred'] += 1
                     continue
@@ -251,7 +285,7 @@ class Audit:
                 step = dict(op=op, uid=command.get('uid'), receipt=receipt)
                 self.counts['observations']['moves'] += apply_layout(session, [step])
                 continue
-            if session and event.get('decision') == 'equip income doll' and receipt.get('sourceCleared'):
+            if session and not gap and event.get('decision') == 'equip income doll' and receipt.get('sourceCleared'):
                 slot, after = receipt['itemSlot'], receipt['slotAfter']
                 if after['screenSlot'] == slot and after['status'] == 'empty':
                     # Separate the pre-use balance from the verified post-use slot.
@@ -272,7 +306,7 @@ class Audit:
                 if None not in ids and len(set(ids)) == len(ids):
                     piece['itemUids'] = ids
             if event['action'] == 'end':
-                if session:
+                if session and not gap:
                     observe(line, st)
                     self.counts['observations']['before_layout'] += 1
                     actions = (result.get('layout') or {}).get('actions') or []
@@ -294,8 +328,38 @@ class Audit:
                 observations['not_submitted'] += 1
                 if session is None:
                     continue
-            if session is None:
-                engine = LiveEngine(*paths, mode=st['config']['modeId'])
+            trade = action['op'] in ('buy', 'sell', 'reward')
+            if not skipped:
+                self.counts['actions'][action['op']] += 1
+                if engine is None:
+                    engine = LiveEngine(*paths, mode=st['config']['modeId'])
+                if trade:
+                    self.measure('transaction', engine.transaction, st, action, version=VERSION)
+            # Only acquisitions can be closed by a hand scan. A different
+            # unresolved input breaks continuity. Resume from a complete
+            # snapshot without inferring any of the missing counters.
+            if waiting and (waiting[0].rnd != rnd or complete_snapshot(st)):
+                gap = True
+            if gap:
+                if not complete_snapshot(st):
+                    if not skipped:
+                        # Historical logs can contain only cached holdings.
+                        # Audit the individual input without carrying its
+                        # effects into a later decision or claiming a receipt.
+                        isolated = engine.session(st, version=VERSION)
+                        self.measure('isolated_after_gap', isolated.issue, 1, action)
+                    continue
+                view = session.view()
+                observations['unconfirmed'] += len(view['pending'])
+                for sent in waiting:
+                    record_gap(sent)
+                waiting.clear()
+                own['uidBase'] = max(own.get('uidBase') or 0, view['highWater'])
+                session = engine.session(st, version=VERSION)
+                projected.clear()
+                previous, seq, gap = None, 0, False
+                observations['resumed_from_snapshot'] += 1
+            elif session is None:
                 session = engine.session(st, version=VERSION, opening=st['match']['round'] == 1)
             else:
                 view = session.view()
@@ -308,28 +372,25 @@ class Audit:
                     observations['confirmed_by_next_read'] += 1
             if skipped:
                 continue
-            trade = action['op'] in ('buy', 'sell', 'reward')
-            if trade:
-                self.measure('transaction', engine.transaction, st, action, version=VERSION)
-            self.counts['actions'][action['op']] += 1
-            if waiting and waiting[0].rnd != rnd:
-                observations['unsettled'] += len(waiting)
-                waiting.clear()
-            sent = SubmittedInput(line, action, own['hand'], rnd, own.get('funds'))
+            sent = SubmittedInput(line, action, own, rnd)
             submitted = receipt.get('submitted') or receipt.get('clicked') or measured_effect(action['op'], receipt)
+            projection = None
             if waiting:
-                # Do not reuse the outstanding sequence for another input.
+                isolated = engine.session(st, version=VERSION)
+                self.measure('isolated_while_waiting', isolated.issue, 1, action)
+            else:
+                projection = self.measure('trades' if trade else 'shop', session.issue, seq+1, action)
+            if not projection or not projection.get('applied'):
                 if submitted:
-                    waiting.append(sent)
-                observations['behind_unsettled'] += 1
-                continue
-            result = self.measure('trades' if trade else 'shop', session.issue, seq+1, action)
-            if not result.get('applied'):
-                if submitted:
-                    waiting.append(sent)
-                self.counts['unapplied'][result['reason']] += 1
-                self.problems.append(dict(file=str(file), line=line, action=action, reason=result['reason'],
-                                          missing=result.get('observe', [])))
+                    if action['op'] in ('buy', 'reward') and action.get('id'):
+                        waiting.append(sent)
+                    else:
+                        gap = True
+                        record_gap(sent)
+                if projection:
+                    self.counts['unapplied'][projection['reason']] += 1
+                    self.problems.append(dict(file=str(file), line=line, action=action, reason=projection['reason'],
+                                              missing=projection.get('observe', [])))
                 continue
             seq += 1
             previous = line
@@ -356,7 +417,8 @@ class Audit:
                 observe(line, {}, confirm_through=seq)
                 self.counts['observations']['measured_receipts'] += 1
 
-        observations['unsettled'] += len(waiting)
+        for sent in waiting:
+            record_gap(sent)
         if session:
             observations['pending_at_end'] += len(session.view()['pending'])
             return session.view()
