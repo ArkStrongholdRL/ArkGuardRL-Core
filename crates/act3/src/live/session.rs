@@ -1,31 +1,26 @@
-//! Apply engine actions and overwrite only the fields supplied by the reader.
+//! Game owns the live seat. Screen only tracks external context and visibility.
 mod checkpoint;
 mod observe;
 mod slots;
 mod view;
 use super::*;
 use serde::{Deserialize, Serialize};
-use view::{complete_row, path};
+use std::collections::BTreeMap;
+pub(super) use view::path;
 
-// Only device context, visibility and unresolved identities survive a request.
-// All engine-owned fields are materialized on demand for the API.
-#[derive(Serialize, Deserialize)]
-struct Screen {
-    context: Value,
-    stats: Value,
-    needs: std::collections::BTreeMap<String, String>,
-    slot_hints: std::collections::BTreeMap<String, Value>,
+const SCHEMA: u32 = 5;
+const ROUND_STATS: [&str; 8] = ["steps", "buys", "sells", "spent", "refreshes", "gainedChess", "arts", "extra"];
+const OCCUPIED: &str = "occupied, identity unknown";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Screen {
+    pub context: Value,
+    pub needs: BTreeMap<String, String>,
+    known_stats: BTreeSet<String>,
+    pub steps: i64,
 }
 
 #[derive(Clone)]
-pub(super) struct View {
-    state: Value,
-    stats: Value,
-    needs: std::collections::BTreeMap<String, String>,
-    // Identity hints survive split observations and checkpoints, never a location.
-    slot_hints: std::collections::BTreeMap<String, Value>,
-}
-
 pub struct Session<'d> {
     game: Game<'d>,
     screen: Screen,
@@ -34,157 +29,114 @@ pub struct Session<'d> {
     prep_due: bool,
 }
 
-const SCHEMA: u32 = 5;
-const AREAS: [&str; 3] = ["hand", "temp", "board"];
-const ROUND_STATS: [&str; 7] = [
-    "steps",
-    "buys",
-    "sells",
-    "spent",
-    "refreshes",
-    "gainedChess",
-    "arts",
-];
-
 impl<'d> Session<'d> {
     pub fn open(sh: &'d Shared, req: &Value) -> Res<Self> {
         let _guard = ViewGuard::new();
-        let save = &req["save"];
-        let version = if save.is_null() { req } else { save };
-        if text(version, "version") != Some(transaction::VERSION)
+        let src = req.get("save").unwrap_or(req);
+        if text(src, "version") != Some(transaction::VERSION)
             || text(&sh.d.config["version"], "id") != Some(transaction::VERSION)
         {
             return Err("unsupported data version".into());
         }
-        let (game, screen) = if !save.is_null() {
-            if save["schema"] != SCHEMA || text(save, "mode") != Some(sh.d.mode_id.as_str()) {
+        if let Some(save) = req.get("save") {
+            if save["schema"] != SCHEMA || text(save, "mode") != Some(&sh.d.mode_id) {
                 return Err("unsupported checkpoint or mode".into());
             }
-            let screen = serde_json::from_value::<Screen>(save["screen"].clone())
-                .map_err(|e| e.to_string())?;
-            let (mut game, _) = seat(sh, &json!({"state":screen.context}))?;
+            let screen: Screen = serde_json::from_value(save["screen"].clone()).map_err(|e| e.to_string())?;
+            let mut game = import::base(sh, &screen.context)?;
             checkpoint::load(&mut game, &save["engine"])?;
-            (game, screen)
-        } else {
-            if !req["state"]["self"].is_object() || !req["stats"].is_object() {
-                return Err("invalid initial view".into());
+            import::set_match(&mut game, &screen.context, &Value::Null);
+            let seq = save["seq"].as_u64().ok_or("invalid sequence")?;
+            if game.uid_seq > 1_000_000_000 || seq == u64::MAX {
+                return Err("invalid checkpoint bounds".into());
             }
-            let mut stats = req["stats"].clone();
-            if flag(req, "opening") {
-                if int(&req["state"]["match"], "round") != Some(1) {
-                    return Err("opening requires round one".into());
-                }
-                for key in ROUND_STATS.into_iter().chain(["gold"]) {
-                    if stats.get(key).is_none() {
-                        stats[key] = json!(0);
-                    }
-                }
-                for key in ["extra", "counters"] {
-                    if stats.get(key).is_none() {
-                        stats[key] = json!({});
-                    }
-                }
-            }
-            let mut state = req["state"].clone();
-            if flag(req, "opening") && state["self"]["uidBase"].is_null() {
-                state["self"]["uidBase"] = json!(0);
-            }
-            if flag(req, "opening") && state["self"]["shop"].is_object() && state["self"]["shop"]["freeRefreshes"].is_null() {
-                state["self"]["shop"]["freeRefreshes"] = json!(0);
-            }
-            let mut view = View {
-                state: Value::Null,
-                stats,
-                needs: Default::default(),
-                slot_hints: Default::default(),
-            };
-            let mut high = 0;
-            slots::resolve_frame(&view, &mut state, &mut [], &mut high)?;
-            view.state = state;
-            view.normalize(&mut high)?;
-            Self::validate(sh, &view)?;
-            let game = transaction::import(sh, &json!({"state":view.state, "stats":view.stats}))?;
-            (game, view.into_screen())
-        };
-        let seq = save["seq"].as_u64().unwrap_or(0);
-        if game.uid_seq > 1_000_000_000 || seq == u64::MAX {
-            return Err("invalid checkpoint bounds".into());
+            return Ok(Self {
+                game,
+                screen,
+                seq,
+                frame: save["frame"].as_u64().ok_or("invalid frame")?,
+                prep_due: flag(save, "prep_due"),
+            });
         }
-        Ok(Self {
-            game,
-            screen,
-            seq,
-            frame: save["frame"].as_u64().unwrap_or(0),
-            prep_due: flag(save, "prep_due"),
-        })
+        let state = &req["state"];
+        let own = &state["self"];
+        if !own["shop"].is_object() || !req["stats"].is_object() {
+            return Err("invalid initial view".into());
+        }
+        let opening = flag(req, "opening");
+        if opening && int(&state["match"], "round") != Some(1) {
+            return Err("opening requires round one".into());
+        }
+        let mut screen = Screen {
+            context: json!({"match":{},"self":{"shop":{}}}),
+            needs: BTreeMap::new(),
+            known_stats: BTreeSet::new(),
+            steps: 0,
+        };
+        for key in
+            ["funds", "hand", "temp", "board", "level", "upgradePrice", "slots", "frozen", "uidBase", "freeRefreshes"]
+        {
+            if opening && matches!(key, "freeRefreshes" | "uidBase") {
+                continue;
+            }
+            screen.needs.insert(path(key), "not observed".into());
+        }
+        if opening {
+            screen.known_stats.extend(ROUND_STATS.into_iter().chain(["gold", "counters"]).map(str::to_owned));
+        }
+        let mut session = Self { game: import::base(sh, state)?, screen, seq: 0, frame: 0, prep_due: false };
+        session.calibrate(req)?;
+        import::stock(&mut session.game);
+        Ok(session)
     }
 
-    fn validate(sh: &'d Shared, v: &View) -> Res<()> {
-        if text(&v.state["config"], "modeId").is_some_and(|m| m != sh.d.mode_id)
-            || !int(&v.state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
-        {
-            return Err("invalid mode or round".into());
+    fn guard(&self) -> ViewGuard {
+        let guard = ViewGuard::new();
+        if let Some(diy) = self.game.diy.as_deref() {
+            crate::diy::restore_view(diy);
         }
-        Ok(())
+        guard
     }
 
     pub fn inputs(&mut self, sh: &Shared, req: &Value) -> Res<Decision> {
-        let _guard = ViewGuard::new();
-        let view = self.screen.view(&self.game);
-        decision::decide(sh, &mut self.game, req, &view.state, int(&view.stats, "steps").unwrap_or(0), Some(&view.needs))
+        let _guard = self.guard();
+        decision::decide(sh, &mut self.game, req, &self.screen.context, self.screen.steps, Some(&self.screen))
     }
 
     pub fn request(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
+        let _guard = self.guard();
         match text(req, "method") {
             Some("save") => Ok(json!({
-                "schema": SCHEMA, "version":transaction::VERSION, "mode":sh.d.mode_id,
-                "seq":self.seq, "frame":self.frame, "prep_due":self.prep_due,
-                "screen":self.screen, "engine":checkpoint::save(&self.game)
+                "schema":SCHEMA,"version":transaction::VERSION,"mode":sh.d.mode_id,"seq":self.seq,
+                "frame":self.frame,"prep_due":self.prep_due,"screen":self.screen,"engine":checkpoint::save(&self.game)
             })),
-            Some("view") => {
-                let _guard = ViewGuard::new();
-                let current = self.screen.view(&self.game);
-                let mut view = json!({"state":current.state,"stats":current.stats,"needs":current.needs,
-                    "seq":self.seq,"frame":self.frame,"highWater":u64::from(self.game.uid_seq)});
-                let g = &self.game;
-                view["enemyScale"] = json!(g.d.live_enemy_scale(g.round));
-                if !self.screen.needs.contains_key("/self/command") {
-                    if let Some(mut c) = transaction::command(g) {
-                        let blocked = flag(&view["state"]["self"]["shop"], "rewardPending")
-                            || view["state"]["self"]["shop"]["rewardOffer"].is_object();
-                        let reason = if blocked {
-                            Some("specialRecruit")
-                        } else {
-                            g.command_skill().and_then(|s| g.command_reason(s))
-                        };
-                        c["reason"] = json!(reason);
-                        c["usable"] = json!(!blocked && g.command_usable());
-                        c["targets"] = json!(g
-                            .command_targets()
-                            .iter()
-                            .filter(|_| !blocked)
-                            .map(|t| t.json())
-                            .collect::<Vec<_>>());
-                        view["command"] = c;
-                    }
-                }
-                Ok(view)
-            }
+            Some("view") => Ok(self.view()),
             Some("invest_repeat") => {
                 let layers = req["layers"].as_u64().ok_or("invalid investor layers")?;
                 let id = sh.d.bid("investShip").ok_or("missing investor bond")?;
-                Ok(json!(crate::effects::active_invest_repeat(
-                    &sh.d.bond(id).raw,
-                    layers as f64
-                )))
+                Ok(json!(crate::effects::active_invest_repeat(&sh.d.bond(id).raw, layers as f64)))
             }
-            Some("issue") => self.issue(sh, req),
-            Some("observe") => self.observe(sh, req),
+            Some("issue") => self.issue(req),
+            Some("observe") => {
+                let frame = req["frame"].as_u64().ok_or("missing frame")?;
+                if frame <= self.frame {
+                    return Ok(json!({"status":"duplicate"}));
+                }
+                let mut next = self.clone();
+                let prep = next.calibrate(req)?;
+                next.frame = frame;
+                *self = next;
+                let mut result = json!({"status":"observed","needs":self.screen.needs});
+                if let Some(prep) = prep {
+                    result["prep"] = prep;
+                }
+                Ok(result)
+            }
             _ => Err("unknown session request".into()),
         }
     }
 
-    fn issue(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
+    fn issue(&mut self, req: &Value) -> Res<Value> {
         let seq = req["seq"].as_u64().ok_or("missing sequence")?;
         if seq == 0 {
             return Err("sequences start at one".into());
@@ -200,77 +152,45 @@ impl<'d> Session<'d> {
         if op == "prep" {
             return Err("use round_start to enter prep".into());
         }
-        let _view = ViewGuard::new();
-        let mut input = self.screen.view(&self.game);
-        if op == "gain" && !input.accept_grant(&self.game, a) {
-            return Ok(
-                json!({"status":"partial","applied":false,"needs":self.screen.needs,
-                "observe":self.screen.needs.keys().collect::<Vec<_>>(),"reason":"incomplete observed grant"}),
-            );
-        }
-        if !matches!(op, "freeze" | "upgrade" | "refresh")
-            && !input.state["self"]["uidBase"].is_u64()
-            && !input.needs.contains_key("/self/uidBase")
-        {
-            input.state["self"]["uidBase"] = json!(u64::from(self.game.uid_seq));
-        }
-        let missing = input.missing(a);
-        if !missing.is_empty() {
-            return Ok(
-                json!({"status":"partial","applied":false,"observe":missing,"needs":self.screen.needs,"reason":"missing input"}),
-            );
-        }
-        let action = transaction::resolve(&self.game, &input.state["self"], a);
-        let (mut result, next) = match action
-            .and_then(|a| Self::advance(sh, input, &mut self.game, &a))
-        {
-            Ok(r) => r,
+        let mut next = self.clone();
+        let mut result = match next.advance(op, a) {
+            Ok(result) => result,
             Err(reason) => return Ok(json!({"status":"rejected","applied":false,"reason":reason})),
         };
-        if result["patch"].as_object().is_none_or(|m| m.is_empty()) && result.get("draw").is_none()
-        {
-            result["applied"] = json!(false);
-            return Ok(result);
+        if flag(&result, "applied") {
+            next.seq = seq;
+            *self = next;
+            result["seq"] = json!(seq);
         }
-        if op == "gain" {
-            result["patch"]
-                .as_object_mut()
-                .unwrap()
-                .retain(|k, _| !matches!(k.as_str(), "funds" | "fundsDelta"));
-        }
-        self.screen = next.into_screen();
-        self.seq = seq;
         result["needs"] = json!(self.screen.needs);
-        result["applied"] = json!(true);
-        result["seq"] = json!(seq);
         Ok(result)
     }
 
-    fn advance(
-        sh: &'d Shared,
-        mut next: View,
-        g: &mut Game<'d>,
-        action: &Value,
-    ) -> Res<(Value, View)> {
-        let op = text(action, "op").ok_or("missing action")?;
-        let old_len = list(&next.state["self"]["shop"], "slots").len();
-        let req = json!({"state":next.state,"stats":next.stats,"action":action,"version":transaction::VERSION});
-        let mut candidate = g.clone();
-        let (result, observable) = transaction::run(sh, &req, Some(&mut candidate))?;
-        if result["patch"].as_object().is_some_and(|m| !m.is_empty()) || flag(&result, "draw") {
-            if observable {
-                transaction::export(&candidate, &mut next.state, &mut next.stats, Some(op));
+    fn advance(&mut self, op: &str, a: &Value) -> Res<Value> {
+        let g = &mut self.game;
+        let screen = &mut self.screen;
+        if op == "gain" && !screen.accept_grant(g, a) {
+            return Ok(json!({"status":"partial","applied":false,"observe":screen.needs.keys().collect::<Vec<_>>(),
+                "reason":"incomplete observed grant"}));
+        }
+        let slot = if op == "command" { &a["target"]["slot"] } else { a["from"].get("slot").unwrap_or(&a["slot"]) };
+        let missing = screen.missing(g, op, slot.as_u64().map(|i| i as usize));
+        if !missing.is_empty() {
+            return Ok(json!({"status":"partial","applied":false,"observe":missing,"reason":"missing input"}));
+        }
+        let own = transaction::own(g);
+        let action = transaction::resolve(g, &own, a)?;
+        let old_len = g.shop.slots.len();
+        let (mut result, applied) = transaction::run(g, &own, &screen.stats(g), &action, Some(screen))?;
+        result["applied"] = json!(applied);
+        if applied {
+            if op == "upgrade" && g.shop.slots.len() == old_len + 1 {
+                screen.remap_expanded_shelf(old_len);
             }
-            if op == "upgrade" {
-                next.remap_expanded_shelf(old_len);
-            }
-            next.mask_unknown(&result);
-            let mut high = u64::from(candidate.uid_seq);
-            next.normalize(&mut high)?;
-            if observable {
-                *g = candidate;
+            if !matches!(op, "gain" | "prep" | "choice") {
+                screen.steps += 1;
             }
         }
-        Ok((result, next))
+        Ok(result)
     }
 }

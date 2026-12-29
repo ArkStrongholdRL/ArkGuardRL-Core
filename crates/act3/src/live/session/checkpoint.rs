@@ -1,5 +1,5 @@
 //! Save mutable engine state that a screen cannot reconstruct (for example,
-//! deferred item fusions and stock). Rebind static tables through seat().
+//! deferred item fusions and stock). Rebind static tables through import::base().
 //! Only trusted checkpoints from the same version and mode are accepted.
 use super::*;
 
@@ -32,6 +32,9 @@ fn read<T: serde::de::DeserializeOwned>(data: &Value, key: &str) -> Res<T> {
 
 economy!(
     live,
+    round,
+    band_id,
+    preps_ended,
     shop,
     offers,
     funds,

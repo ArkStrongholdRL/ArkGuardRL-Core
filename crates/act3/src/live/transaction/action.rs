@@ -17,21 +17,33 @@ pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Val
     if matches!(op, "buy" | "reward") {
         let from = action.get("from").unwrap_or(action);
         let expected = if op == "buy" { "shop" } else { "reward" };
-        if area(from).is_some_and(|k| k != expected) { return Err("invalid shelf".into()); }
+        if area(from).is_some_and(|k| k != expected) {
+            return Err("invalid shelf".into());
+        }
         let slot = index(from).ok_or("missing slot")?;
-        if a.get("slot").is_some_and(|v| v != slot as u64) { return Err("stale slot".into()); }
+        if a.get("slot").is_some_and(|v| v != slot as u64) {
+            return Err("stale slot".into());
+        }
         a["slot"] = json!(slot);
     }
     for (field, key) in [
         ("from", if op == "equip" { "itemUid" } else { "uid" }),
-        ("target", "targetUid"), ("sourceItem", "sourceItemUid"), ("consume", "consumeUid"),
+        ("target", "targetUid"),
+        ("sourceItem", "sourceItemUid"),
+        ("consume", "consumeUid"),
     ] {
-        if matches!(op, "buy" | "reward") && field == "from" { continue; }
+        if matches!(op, "buy" | "reward") && field == "from" {
+            continue;
+        }
         let pos = action.get(field).or_else(|| (field == "from" && op == "sell").then_some(action));
-        let Some(pos) = pos else { continue; };
+        let Some(pos) = pos else {
+            continue;
+        };
         if op == "command" && field == "target" {
             if matches!(area(pos), None | Some("shop")) {
-                if area(pos).is_some() { a["target"] = json!({"slot":index(pos).ok_or("missing slot")?}); }
+                if area(pos).is_some() {
+                    a["target"] = json!({"slot":index(pos).ok_or("missing slot")?});
+                }
                 continue;
             }
             if g.command_skill().and_then(|s| text(s, "targetType")) == Some("MAP_TILE") {
@@ -42,10 +54,12 @@ pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Val
         let (zone, i) = match area(pos) {
             Some("hand") => ("hand", index(pos)),
             Some("temp" | "rack") => ("temp", index(pos).filter(|&i| i < TEMP_SIZE)),
-            Some("board") if pos.get("row").is_some() || pos.get("col").is_some() =>
-                ("board", list(own, "board").iter().position(|p| p["row"] == pos["row"] && p["col"] == pos["col"])),
+            Some("board") if pos.get("row").is_some() || pos.get("col").is_some() => {
+                ("board", list(own, "board").iter().position(|p| p["row"] == pos["row"] && p["col"] == pos["col"]))
+            }
             Some("board") if op == "sell" && pos["uid"].is_u64() => ("board", index(pos)),
-            None if op == "sell" && pos["uid"].is_u64() => ["hand", "board"].into_iter()
+            None if op == "sell" && pos["uid"].is_u64() => ["hand", "board"]
+                .into_iter()
                 .find_map(|k| list(own, k).iter().position(|p| p["uid"] == pos["uid"]).map(|i| (k, Some(i))))
                 .ok_or("missing seller")?,
             _ => return Err("invalid physical position".into()),
@@ -55,9 +69,15 @@ pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Val
         if !uid.is_u64() || a.get(key).is_some_and(|id| id != uid) || pos.get("uid").is_some_and(|id| id != uid) {
             return Err("empty or stale position".into());
         }
-        if op == "command" && field == "target" { a["target"] = json!({"uid":uid}); }
-        else { a[key] = uid.clone(); }
-        if op == "sell" && field == "from" { a["area"] = json!(zone); a["slot"] = json!(i); }
+        if op == "command" && field == "target" {
+            a["target"] = json!({"uid":uid});
+        } else {
+            a[key] = uid.clone();
+        }
+        if op == "sell" && field == "from" {
+            a["area"] = json!(zone);
+            a["slot"] = json!(i);
+        }
     }
     Ok(a)
 }
@@ -71,31 +91,18 @@ pub(super) fn execute(
     slot: usize,
     price: Option<i64>,
 ) -> Res<()> {
-    let uid = |key: &str| {
-        a[key]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or("invalid uid")
-    };
+    let uid = |key: &str| a[key].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("invalid uid");
     match op {
         "move" => {
             let to = &a["to"];
             let id = uid("uid")?;
             match area(to) {
                 Some("board") => {
-                    let coord = |k: &str| {
-                        int(to, k)
-                            .and_then(|n| i32::try_from(n).ok())
-                            .ok_or("invalid tile")
-                    };
-                    let dir = text(a, "dir")
-                        .and_then(crate::game::Dir::parse)
-                        .ok_or("invalid direction")?;
+                    let coord = |k: &str| int(to, k).and_then(|n| i32::try_from(n).ok()).ok_or("invalid tile");
+                    let dir = text(a, "dir").and_then(crate::game::Dir::parse).ok_or("invalid direction")?;
                     g.move_to_board(id, coord("row")?, coord("col")?, dir)?;
                 }
-                Some("hand") => {
-                    g.move_to_hand(id, index(to).ok_or("invalid hand index")?)?
-                }
+                Some("hand") => g.move_to_hand(id, index(to).ok_or("invalid hand index")?)?,
                 _ => return Err("invalid destination".into()),
             }
         }
@@ -103,11 +110,7 @@ pub(super) fn execute(
             let target = uid("targetUid")?;
             let mut replace = a
                 .get("replaceSlot")
-                .map(|v| {
-                    v.as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .ok_or("invalid replacement slot")
-                })
+                .map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("invalid replacement slot"))
                 .transpose()?;
             for key in ["replaceUid", "replace"] {
                 if a.get(key).is_none() {
@@ -131,19 +134,15 @@ pub(super) fn execute(
             }
         }
         "command" => {
-            if a.get("effectId")
-                .is_some_and(|id| g.command_skill().and_then(|s| s.get("effectId")) != Some(id))
+            if a.get("effectId").is_some_and(|id| g.command_skill().and_then(|s| s.get("effectId")) != Some(id))
                 || num(a, "price").is_some_and(|n| n != g.command_cost())
             {
                 return Err("stale command".into());
             }
             let empty = serde_json::json!({});
             let requested = a.get("target").unwrap_or(&empty);
-            let target = g
-                .command_targets()
-                .into_iter()
-                .find(|t| &t.json() == requested)
-                .ok_or("unavailable command target")?;
+            let target =
+                g.command_targets().into_iter().find(|t| &t.json() == requested).ok_or("unavailable command target")?;
             if !g.use_command(target) {
                 return Err("unavailable command".into());
             }
@@ -177,20 +176,14 @@ pub(super) fn execute(
                 .ok_or("cannot apply observed grant")?;
                 if let Some(index) = grant.get("slot") {
                     let slot = index.as_u64().ok_or("invalid grant slot")? as usize;
-                    let row = if kind == Kind::Item {
-                        &g.temp[..]
-                    } else {
-                        &g.hand[..]
-                    };
+                    let row = if kind == Kind::Item { &g.temp[..] } else { &g.hand[..] };
                     let piece = row
                         .get(slot)
                         .and_then(Option::as_ref)
                         .filter(|p| p.uid == uid)
                         .ok_or("grant position differs")?;
                     if kind == Kind::Item
-                        && grant["golden"]
-                            .as_bool()
-                            .is_some_and(|gold| g.d.it(piece.id).is_golden != gold)
+                        && grant["golden"].as_bool().is_some_and(|gold| g.d.it(piece.id).is_golden != gold)
                     {
                         return Err("grant variant differs".into());
                     }
@@ -198,12 +191,7 @@ pub(super) fn execute(
             }
         }
         "refresh" => {
-            let cost = if g.shop.free_refreshes > 0 {
-                0.
-            } else {
-                g.d.refresh_price()
-            };
-            if num(a, "price").is_some_and(|p| p != cost) {
+            if num(a, "price").is_some_and(|p| p != g.refresh_cost()) {
                 return Err("stale refresh quote".into());
             }
             g.refresh()?;
@@ -221,31 +209,21 @@ pub(super) fn execute(
             }
             let uid = target["uid"].as_u64().ok_or("missing seller")? as u32;
             if !(session && flag(a, "estimated"))
-                && price.is_some_and(|quote| {
-                    g.piece(uid)
-                        .is_none_or(|p| g.sell_price_of(p) != quote as f64)
-                })
+                && price.is_some_and(|quote| g.piece(uid).is_none_or(|p| g.sell_price_of(p) != quote as f64))
             {
                 return Err("sale quote differs".into());
             }
             g.sell(uid)?;
         }
         "reward" => {
-            if price.is_some_and(|n| n != 0)
-                || (!target["price"].is_null() && int(target, "price") != Some(0))
-            {
+            if price.is_some_and(|n| n != 0) || (!target["price"].is_null() && int(target, "price") != Some(0)) {
                 return Err("not a free choice".into());
             }
             // The source is consumed before the chosen recruit can merge
             // and return worn equipment to the newly freed rack slot.
             if session && a.get("sourceItemUid").is_some() {
                 let uid = uid("sourceItemUid")?;
-                if !g
-                    .temp
-                    .iter()
-                    .take(TEMP_SIZE)
-                    .flatten()
-                    .any(|p| p.uid == uid && p.kind == Kind::Item)
+                if !g.temp.iter().take(TEMP_SIZE).flatten().any(|p| p.uid == uid && p.kind == Kind::Item)
                     || !g.destroy_piece(uid)
                 {
                     return Err("unavailable reward source".into());

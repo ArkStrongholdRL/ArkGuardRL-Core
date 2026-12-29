@@ -8,54 +8,25 @@ mod output;
 mod receipt;
 
 pub(super) use action::resolve;
-pub(super) use input::{import, restore_ids, restore_observed};
-pub(super) use output::{command, export};
+pub(super) use input::restore_observed;
+pub(super) use output::{counters, own};
 use receipt::uncertain;
+use session::Screen;
 
 pub(super) const VERSION: &str = "act3autochess@V3_1_2";
-const TACTICS: [(&str, &str); 2] = [
-    ("chess", "effect:builtin_next_buy_elite"),
-    ("item", "effect:builtin_next_buy_golden_item"),
-];
+const TACTICS: [(&str, &str); 2] =
+    [("chess", "effect:builtin_next_buy_elite"), ("item", "effect:builtin_next_buy_golden_item")];
 
 fn streams(g: &Game) -> [u32; 6] {
-    [
-        &g.rng_setup,
-        &g.rng_shop,
-        &g.rng_meta,
-        &g.rng_draft,
-        &g.rng_waves,
-        &g.rng_bots,
-    ]
-    .map(|r| r.state())
+    [&g.rng_setup, &g.rng_shop, &g.rng_meta, &g.rng_draft, &g.rng_waves, &g.rng_bots].map(|r| r.state())
 }
 
 fn project(sh: &Shared, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
-    run(sh, req, None).map(|(receipt, _)| receipt)
-}
-
-/// The caller owns the candidate and publishes it only after successful
-/// validation. A rejection or an unobservable draw cannot mutate the seat.
-pub(super) fn run<'d>(
-    sh: &'d Shared,
-    req: &Value,
-    candidate: Option<&mut Game<'d>>,
-) -> Res<(Value, bool)> {
-    let unavailable = |receipt| Ok((receipt, false));
-    let session = candidate.is_some();
     let state = &req["state"];
     let own = &state["self"];
     let shop = &own["shop"];
     let a = &req["action"];
-    let op = text(a, "op").ok_or("missing op")?;
-    let shop_action = session && matches!(op, "refresh" | "freeze" | "upgrade");
-    let gain = session && op == "gain";
-    let direct = session
-        && matches!(
-            op,
-            "move" | "equip" | "destroy" | "command" | "prep" | "choice"
-        );
     let mode = sh.d.mode_id.as_str();
     if !sh.d.config["modes"][mode].is_object()
         || text(&state["config"], "modeId").is_some_and(|s| s != mode)
@@ -64,26 +35,68 @@ pub(super) fn run<'d>(
     {
         return Err("unsupported mode or data version".into());
     }
-    if !direct && !shop_action && !gain && !matches!(op, "buy" | "sell" | "reward") {
+    if !matches!(text(a, "op"), Some("buy" | "sell" | "reward")) {
         return Err("unsupported action".into());
     }
     if !int(&state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
-        || int(shop, "level").is_some_and(|l| !(1..=sh.d.max_shop_level()).contains(&l))
-        || !session
-            && (int(shop, "level").is_none()
-                || !int(own, "funds").is_some_and(|n| n >= 0)
-                || !int(shop, "freeRefreshes").is_some_and(|n| n >= 0)
-                || list(own, "hand").len() != HAND_SIZE
-                || list(own, "temp").len() < TEMP_SIZE
-                || !own["board"].is_array())
+        || !int(shop, "level").is_some_and(|l| (1..=sh.d.max_shop_level()).contains(&l))
+        || !own["funds"].is_u64()
+        || !shop["freeRefreshes"].is_u64()
+        || list(own, "hand").len() != HAND_SIZE
+        || list(own, "temp").len() < TEMP_SIZE
+        || !own["board"].is_array()
     {
-        return unavailable(uncertain(
-            "incomplete seat",
-            &["hand", "temp", "board", "shop", "funds"],
-        ));
+        return Ok(uncertain("incomplete seat", &["hand", "temp", "board", "shop", "funds"]));
     }
+    let mut ids = BTreeSet::new();
+    let mut tiles = BTreeSet::new();
+    for area in ["hand", "temp", "board"] {
+        for v in list(own, area).iter().filter(|v| !v.is_null()) {
+            if !v["uid"].is_u64() || list(v, "items").len() != list(v, "itemUids").len() {
+                return Ok(uncertain("missing piece or equipment identity", &["hand", "temp", "board"]));
+            }
+            if area == "board" && !tiles.insert((int(v, "row"), int(v, "col"))) {
+                return Err("duplicate tile".into());
+            }
+            for id in std::iter::once(&v["uid"]).chain(list(v, "itemUids")) {
+                if !ids.insert(id.as_u64().filter(|n| (1..=1_000_000_000).contains(n)).ok_or("invalid uid")?) {
+                    return Err("duplicate uid".into());
+                }
+            }
+        }
+    }
+    let mut g = seat(sh, req)?.0;
+    let high = own["uidBase"].as_u64().unwrap_or(0).max(ids.last().copied().unwrap_or(0));
+    if high > 1_000_000_000 {
+        return Err("invalid uidBase".into());
+    }
+    g.uid_seq = high as u32;
+    run(&mut g, own, &req["stats"], a, None).map(|(receipt, _)| receipt)
+}
+
+/// Both entry points execute an action on the supplied Game. Only a successful
+/// action is committed by the session.
+pub(super) fn run(
+    g: &mut Game,
+    own: &Value,
+    stats: &Value,
+    a: &Value,
+    screen: Option<&mut Screen>,
+) -> Res<(Value, bool)> {
+    let unavailable = |receipt| Ok((receipt, false));
+    let session = screen.is_some();
+    let shop = &own["shop"];
     let reward = &shop["rewardOffer"];
-    if (shop_action || op == "command") && (reward.is_object() || flag(shop, "rewardPending")) {
+    let op = text(a, "op").ok_or("missing op")?;
+    let shop_action = matches!(op, "refresh" | "freeze" | "upgrade");
+    let gain = op == "gain";
+    let direct = matches!(op, "move" | "equip" | "destroy" | "command" | "prep" | "choice");
+    if !direct && !shop_action && !gain && !matches!(op, "buy" | "sell" | "reward") {
+        return Err("unsupported action".into());
+    }
+    if (shop_action || matches!(op, "buy" | "command"))
+        && screen.as_ref().map_or_else(|| flag(shop, "rewardPending") || !g.offers.is_empty(), |s| s.blocked(g))
+    {
         return Err("outstanding reward".into());
     }
     let price = int(a, "price").filter(|n| *n >= 0);
@@ -115,59 +128,18 @@ pub(super) fn run<'d>(
         {
             return Err("stale or unavailable target".into());
         }
-        if op == "buy"
-            && (!int(target, "price")
-                .is_some_and(|n| n >= 0 && price.is_none_or(|quote| quote == n))
-                || reward.is_object()
-                || flag(shop, "rewardPending"))
-        {
-            return Err("stale price or outstanding reward".into());
+        if op == "buy" && !int(target, "price").is_some_and(|n| n >= 0 && price.is_none_or(|quote| quote == n)) {
+            return Err("stale price".into());
         }
         (target, slot)
     };
-    if !session
-        && ["hand", "temp", "board"]
-            .iter()
-            .flat_map(|k| list(own, k))
-            .any(|p| {
-                !p.is_null()
-                    && (!p["uid"]
-                        .as_u64()
-                        .is_some_and(|n| (1..=1_000_000_000).contains(&n))
-                        || (!shop_action && list(p, "items").len() != list(p, "itemUids").len()))
-            })
-    {
-        return unavailable(uncertain(
-            "missing piece or equipment identity",
-            &["hand", "temp", "board"],
-        ));
-    }
-    // seat validates the mode-legal identity and restores the current command.
-    // Full-chain compatibility is required only for opening a simulation.
-    let mut standalone;
-    let g = if let Some(game) = candidate {
-        if let Some(st) = game.diy.as_deref() {
-            crate::diy::restore_view(st);
-        }
-        game
-    } else {
-        standalone = seat(sh, req)?.0;
-        input::restore_ids(&mut standalone, own, false)?;
-        input::restore_counters(&mut standalone, &req["stats"])?;
-        &mut standalone
-    };
     if let Err(reason) = g.validate_trade_buffs() {
-        return unavailable(uncertain(
-            &reason,
-            &["hand", "temp", "board", "shop", "funds"],
-        ));
+        return unavailable(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
     }
     let live = g.live.unwrap();
     g.live = Some(LiveView {
         projecting: true,
-        unread_carrier: list(own, "hand")
-            .iter()
-            .any(|p| flag(p, "occupied") && text(p, "id").is_none()),
+        unread_carrier: screen.as_ref().is_some_and(|s| s.needs.keys().any(|p| p.starts_with("/self/hand/"))),
         right_half: live.right_half,
         enemy_scale: live.enemy_scale,
         enemy_attack: live.enemy_attack,
@@ -176,10 +148,8 @@ pub(super) fn run<'d>(
     if g.bond_choice.as_ref().is_some_and(|v| v.1.is_none()) {
         return unavailable(uncertain("bond choice unresolved", &["bonds"]));
     }
-    let stats = &req["stats"];
     if session
-        && text(g.command_skill().unwrap_or(&Value::Null), "unlockType")
-            == Some("band_skill_load_by_coin_cost")
+        && text(g.command_skill().unwrap_or(&Value::Null), "unlockType") == Some("band_skill_load_by_coin_cost")
         && num(stats, "gold").is_none()
         && matches!(op, "buy" | "upgrade" | "refresh")
     {
@@ -190,7 +160,6 @@ pub(super) fn run<'d>(
     }
     let offers = g.offers.len();
     let merges = (g.stats.merges, g.stats.item_merges);
-    let before = output::holdings(g);
     let funds = g.funds;
     let rng = streams(g);
     // soldSlot already describes the ordinary purchase. Detect every other
@@ -208,10 +177,7 @@ pub(super) fn run<'d>(
 
     // A trade can unlock a different command.
     if let Err(reason) = g.validate_trade_buffs() {
-        return unavailable(uncertain(
-            &reason,
-            &["hand", "temp", "board", "shop", "funds"],
-        ));
+        return unavailable(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
     }
     if gain {
         g.funds = funds;
@@ -221,77 +187,38 @@ pub(super) fn run<'d>(
     }
     if streams(g) != rng {
         if gain {
-            return unavailable(uncertain(
-                "unresolved grant effects",
-                &["hand", "temp", "board"],
-            ));
+            return unavailable(uncertain("unresolved grant effects", &["hand", "temp", "board"]));
         }
         return unavailable(receipt::random_draw(g, op, a, session, slot));
     }
-    if shop_action
-        && before != output::holdings(g)
-        && ["hand", "board", "temp"]
-            .iter()
-            .flat_map(|k| list(own, k))
-            .any(|p| list(p, "items").len() != list(p, "itemUids").len())
-    {
-        return unavailable(uncertain(
-            "equipment identity needed by shop effect",
-            &["hand", "board", "temp"],
-        ));
-    }
-    let mut result = receipt::describe(
-        g,
-        before,
-        funds,
-        stats,
-        op,
-        slot,
-        if session {
-            !shop_action && g.shop.slots != expected_shop
-        } else {
-            g.shop.slots != expected_shop || g.shop.upgrade_price != upgrade_price
-        },
-        merges, offers,
-    )?;
+    let mut observe_slots = None;
     if session {
-        // Harness numbers chess first and equipment last. Expansion keeps
-        // existing cards at their screen coordinates. The new empty cell takes
-        // the old equipment index in screen order (last in Harness order).
-        let expanded = op == "upgrade" && g.shop.slots.len() != expected_shop.len();
+        // Expansion rotates the fixed equipment to slot zero in device order.
+        let n = expected_shop.len();
+        let expanded = op == "upgrade" && g.shop.slots.len() != n;
         let mapped = expanded
-            && old_layout == Some((expected_shop.len().saturating_sub(1), 1))
-            && g.shop.layout == Some((expected_shop.len(), 1))
-            && g.shop.slots.len() == expected_shop.len() + 1
-            && !expected_shop.is_empty()
-            && g.shop.slots[expected_shop.len() - 1].is_none();
-        let observe_slots = match op {
+            && n > 0
+            && old_layout == Some((n - 1, 1))
+            && g.shop.layout == Some((n, 1))
+            && g.shop.slots.len() == n + 1
+            && g.shop.slots[n - 1].is_none();
+        observe_slots = match op {
             "refresh" => Some("refresh draw"),
             _ if g.live.unwrap().unknown_shop => Some("random shelf"),
             "upgrade" if expanded && !mapped => Some("unknown shop layout"),
             _ => None,
         };
-        if shop_action && observe_slots.is_none() && mapped {
-            // The live seat and subsequent requests use device order.
-            g.shop.slots.rotate_right(1);
-        }
-        if g.live.unwrap().unknown_shop {
+        if observe_slots.is_some() {
             g.shop.slots.fill(None);
-        } else if let Some(slot) = g.live.unwrap().unknown_slot {
-            if let Some(card) = g.shop.slots.get_mut(slot) {
-                *card = None;
-            }
+        } else if mapped {
+            g.shop.slots.rotate_right(1);
+        } else if let Some(i) = g.live.unwrap().unknown_slot {
+            g.shop.slots[i] = None;
         }
-        receipt::session_patch(
-            g,
-            req,
-            op,
-            shop_action,
-            upgrade_price,
-            observe_slots,
-            &mut result,
-        );
     }
+    let changed = (!shop_action && g.shop.slots != expected_shop && g.live.unwrap().unknown_slot.is_none())
+        || (!session && g.shop.upgrade_price != upgrade_price);
+    let result = receipt::describe(g, own, funds, stats, op, slot, changed, merges, offers, screen, observe_slots)?;
     // An unrelated action never settles an earlier screen draw.
     if !gain {
         let current = g.live.as_mut().unwrap();
@@ -302,9 +229,7 @@ pub(super) fn run<'d>(
 }
 
 pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {
-    Ok(project(sh, req).unwrap_or_else(
-        |reason| json!({"status":"rejected","reason":reason,"patch":{},"observe":[]}),
-    ))
+    Ok(project(sh, req).unwrap_or_else(|reason| json!({"status":"rejected","reason":reason,"patch":{},"observe":[]})))
 }
 
 #[test]

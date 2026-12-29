@@ -21,7 +21,7 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
 }
 
 pub(super) fn decide(sh: &Shared, g: &mut Game, req: &Value, state: &Value, steps: i64,
-    needs: Option<&std::collections::BTreeMap<String, String>>) -> Res<Decision> {
+    screen: Option<&super::session::Screen>) -> Res<Decision> {
     let (m, own) = (&state["match"], &state["self"]);
     let phase = text(req, "phase").ok_or("no phase")?;
     let st = St { refreshes: g.rc.refreshes, buys: g.rc.buys, sells: g.rc.sells, steps };
@@ -47,6 +47,7 @@ pub(super) fn decide(sh: &Shared, g: &mut Game, req: &Value, state: &Value, step
         p => return Err(format!("unknown phase {p}")),
     };
     // ---- the candidates a player can carry out now, with where a moved piece goes
+    let needs = screen.map(|s| &s.needs);
     let unread = |area: &str, cell: &str| needs.is_some_and(|n|
         n.contains_key(&format!("/self/{area}")) || n.contains_key(&format!("/self/{area}/{cell}")));
     let tiles: Vec<_> = tiles_of(own).unwrap_or_default().into_iter().filter(|(r,c)|
@@ -54,10 +55,10 @@ pub(super) fn decide(sh: &Shared, g: &mut Game, req: &Value, state: &Value, step
             flag(p,"occupied") && int(p,"row") == Some(*r as i64) && int(p,"col") == Some(*c as i64))).collect();
     let known_free = |area: &str, i: usize| !unread(area, &i.to_string()) && own[area][i].is_null();
     let bench = g.hand.iter().enumerate().position(|(i,x)| x.is_none() && known_free("hand",i));
-    let level = own.get("shop").and_then(|s| num(s, "upgradePrice")).is_some();
+    let level = screen.is_some() || num(&own["shop"], "upgradePrice").is_some();
     let mut acts = vec![];
     cands.retain(|c| {
-        if let Some(needs) = needs {
+        if let Some(screen) = screen {
             let (op, slot) = match c.act {
                 Act::Buy(i) => ("buy", Some(i)),
                 Act::Offer(i) => ("reward", Some(i)),
@@ -67,8 +68,8 @@ pub(super) fn decide(sh: &Shared, g: &mut Game, req: &Value, state: &Value, step
                 _ => ("", None),
             };
             if matches!(op, "buy" | "freeze" | "upgrade" | "refresh") &&
-                (!g.offers.is_empty() || flag(&own["shop"], "rewardPending")) { return false; }
-            if !op.is_empty() && !super::session::View::missing_inputs(own, needs, op, slot).is_empty() { return false; }
+                screen.blocked(g) { return false; }
+            if !op.is_empty() && !screen.missing(g, op, slot).is_empty() { return false; }
         }
         let mut act: Value = serde_json::from_str(&c.act.json()).unwrap();
         let item_ok = |g: &Game, u: u32| g.piece(u).is_some_and(|p| p.kind != Kind::Item || !excluded(&g.d.it(p.id).id));
