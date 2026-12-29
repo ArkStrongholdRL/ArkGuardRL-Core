@@ -143,7 +143,7 @@ session = engine.restore_session(checkpoint)
 - 仅在第一回合首个动作前使用 `opening=True`。中途接管传已知的持仓、装备身份和 `stats`。动作序号和观测帧号独立递增，只有 `applied=True` 才消耗动作序号。它表示引擎接受了输入，实机结果以观测为准。
 - 策略使用 `view()` 或 `inputs()`。同一动作中已知变化立即生效，`needs` 用路径和原因标出需要补读的部分。刷新已经扣费时，等观测到货架再买。装备待识别不影响已知费用的刷新。
 - `observe` 只传本帧读到的值。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。省略表示没读，`None` 表示空，`{"occupied": True}` 表示占用但身份未知。会话分配新 UID，局部补读无需另传 `uidBase`。
-- 正常进入紧邻的下一回合时传 `match.round` 和 `round_start=True`，返回的 `prep` 描述本轮效果。同帧实测值优先。中途接管不传该标志。只读到合成或补位结果时直接 `observe`，不再发 `gain`。
+- 正常进入紧邻的下一回合时传 `match.round` 和 `round_start=True`，返回的 `prep` 描述本轮效果。整备所需的身份未读齐时，补齐观测后执行一次，存档恢复保留这一状态。同帧实测值优先。中途接管不传该标志。只读到合成或补位结果时直接 `observe`，不再发 `gain`。
 - 只修正余额会保留计数。已知计数用 `stats` 覆盖，无法确认的用 `stats={"buys": None, "spent": None, "gold": None}` 等显式置为未知。Core 不根据余额差推断历史。
 - `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 3 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
 
@@ -155,7 +155,7 @@ session = engine.restore_session(checkpoint)
 | `refresh`、`freeze`、`upgrade` | 刷新、冻结和升级由引擎处理。 |
 | `gain` | 只在看到原始赠品时提交一次，传 `source`（prep 或 choice）和 `grants`。 |
 | `move` | `uid` 和 `to={"area":"board","row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","idx":4}`。 |
-| `equip`、`destroy` | 穿戴、替换、使用消耗品传 `itemUid` 与 `targetUid`。销毁传 `uid`。 |
+| `equip`、`destroy` | 穿戴和使用消耗品传 `itemUid` 与 `targetUid`。满装时用 `replaceSlot`（从 0 开始）或 `replaceUid`（也接受 `replace`）指定替换对象。省略时替换最早穿戴的装备，指定对象不匹配时拒绝操作。销毁传 `uid`。 |
 | `command` | 从 `view()["command"]` 读取 `currentCost`、`usable`、`reason` 和 `targets`。传选中的 `target`，可带 `effectId` 和 `price`。 |
 
 - 旧 Harness 读取的 `pending` 和 `pendingAreas` 始终为空，`confirm` 不再改变状态。已移除 `missed`、`confirm_through` 和 `settled_seq`。调用方直接提交观测，不再等待冲突或回滚报告。

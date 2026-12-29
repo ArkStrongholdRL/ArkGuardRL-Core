@@ -55,8 +55,21 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
     let known_free = |area: &str, i: usize| !unread(area, &i.to_string()) && own[area][i].is_null();
     let bench = g.hand.iter().enumerate().position(|(i,x)| x.is_none() && known_free("hand",i));
     let level = own.get("shop").and_then(|s| num(s, "upgradePrice")).is_some();
+    let needs = req.get("needs").map(|v| serde_json::from_value(v.clone())).transpose()
+        .map_err(|_| "invalid session needs")?;
     let mut acts = vec![];
     cands.retain(|c| {
+        if let Some(needs) = &needs {
+            let (op, slot) = match c.act {
+                Act::Buy(i) => ("buy", Some(i)),
+                Act::Offer(i) => ("reward", Some(i)),
+                Act::Level => ("upgrade", None),
+                Act::Field(_) | Act::Bench(_) => ("move", None),
+                Act::Refresh | Act::Freeze | Act::Sell(_) | Act::Equip(..) => (c.act.kind(), None),
+                _ => ("", None),
+            };
+            if !op.is_empty() && !super::session::View::missing_inputs(own, needs, op, slot).is_empty() { return false; }
+        }
         let mut act: Value = serde_json::from_str(&c.act.json()).unwrap();
         let item_ok = |g: &Game, u: u32| g.piece(u).is_some_and(|p| p.kind != Kind::Item || !excluded(&g.d.it(p.id).id));
         let ok = match c.act {

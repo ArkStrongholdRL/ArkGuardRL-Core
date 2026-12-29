@@ -127,9 +127,32 @@ impl View {
 
     pub(super) fn missing(&self, action: &Value) -> Vec<String> {
         let op = text(action, "op").unwrap();
-        let own = &self.state["self"];
+        let slot = if op == "command" {
+            &action["target"]["slot"]
+        } else {
+            &action["slot"]
+        };
+        Self::missing_inputs(
+            &self.state["self"],
+            &self.needs,
+            op,
+            slot.as_u64().map(|i| i as usize),
+        )
+    }
+
+    /// Used both when selecting model candidates and when committing the action.
+    pub(in crate::live) fn missing_inputs(
+        own: &Value,
+        needs: &std::collections::BTreeMap<String, String>,
+        op: &str,
+        slot: Option<usize>,
+    ) -> Vec<String> {
         let shop = &own["shop"];
         let mut missing = Vec::new();
+        let item_purchase = op == "buy"
+            && slot
+                .and_then(|i| list(shop, "slots").get(i))
+                .is_some_and(|card| text(card, "kind") == Some("item"));
         let shop_only = matches!(op, "freeze" | "refresh" | "upgrade");
         if matches!(op, "refresh" | "upgrade" | "buy" | "command") && !own["funds"].is_u64() {
             missing.push(path("funds"));
@@ -150,14 +173,25 @@ impl View {
                     continue;
                 }
                 let prefix = format!("/self/{area}/");
-                missing.extend(
-                    self.needs
-                        .keys()
-                        .filter(|p| p.starts_with(&prefix))
-                        .cloned(),
-                );
+                // An equipment purchase uses the rack. Unidentified hand cards
+                // stay occupied, while known attachments still need real UIDs.
+                let unrelated = |p: &Value| {
+                    item_purchase
+                        && area == "hand"
+                        && flag(p, "occupied")
+                        && text(p, "id").is_none()
+                };
+                for key in needs.keys().filter(|k| k.starts_with(&prefix)) {
+                    if !own
+                        .pointer(key.strip_prefix("/self").unwrap())
+                        .is_some_and(unrelated)
+                    {
+                        missing.push(key.clone());
+                    }
+                }
                 for (i, p) in list(own, area).iter().enumerate() {
                     if p.is_null()
+                        || unrelated(p)
                         || (p["uid"].is_u64()
                             && list(p, "items").len() == list(p, "itemUids").len())
                     {
@@ -174,7 +208,7 @@ impl View {
                 }
             }
         }
-        if op == "buy" && self.needs.contains_key("/self/tacticUpgrades") {
+        if op == "buy" && needs.contains_key("/self/tacticUpgrades") {
             missing.push(path("tacticUpgrades"));
         }
         if op == "upgrade" && !shop["upgradePrice"].is_u64() {
@@ -183,20 +217,15 @@ impl View {
         if matches!(op, "freeze" | "upgrade") && !shop["frozen"].is_boolean() {
             missing.push(path("frozen"));
         }
-        if (op == "buy" || action["target"]["slot"].is_u64()) && !shop["slots"].is_array() {
+        if (op == "buy" || op == "command" && slot.is_some()) && !shop["slots"].is_array() {
             missing.push(path("slots"));
         }
-        if op == "command" && self.needs.contains_key("/self/command") {
+        if op == "command" && needs.contains_key("/self/command") {
             missing.push(path("command"));
         }
-        let slot = if op == "buy" {
-            &action["slot"]
-        } else {
-            &action["target"]["slot"]
-        };
-        if let Some(slot) = slot.as_u64() {
+        if let Some(slot) = slot.filter(|_| matches!(op, "buy" | "command")) {
             let key = format!("/self/shop/slots/{slot}");
-            if self.needs.contains_key(&key) {
+            if needs.contains_key(&key) {
                 missing.push(key);
             }
         }

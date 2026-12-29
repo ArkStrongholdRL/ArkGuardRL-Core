@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use view::{complete_row, path};
 
 #[derive(Clone, Serialize, Deserialize)]
-struct View {
+pub(super) struct View {
     state: Value,
     stats: Value,
     needs: std::collections::BTreeMap<String, String>,
@@ -27,6 +27,8 @@ pub struct Session<'d> {
     seq: u64,
     frame: u64,
     high_water: u64,
+    #[serde(default)]
+    prep_due: bool,
     current: View,
 }
 
@@ -77,6 +79,7 @@ impl<'d> Session<'d> {
                 seq: 0,
                 frame: 0,
                 high_water: 0,
+                prep_due: false,
                 current: View {
                     state,
                     stats,

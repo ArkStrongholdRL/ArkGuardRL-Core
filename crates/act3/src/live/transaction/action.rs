@@ -40,7 +40,32 @@ pub(super) fn execute(
                 _ => return Err("invalid destination".into()),
             }
         }
-        "equip" => g.equip(uid("itemUid")?, uid("targetUid")?)?,
+        "equip" => {
+            let target = uid("targetUid")?;
+            let mut replace = a
+                .get("replaceSlot")
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or("invalid replacement slot")
+                })
+                .transpose()?;
+            for key in ["replaceUid", "replace"] {
+                if a.get(key).is_none() {
+                    continue;
+                }
+                let old = uid(key)?;
+                let i = g
+                    .piece(target)
+                    .and_then(|p| p.items.iter().position(|it| it.uid == old))
+                    .ok_or("stale replacement uid")?;
+                if replace.is_some_and(|slot| slot != i) {
+                    return Err("replacement target differs".into());
+                }
+                replace = Some(i);
+            }
+            g.equip_replacing(uid("itemUid")?, target, replace)?;
+        }
         "destroy" => {
             if !g.destroy_item(uid("uid")?) {
                 return Err("unavailable item".into());

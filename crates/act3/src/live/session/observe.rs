@@ -52,12 +52,15 @@ impl<'d> Session<'d> {
         let mut next = self.current.clone();
         let mut high = self.high_water;
         let mut prep = Value::Null;
+        let mut prep_due = self.prep_due;
+        let mut resolved = false;
         if round > old_round {
+            prep_due = round == old_round + 1 && flag(req, "round_start");
             next.stats
                 .as_object_mut()
                 .unwrap()
                 .retain(|k, _| matches!(k.as_str(), "gold" | "counters"));
-            if round == old_round + 1 && flag(req, "round_start") {
+            if prep_due {
                 for k in ROUND_STATS {
                     next.stats[k] = json!(0);
                 }
@@ -70,26 +73,61 @@ impl<'d> Session<'d> {
                 });
                 next.state["match"]["round"] = json!(round);
                 self.validate(sh, &next)?;
+            }
+        }
+        if prep_due && !flag(req, "layout") {
+            let action = json!({"op":"prep"});
+            let missing = next.missing(&action);
+            let mut candidate = self.game.clone();
+            if !missing.is_empty() {
+                // Only fill missing inputs here. The full frame is applied below
+                // after the hooks so an observed outcome always wins.
+                slots::resolve_frame(&next, &mut observed_state, &mut reads, &mut high)?;
+                resolved = true;
+                let observed = &observed_state["self"];
+                for area in AREAS {
+                    let key = path(area);
+                    let prefix = format!("{key}/");
+                    if complete_row(area, &observed[area])
+                        && missing.iter().any(|p| *p == key || p.starts_with(&prefix))
+                    {
+                        next.state["self"][area] = observed[area].clone();
+                        next.needs
+                            .retain(|p, _| *p != key && !p.starts_with(&prefix));
+                    }
+                }
+                for cell in reads.iter().filter(|c| missing.contains(&c.path)) {
+                    cell.apply(&mut next)?;
+                }
+                if missing.contains(&path("level")) && observed["shop"]["level"].is_u64() {
+                    next.state["self"]["shop"]["level"] = observed["shop"]["level"].clone();
+                }
+                next.normalize(&mut high)?;
+                candidate = None;
+            }
+            let missing = next.missing(&action);
+            if missing.is_empty() {
                 let _guard = ViewGuard::new();
-                let mut candidate = self.game.clone();
                 if let Some(g) = &mut candidate {
                     g.round = round;
-                    g.rc = Default::default();
-                }
-                let action = json!({"op":"prep"});
-                let missing = next.missing(&action);
-                if missing.is_empty() {
-                    (prep, next) = Self::advance(sh, &next, &mut candidate, &action)?;
-                    high = high.max(prep["allocatedThrough"].as_u64().unwrap_or(0));
-                    if let Some(patch) = prep["patch"].as_object_mut() {
-                        patch.retain(|k, _| {
-                            !matches!(k.as_str(), "funds" | "freeRefreshes" | "upgradePrice")
-                        });
+                    if round > old_round {
+                        g.rc = Default::default();
                     }
-                } else {
-                    prep = json!({"status":"partial","observe":missing,"reason":"incomplete prep input"});
                 }
+                (prep, next) = Self::advance(sh, &next, &mut candidate, &action)?;
+                high = high.max(prep["allocatedThrough"].as_u64().unwrap_or(0));
+                if let Some(patch) = prep["patch"].as_object_mut() {
+                    patch.retain(|k, _| {
+                        !matches!(k.as_str(), "funds" | "freeRefreshes" | "upgradePrice")
+                    });
+                }
+                prep_due = false;
+            } else {
+                prep =
+                    json!({"status":"partial","observe":missing,"reason":"incomplete prep input"});
             }
+        }
+        if round > old_round {
             for k in [
                 "funds",
                 "slots",
@@ -136,7 +174,9 @@ impl<'d> Session<'d> {
                 }
             }
         }
-        slots::resolve_frame(&next, &mut observed_state, &mut reads, &mut high)?;
+        if !resolved {
+            slots::resolve_frame(&next, &mut observed_state, &mut reads, &mut high)?;
+        }
         let overflow = list(&next.state["self"], "temp")
             .get(TEMP_SIZE..)
             .unwrap_or_default()
@@ -281,6 +321,7 @@ impl<'d> Session<'d> {
                 g.lp = num(own, "lp").unwrap_or(g.lp);
             }
         }
+        self.prep_due = prep_due;
         self.current = next;
         self.high_water = high;
         self.frame = frame;
