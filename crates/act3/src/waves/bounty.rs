@@ -117,3 +117,27 @@ fn bounty_plan(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bou
     }
     (specs, retime)
 }
+
+#[test]
+fn one_bounty_splits_the_host_without_stretching_its_spawn_window() {
+    let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+    let wave = WaveJs {
+        template_id: Some("act3autochess_02".into()),
+        actions: vec![super::field::Action { index: 0, count: 3, valid: true, server: true }],
+        spawns: vec![json!({"actionIndex": 0, "time": 3, "interval": 5, "count": 3})],
+        routes: json!([]), time_limit: 60.0, overrides: json!({}), leader: false,
+    };
+    let bonus = crate::game::Bounty {
+        id: "bonus".into(), card: json!({"enemyKey": "enemy_1007_slime", "coin": 2}),
+        rounds_left: 1, chooser: None, econ_pick: None,
+    };
+    let spawns = with_bounties(&d, 2, &wave, &[bonus], "seat");
+    // The host has three spawns in 15 seconds. Insert the bounty after the first.
+    assert_eq!(spawns.len(), 3);
+    assert_eq!(spawns[0]["count"], 1);
+    assert_eq!(spawns[1]["count"], 2);
+    assert_eq!(spawns[1]["time"], 10.5);
+    assert_eq!(spawns[1]["interval"], 3.75);
+    assert_eq!(spawns[2]["time"], 6.75);
+    assert_eq!(spawns[2]["bounty"]["ownerPlayerId"], "seat");
+}

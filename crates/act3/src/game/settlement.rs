@@ -229,3 +229,18 @@ fn a_perfect_bounty_needs_a_boss_victory_but_ignores_uncounted_leaks() {
     assert_eq!(g.pending_funds - before, 5.0);
     assert!(g.bounties.is_empty());
 }
+
+#[test]
+fn battle_caps_permanent_layers_and_replaces_the_temporary_bag() {
+    let d = crate::data::Data::load(&crate::data::version_dir(), "mode_single_20");
+    let mut g = Game::new(&d, 42);
+    let id = d.bid("ursusShip").unwrap();
+    g.set_layers(id, 998.0);
+    let pp = json!({"layerGains": {"ursusShip": 5}, "tempLayerGains": {"ursusShip": 7.5}});
+    settle_normal_stay(&mut g, &pp, None, None);
+    assert_eq!(g.layers_of(id), 999.0);
+    assert_eq!(g.temp_layers, Some(vec![(id, 7.0)]));
+    apply_temp_layers(&mut g, &empty_per_player());
+    assert!(g.temp_layers.is_none());
+    assert_eq!(g.layers_of(id), 999.0);
+}
