@@ -15,16 +15,44 @@ use std::rc::Rc;
 
 fn num(v: Option<&Value>, d: f64) -> f64 { super::kits::num(v, d) }
 
+// Percentages stack on the original cap. Command and trait bonuses are flat.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayerCap {
+    base: f64,
+    factor: f64,
+    add: f64,
+}
+
+impl LayerCap {
+    fn new(base: f64, add: f64) -> Self {
+        Self { base, factor: 0.0, add }
+    }
+
+    pub(crate) fn raised(self, factor: f64, add: f64) -> Self {
+        Self { factor: self.factor + factor, add: self.add + add, ..self }
+    }
+
+    pub(crate) fn value(self) -> f64 {
+        if self.base <= 0.0 { return f64::INFINITY; }
+        scaled_cap(self.base, self.factor, self.add)
+    }
+}
+
+pub(crate) fn scaled_cap(base: f64, factor: f64, add: f64) -> f64 {
+    let scaled = if factor == 0.0 { base } else { (base * (1.0 + factor) - 1e-9).ceil() };
+    scaled.max(0.0) + add
+}
+
 #[allow(dead_code)]
-struct It { stack_applied: Cell<bool>, unit: UId, gid: String, key: String, bb: Value, bb_str: Value, payload: bool, desc: String, cap: Cell<f64>, cap_key: String, cnt: Cell<f64>, whole_used: Cell<f64>, k: Cell<f64>, aura_ready: Cell<bool>, aura: std::cell::RefCell<Vec<UId>> }
+struct It { stack_applied: Cell<bool>, unit: UId, gid: String, key: String, bb: Value, bb_str: Value, payload: bool, desc: String, cap: Cell<LayerCap>, cap_key: String, cnt: Cell<f64>, whole_used: Cell<f64>, k: Cell<f64>, aura_ready: Cell<bool>, aura: std::cell::RefCell<Vec<UId>> }
 /// a read-only view of one IN_BATTLE instance (crate::layercap, the battle layer-cap calculator): its unit, garrison id,
 /// effect key, blackboards, the cap as it stands now (after the stack-max raisers) and its cap key
 #[derive(Clone, Debug)]
-pub struct GarView { pub unit: UId, pub gid: String, pub key: String, pub bb: Value, pub bb_str: Value, pub payload: bool, pub desc: String, pub cap: f64, pub cap_key: String }
+pub struct GarView { pub unit: UId, pub gid: String, pub key: String, pub bb: Value, pub bb_str: Value, pub payload: bool, pub desc: String, pub cap: f64, #[cfg(feature = "legacy-tools")] pub(crate) limit: LayerCap, pub cap_key: String }
 /// every instance of the battle (garrisons:all), as they stand now
 pub fn view(b: &Battle) -> Vec<GarView> {
     b.ext.get("garrisons:all").and_then(|x| x.clone().downcast::<Vec<Rc<It>>>().ok()).map(|v| v.iter().map(|it| GarView {
-        unit: it.unit, gid: it.gid.clone(), key: it.key.clone(), bb: it.bb.clone(), bb_str: it.bb_str.clone(), payload: it.payload, desc: it.desc.clone(), cap: it.cap.get(), cap_key: it.cap_key.clone(),
+        unit: it.unit, gid: it.gid.clone(), key: it.key.clone(), bb: it.bb.clone(), bb_str: it.bb_str.clone(), payload: it.payload, desc: it.desc.clone(), cap: it.cap.get().value(), #[cfg(feature = "legacy-tools")] limit: it.cap.get(), cap_key: it.cap_key.clone(),
     }).collect()).unwrap_or_default()
 }
 fn bs<'a>(it: &'a It, k: &str) -> Option<&'a str> { it.bb_str.get(k).and_then(|x| x.as_str()) }
@@ -36,7 +64,7 @@ fn active_unit_bonds(b: &Battle, u: UId) -> Vec<String> { let pid = b.units[u].o
 
 fn make_it(b: &Battle, u: UId, g: &Value, id: &str) -> It {
     let mx = num(g.get("bb").and_then(|bb| bb.get("max_add_count_per_battle")), 0.0);
-    let cap = if mx > 0.0 { mx + num(b.units[u].mem.get("commandLayerCapBonus"), 0.0) } else { f64::INFINITY };
+    let cap = LayerCap::new(mx, num(b.units[u].mem.get("commandLayerCapBonus"), 0.0));
     It { stack_applied: Cell::new(false), unit: u, gid: id.to_string(), key: g.get("effectKey").and_then(|x| x.as_str()).unwrap_or("").to_string(), bb: g.get("bb").cloned().unwrap_or(Value::Object(Default::default())),
         bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: false, desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         cap: Cell::new(cap), cap_key: format!("gar:{}:{}", id, b.units[u].id), cnt: Cell::new(0.0), whole_used: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() }

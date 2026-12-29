@@ -1,4 +1,4 @@
-//! r129 probes through spawn, the ID registry and battle hooks.
+//! r130 probes through spawn, the ID registry and battle hooks.
 use super::*;
 use crate::sim::{attack::DmgOpts, defs::test_data};
 use serde_json::json;
@@ -70,6 +70,35 @@ fn dekght_stun_at_charge_impact_prevents_damage() {
         b.time += 4.;
         b.run_scheduled();
         assert_eq!(b.units[blocker].hp < hp, !stun);
+        assert_eq!(b.error_count, 0);
+    }
+}
+
+#[test]
+fn dekght_short_control_cancels_charge_and_resets_both_clocks() {
+    for control in [Some("stun"), Some("sleep"), Some("freeze"), Some("levitate"), None] {
+        let mut b = spawn(&["enemy_1513_dekght"]);
+        let (e, u) = (b.enemies[0], b.players[0].units[0]);
+        b.units[e].blocked_by = Some(u);
+        let kit = ab_of_opt(&b, e).unwrap();
+        let skill = kit.borrow().list.iter().find(|a| a.atk).unwrap().clone();
+        skill.set("left", 0.into());
+        assert!(attack_turn_skill(&mut b, e, false).is_some());
+        skill.set("left", 1.into());
+        let hp = b.units[u].hp;
+        if let Some(key) = control {
+            assert!(b.apply_status(e, key, crate::sim::status::StatusOpts {
+                duration: Some(0.2), ..Default::default()
+            }));
+            assert!(!b.units[e].has_buff("ab:charging"));
+            b.remove_buff_key(e, key);
+        }
+        b.time += 5.0;
+        b.run_scheduled();
+        assert_eq!(b.units[u].hp < hp, control.is_none());
+        assert_eq!(skill.getn("left"), skill.cd.unwrap());
+        let interval = b.units[e].s().interval;
+        assert_eq!(b.units[e].atk_cd, interval);
         assert_eq!(b.error_count, 0);
     }
 }

@@ -1,5 +1,5 @@
 //! “碎铳之簧” (法术 / 元素 / 频次护盾), the parts of 假想敌：铳.
-use super::gun::{charge_targets, gun_rule, is_gun, is_spring};
+use super::gun::{charge_targets, gun_rule, is_gun};
 use super::{sk, nearest_of, aggro_key, aggro_cmp};
 use crate::sim::content::enemy_timing;
 use crate::sim::content::enemies::{ab_of_opt, Ability, EnemyAb};
@@ -16,24 +16,20 @@ use std::rc::Rc;
 const SPRING_BOUNCE_FALLOFF: f64 = 0.85;
 const SPRING_BOUNCE_RANGE: f64 = 2.0;
 const SPRING_COMBO_HITS: usize = 10;
-const SPRING_SHARE_TAG: &str = "springShare";
 /// the share of a part's damage taken that its leader loses (PART_TRANSFER)
 const PART_TRANSFER: f64 = 1.0;
 
 struct SpringP { up: bool, down_at: Option<f64> }
 
-/// transfer(b, c): a spring's damage taken passes to the highest-aggro gun, and split over the other springs
-fn spring_transfer(b: &mut Battle, e: UId, amount: f64, cancelled: bool, dmg: &crate::sim::attack::DamageInfo, source: Option<UId>, credit: Option<UId>) {
-    if !(amount > 0.0) || cancelled || dmg.tags.iter().any(|t| t == "hpLoss" || t == SPRING_SHARE_TAG) { return; }
+/// transfer(b, c): a spring's damage taken passes to the highest-aggro gun only
+fn spring_transfer(b: &mut Battle, amount: f64, cancelled: bool, dmg: &crate::sim::attack::DamageInfo, source: Option<UId>, credit: Option<UId>) {
+    if !(amount > 0.0) || cancelled || dmg.tags.iter().any(|t| t == "hpLoss") { return; }
     let credit = source.or(credit).filter(|&u| b.units[u].side == Side::Ally);
     let guns: Vec<UId> = b.enemies.iter().copied().filter(|&o| b.units[o].alive && is_gun(b, o)).collect();
     let mut k: Vec<(UId, (f64, f64))> = guns.into_iter().map(|g| (g, aggro_key(b, g))).collect();
     k.sort_by(|p, q| crate::sim::queries::js_chain(&[aggro_cmp(p.1, q.1)]));
     let amt = amount * PART_TRANSFER;
     if let Some(&(g, _)) = k.first() { b.deal_hp_lose_from(g, amt, credit, vec![], true, false, Some(dmg)); }
-    let others: Vec<UId> = b.enemies.iter().copied().filter(|&o| b.units[o].alive && o != e && is_spring(b, o)).collect();
-    let n = others.len() as f64;
-    for t in others { b.deal_hp_lose_from(t, amt / n, credit, vec![SPRING_SHARE_TAG.to_string()], true, false, Some(dmg)); }
 }
 
 pub(super) fn kit_spring(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
@@ -99,11 +95,11 @@ pub(super) fn kit_spring(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<A
                 bt.on("modifierApplied", Rc::new(move |b3: &mut Battle, c: &mut Ctx| {
                     if c.target != Some(e) { return; }
                     let d = match &c.info { Some(d) => d.borrow().clone(), None => return };
-                    spring_transfer(b3, e, c.amount, false, &d, c.source, c.credit);
+                    spring_transfer(b3, c.amount, false, &d, c.source, c.credit);
                 }), 0.0, Owner::Unit(e2), false);
             } else {
                 let mut bs = BuffSpec::new("boss:springShare"); bs.persist = true;
-                bs.observe_fn = Some(Rc::new(move |b3: &mut Battle, ev: &crate::sim::attack::ObserveEvent| { let d = ev.dmg.borrow().clone(); spring_transfer(b3, e, ev.amount, ev.cancelled, &d, ev.source, ev.credit); }));
+                bs.observe_fn = Some(Rc::new(move |b3: &mut Battle, ev: &crate::sim::attack::ObserveEvent| { let d = ev.dmg.borrow().clone(); spring_transfer(b3, ev.amount, ev.cancelled, &d, ev.source, ev.credit); }));
                 bt.add_buff(e2, bs);
             }
         }),

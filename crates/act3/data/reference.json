@@ -1,7 +1,7 @@
 {
   "version": "act3autochess@V3_1_2",
-  "stronghold_protocol": "318f1ce57811f1d79c4451b842e34dda46c9396d",
-  "data_tree": "02c87568e384e18babc07b5e8b574c40b6f47df6",
+  "stronghold_protocol": "9a1ffcc4aa0de0067794478abfefd9653a1b6f4b",
+  "data_tree": "47c4cfd5c038106f9ef36bb1d1163ced90527648",
   "alpha_ark": "7fe74d65d6de1d714be5e34b2bdf54d84c04758b",
   "formation_v2_sha256": "5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33"
 }

@@ -91,7 +91,8 @@ fn apply_stack_max(b: &mut Battle, it: &It, all: &[Rc<It>]) {
     let need = ids(bs(it, "filter_bond_ids"));
     let by_self = num(it.bb.get("filter_bond_by_self"), 0.0) == 1.0;
     let mine = bonds::unit_bonds(b, it.unit);
-    let flat = it.bb.get("max_add").is_some(); let factor = it.bb.get("max_factor").is_some();
+    let flat = num(it.bb.get("max_add"), 0.0);
+    let factor = num(it.bb.get("max_factor"), 0.0);
     let owner = b.units[it.unit].owner_id.clone();
     for i in 0..b.ally_units.len() {
         let t = b.ally_units[i];
@@ -103,9 +104,9 @@ fn apply_stack_max(b: &mut Battle, it: &It, all: &[Rc<It>]) {
         if !need.is_empty() && !need.iter().any(|x| bonds::is_member(b, t, x)) { continue; }
         if !global && !on_keys(b, t, &keys) { continue; }
         for inst in all {
-            if inst.unit != t || !inst.cap.get().is_finite() { continue; }
-            if flat { inst.cap.set(inst.cap.get() + num(it.bb.get("max_add"), 0.0)); }
-            else if factor { inst.cap.set((inst.cap.get() * (1.0 + num(it.bb.get("max_factor"), 0.0))).floor()); }
+            if inst.unit == t {
+                inst.cap.set(inst.cap.get().raised(factor, flat));
+            }
         }
     }
 }
@@ -118,7 +119,7 @@ pub(super) fn run_child(b: &mut Battle, parent: &It) {
     let mx = num(bb.get("max_add_count_per_battle"), 0.0);
     let id = g.get("garrisonId").and_then(|x| x.as_str()).unwrap_or(&gid).to_string();
     let it = It { stack_applied: Cell::new(false), unit: parent.unit, gid: id.clone(), key: key.clone(), bb, bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: true,
-        desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(), cap: Cell::new(if mx > 0.0 { mx } else { f64::INFINITY }), cap_key: format!("gar:{}:{}", id, b.units[parent.unit].id),
+        desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(), cap: Cell::new(super::LayerCap::new(mx, 0.0)), cap_key: format!("gar:{}:{}", id, b.units[parent.unit].id),
         cnt: Cell::new(0.0), whole_used: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() };
     match key.as_str() {
         "act3autochess_gar_effect_addsp_inrange" => {
@@ -220,7 +221,7 @@ fn grant_switch_layers(b: &mut Battle, it: &It, unit: UId) -> f64 {
     if bonds.is_empty() || !(amt > 0.0) { return 0.0; }
     let pid = b.units[it.unit].owner_id.clone().unwrap_or_default();
     let cap_key = format!("gar:{}:{}", it.gid, b.units[unit].id);
-    bonds::gain_layers(b, &pid, &bonds, amt, true, Some(it.unit), "garrison", it.cap.get(), Some(&cap_key))
+    bonds::gain_layers(b, &pid, &bonds, amt, true, Some(it.unit), "garrison", it.cap.get().value(), Some(&cap_key))
 }
 /// regulation.js bondSteps(battle, it): floor(Σ layers of the listed active bonds / denominator)
 fn bond_steps(b: &Battle, it: &It) -> f64 {
@@ -319,7 +320,7 @@ fn fire_row(b: &mut Battle, it: &It) -> f64 {
     let bonds = match bs(it, "bond_type") { Some("bond_self") => active_unit_bonds(b, it.unit), Some("bond_actived_maxstack") => bonds::top_active_bond(b, &pid).into_iter().collect(), Some("bond_allinrange") => vec![], _ => ids(bs(it, "bond_id")) };
     let amt = if bs(it, "bond_add_type") == Some("by_charlevel") { tier_of(b, it.unit) * num(it.bb.get("bond_add_count"), 1.0) } else { num(it.bb.get("bond_add_count"), 0.0) };
     if bonds.is_empty() || !(amt > 0.0) { return 0.0; }
-    bonds::gain_layers(b, &pid, &bonds, amt, true, Some(it.unit), "garrison", it.cap.get(), Some(&it.cap_key))
+    bonds::gain_layers(b, &pid, &bonds, amt, true, Some(it.unit), "garrison", it.cap.get().value(), Some(&it.cap_key))
 }
 
 /// regulation.js grantBondRange(battle, it): every other operator on bond_range_id (b-4: the tile behind; never the carrier)
@@ -341,7 +342,7 @@ pub(super) fn grant_bond_range(b: &mut Battle, it: &It) -> f64 {
     for t in targets {
         let bonds = active_unit_bonds(b, t);
         if bonds.is_empty() || !(amt > 0.0) { continue; }
-        total += bonds::gain_layers(b, &pid, &bonds, amt, true, Some(u), "garrison", it.cap.get(), Some(&it.cap_key));
+        total += bonds::gain_layers(b, &pid, &bonds, amt, true, Some(u), "garrison", it.cap.get().value(), Some(&it.cap_key));
     }
     total
 }

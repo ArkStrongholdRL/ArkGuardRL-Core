@@ -135,7 +135,7 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
         BossField::Preview { plan, .. } => {
             let mut input = preview_input(g, &sim.seat, plan);
             input["lpForBoss"] = jn(crate::jsmath::max(0.0, g.lp));
-            let mut scale = boss_flag_scale(g.d, br, g.round);
+            let mut scale = boss_flag_scale(g.d, g.round);
             if let Some(v) = &g.live {
                 let base = enemy_scale(g.d, g.round);
                 v.rescale(&base, &mut spawns);
@@ -160,7 +160,7 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
             input["lpForBoss"] = jn(team_lp);
             g.dispatch_battle_start(g.round, kind);
             let seed = crate::rng::derive_seed(g.seed, &format!("b1:{}", g.round));
-            let scale = if normal20 { Value::Object(enemy_scale(g.d, g.round)) } else { boss_flag_scale(g.d, br, g.round) };
+            let scale = if normal20 { Value::Object(enemy_scale(g.d, g.round)) } else { boss_flag_scale(g.d, g.round) };
             (input, seed, "b1", hp, scale)
         }
     };

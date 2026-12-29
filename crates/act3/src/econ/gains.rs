@@ -138,11 +138,11 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
                 let ti = match idx_of(t) { Some(i) => i, None => continue };
                 let keys: Vec<String> = bonds.clone().unwrap_or_else(|| per_op[ti].1.iter().map(|x| x.0.clone()).collect());
                 let m = &mut cap_mul.iter_mut().find(|x| x.0 == t).unwrap().1;
-                for b in keys { let cur = m.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0); let nv = crate::jsmath::max(if cur != 0.0 { cur } else { 0.0 }, *factor); if let Some(x) = m.iter_mut().find(|x| x.0 == b) { x.1 = nv; } else { m.push((b, nv)); } }
+                for b in keys { let cur = m.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0); let nv = cur + *factor; if let Some(x) = m.iter_mut().find(|x| x.0 == b) { x.1 = nv; } else { m.push((b, nv)); } }
             }
         }
         if tr.vivi != 0.0 && !tr.vivi.is_nan() {
-            for t in ops { if t.uid != o.uid && t.bonds.iter().any(|b| o.bonds.contains(b)) { let cur = cap_add.iter().find(|x| x.0 == t.uid).map(|x| x.1).unwrap_or(0.0); let nv = crate::jsmath::max(cur, tr.vivi); if let Some(x) = cap_add.iter_mut().find(|x| x.0 == t.uid) { x.1 = nv; } else { cap_add.push((t.uid, nv)); } } }
+            for t in ops { if t.uid != o.uid && t.bonds.iter().any(|b| o.bonds.contains(b)) { let cur = cap_add.iter().find(|x| x.0 == t.uid).map(|x| x.1).unwrap_or(0.0); let nv = cur + tr.vivi; if let Some(x) = cap_add.iter_mut().find(|x| x.0 == t.uid) { x.1 = nv; } else { cap_add.push((t.uid, nv)); } } }
         }
     }
     for (i, o) in ops.iter().enumerate() {
@@ -154,7 +154,7 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
             let mb = mul.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0);
             if mb == 0.0 && add == 0.0 { continue; }
             let gb = get(&per_op[i].1, &b).unwrap();
-            if gb >= 0.95 * c { let pv = get(&potential[i], &b).unwrap_or(gb); let nv = crate::jsmath::min(c * (1.0 + mb) + add, pv); set(&mut per_op[i].1, &b, nv); }
+            if gb >= 0.95 * c { let pv = get(&potential[i], &b).unwrap_or(gb); let nv = crate::jsmath::min(crate::sim::content::garrisons::scaled_cap(c, mb, add), pv); set(&mut per_op[i].1, &b, nv); }
         }
     }
     // 3. gifts

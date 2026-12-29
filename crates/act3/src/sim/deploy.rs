@@ -88,6 +88,7 @@ impl Battle {
         if !self.relocate(unit, r, c) { return false; }
         let locks: Vec<crate::sim::unit::BuffRef> = self.units[unit].buffs.iter().filter(|b| b.borrow().flags.map(|f| f.has("burstLock")).unwrap_or(false)).cloned().collect();
         for b in locks { self.remove_buff(unit, &b); }
+        self.remove_buff_key(unit, "terrain:infection");
         self.units[unit].elem = [0.0; 6];
         self.units[unit].mark_dirty();
         self.deploy_seq += 1;
@@ -272,4 +273,24 @@ impl Battle {
         if !(n > 0.0) || !n.is_finite() { return 0.0; }
         match self.pp(pid) { Some(pp) => { pp.coins += n; n } None => 0.0 }
     }
+}
+
+#[test]
+fn infection_only_resets_on_successful_redeployment() {
+    use serde_json::json;
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m04","round":1,"timeLimit":90,
+        "players":[{"playerId":"test","coords":"field","bonds":{},"units":[
+            {"uid":1,"row":11,"col":6,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1}
+        ]}], "spawns":[]});
+    let mut b = Battle::new(crate::sim::defs::test_data(), &spec, 1, "test");
+    b.start();
+    let u = b.players[0].units[0];
+    assert!(b.units[u].has_buff("terrain:infection"));
+    assert!(b.relocate(u, 11, 7));
+    assert!(!b.move_redeploy(u, -1, 7, false));
+    assert!(b.units[u].has_buff("terrain:infection"));
+    assert!(b.move_redeploy(u, 11, 8, false));
+    assert!(!b.units[u].has_buff("terrain:infection"));
+    assert!(b.move_redeploy(u, 11, 6, false));
+    assert!(b.units[u].has_buff("terrain:infection"));
 }

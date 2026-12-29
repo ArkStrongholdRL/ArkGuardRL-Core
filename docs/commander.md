@@ -4,11 +4,11 @@
 
 ## 固定参考服
 
-参考服固定在 `dev` 的 [r129 · 318f1ce5](https://github.com/sganggs/Stronghold-Protocol/commit/318f1ce57811f1d79c4451b842e34dda46c9396d)。对拍与数据准备共用[版本清单](../crates/act3/data/reference.json)。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_2.sha256)。
+参考服固定在 `dev` 的 [r130 · 9a1ffcc4](https://github.com/sganggs/Stronghold-Protocol/commit/9a1ffcc4aa0de0067794478abfefd9653a1b6f4b)。对拍与数据准备共用[版本清单](../crates/act3/data/reference.json)。升级时一并审查提交号、数据树和 [SHA-256 清单](../tools/reference/act3autochess-v3_1_2.sha256)。
 
 ## 准备训练数据
 
-单人开发与 CI 共用 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/4c51b1fbfe3f9513f2b42d5b33ccc32c9aceb1b8) 和 [ModelScope V2 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs)。以下命令在新目录组装训练包，校验游戏表、配装摘要、单人首领血池和权重。工具保留全池实机表，另按 `diy_pool.json` 的顺序从全池选择对应技能。倍率表直接来自 Static 的 `alpha-ark/training/econ/full/enemy_buffs_single20.json`。
+单人开发与 CI 共用 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/611521ed0aef1ada6a957d8d21f822ac51b541c7) 和 [ModelScope V2 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs)。以下命令在新目录组装训练包，校验游戏表、配装摘要、单人首领血池和权重。工具保留全池实机表，另按 `diy_pool.json` 的顺序从全池选择对应技能。倍率表直接来自 Static 的 `alpha-ark/training/econ/full/enemy_buffs_single20.json`。
 
 ```sh
 export DATA=/path/to/act3-solo
@@ -21,14 +21,14 @@ python3 tools/prepare_data.py --check "$DATA"
 ```sh
 export SP_REPO=/path/to/Stronghold-Protocol
 export DATA=/path/to/act3-data
-git -C "$SP_REPO" switch --detach 318f1ce57811f1d79c4451b842e34dda46c9396d
+git -C "$SP_REPO" switch --detach 9a1ffcc4aa0de0067794478abfefd9653a1b6f4b
 python3 tools/prepare_data.py "$DATA" --alphaark /path/to/alpha-ark
 python3 tools/prepare_data.py --check "$DATA"
 ```
 
 迁移已有训练包时，在生成命令后加 `--source /path/to/old-data`，沿用原技能、模组、自选池、经济表和敌方增益记录。工具从参考服复制 16 份游戏表，用固定版本的 AlphaArk 脚本重建布阵表、自选表和战斗数据。可选的 `models/*.genrs` 按原名复制，权重不计入校验。准备完成后，把 `$DATA` 传给 `Act3Env`。运行模拟器无需两个上游仓库。
 
-V3_1_2 沿用 AlphaArk 的 V3_1_1 训练输入。训练读取限定自选池，实战读取全池，两者共用全池战斗定义。联合模拟按模式设置 `SH_BOSSRULES`，例如 `$DATA/data/bossrules_mode_multi_abyss.json`。资源更新保留 Core 的战斗时钟，未移植 r129 的攻击计帧逻辑。
+V3_1_2 沿用 AlphaArk 的 V3_1_1 训练输入。训练读取限定自选池，实战读取全池，两者共用全池战斗定义。联合模拟按模式设置 `SH_BOSSRULES`，例如 `$DATA/data/bossrules_mode_multi_abyss.json`。r130 更新单人等级 15–19 的敌方倍率，等级 20 不变。保留 Core 的战斗时钟，未移植 r129 的通用攻击计帧逻辑。
 
 ## 运行 Rust 测试
 

@@ -264,7 +264,8 @@ pub fn analyze(b: &mut Battle, l: &Rc<dyn std::any::Any>, ticks: usize, pid: &st
             insts.iter().filter(|i| i["u"].as_u64() == Some(w as u64)).map(|i| {
                 let cap = i["cap"].as_f64().unwrap_or(f64::INFINITY); let held = i["heldByCap"].as_f64().unwrap_or(0.0);
                 if !cap.is_finite() || held <= 0.0 { return 0.0; }
-                let raised = match (fac, flat) { (Some(f), _) => (cap * (1.0 + f)).floor(), (None, Some(a)) => cap + a, _ => cap };
+                let Some(inst) = views.iter().find(|x| i["capKey"] == x.cap_key) else { return 0.0 };
+                let raised = inst.limit.raised(fac.unwrap_or(0.0), flat.unwrap_or(0.0)).value();
                 crate::jsmath::min(held, raised - cap) * i["targets"].as_array().map(|a| a.len().max(1)).unwrap_or(1) as f64
             }).sum()
         };

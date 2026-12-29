@@ -749,6 +749,16 @@ pub(super) fn mpplai(_b: &Battle, _e: UId, ab: &EnemyAb) -> Vec<Ability> {
         ..Default::default() }]
 }
 
+fn finish_charge(b: &mut Battle, e: UId, a: &Ability) {
+    b.remove_buff_key(e, "ab:charging");
+    if let Some(cd) = a.cd { a.set("left", a.getn("left").max(cd).into()); }
+    if b.units[e].alive {
+        b.units[e].atk_cd = b.units[e].s().interval;
+        b.units[e].swing = false;
+        b.units[e].swing_targets = None;
+    }
+}
+
 /// leaders.js 腐败骑士: plus-shaped hits; ChargeAttack on its blocker (the swing's turn); rage when 凋零骑士 dies
 pub(super) fn dekght(_b: &Battle, ab: &EnemyAb) -> Vec<Ability> {
     let s = ab.sk.get("ChargeAttack").cloned();
@@ -758,15 +768,34 @@ pub(super) fn dekght(_b: &Battle, ab: &EnemyAb) -> Vec<Ability> {
         if let Some(&t) = c.targets.first() { let (r, cc) = (bt.units[t].tile_r, bt.units[t].tile_c); for u in area_allies_in_tiles(bt, e2, r, cc, true, 1) { if !c.targets.contains(&u) { c.targets.push(u); } } }
         false
     }), ..Default::default() }];
-    if let Some(a) = cd_skill(s.as_ref(), Rc::new(move |bt: &mut Battle, e2: UId, _a: &Rc<Ability>| {
+    let timer = Rc::new(std::cell::Cell::new(None::<crate::sim::hooks::SchedRef>));
+    let pending = timer.clone();
+    if let Some(mut a) = cd_skill(s.as_ref(), Rc::new(move |bt: &mut Battle, e2: UId, ability: &Rc<Ability>| {
         let t = match bt.units[e2].blocked_by { Some(t) => t, None => return };
         let (r, cc) = (bt.units[t].tile_r, bt.units[t].tile_c);
         let mut bs = BuffSpec::new("ab:charging"); bs.duration = Some(dur); bs.visible = true; bs.flags = Some(Flags::of(&["disarm"])); bt.add_buff(e2, bs);
-        bt.after(dur, Rc::new(move |b2: &mut Battle, _h: &crate::sim::hooks::SchedRef| {
-            if !b2.units[e2].alive || b2.units[e2].s().flags.has("stun") { return; }
+        let active = pending.clone();
+        let skill = ability.clone();
+        let handle = bt.after(dur, Rc::new(move |b2: &mut Battle, _h: &crate::sim::hooks::SchedRef| {
+            active.take();
+            let cut = !b2.units[e2].alive || b2.units[e2].s().flags.has("stun");
+            finish_charge(b2, e2, &skill);
+            if cut { return; }
             for u in area_allies_in_tiles(b2, e2, r, cc, true, 1) { let atk = b2.units[e2].s().atk; hurt(b2, e2, u, atk * sc, "phys"); }
         }), crate::sim::hooks::Owner::Unit(e2), false);
-    }), false, Some(Rc::new(|bt: &mut Battle, e2: UId, _a: &Rc<Ability>| bt.units[e2].blocked_by.map(|k| bt.units[k].alive).unwrap_or(false)))) { out.push(with_turn(_b, a, "enemy_1513_dekght", "ChargeAttack", false)); }
+        pending.set(Some(handle));
+    }), false, Some(Rc::new(|bt: &mut Battle, e2: UId, _a: &Rc<Ability>| bt.units[e2].blocked_by.map(|k| bt.units[k].alive).unwrap_or(false)))) {
+        a.status = ab_fn(move |c, bt, e, skill| {
+            if matches!(c.status.as_deref(), Some("stun" | "freeze" | "sleep" | "levitate")) {
+                if let Some(handle) = timer.take() {
+                    handle.borrow_mut().cancelled = true;
+                    finish_charge(bt, e, skill);
+                }
+            }
+            false
+        });
+        out.push(with_turn(_b, a, "enemy_1513_dekght", "ChargeAttack", false));
+    }
     out
 }
 
