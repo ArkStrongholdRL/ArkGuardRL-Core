@@ -590,7 +590,7 @@ pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
         whole = summons;
         rehearsed(&g, &others, req, first, whole, equips.is_some(), began)?
     } else {
-        let plan = teach::plan_out(&teach::board_plan(&g));
+        let plan: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|(k, p)| json!([p.uid, key_str(*k), p.dir.unwrap_or(Dir::Right).as_str()])).collect();
         json!({ "plan": plan, "changed": false, "fallback": "no wave fits the enemies shown" })
     };
     let Some(equips) = equips else { return Ok(out) };
