@@ -1,227 +1,197 @@
-//! Normalize the visible state and track which fields need to be read again.
+//! Project the seat once. Visibility never writes back to Game.
 use super::*;
 
-pub(super) fn path(key: &str) -> String {
+pub(in crate::live) fn path(key: &str) -> String {
     match key {
         "stats" => "/stats".into(),
-        "funds" | "hand" | "temp" | "board" | "uidBase" | "bonds" | "command"
-        | "tacticUpgrades" => {
+        "funds" | "lp" | "hand" | "temp" | "board" | "uidBase" | "bonds" | "command" | "tacticUpgrades" => {
             format!("/self/{key}")
         }
+        "shop" => "/self/shop/slots".into(),
         _ => format!("/self/shop/{key}"),
     }
 }
 
-pub(super) fn complete_row(area: &str, row: &Value) -> bool {
-    row.as_array().is_some_and(|pieces| match area {
-        "hand" => pieces.len() == HAND_SIZE,
-        "temp" => pieces.len() >= TEMP_SIZE,
-        "board" => true,
-        _ => false,
-    })
+pub(super) fn is_holding(p: &str) -> bool {
+    is_cell(p) || matches!(p, "/self/hand" | "/self/temp" | "/self/board")
 }
 
-impl View {
-    pub(super) fn carry_identity(&self, piece: &mut Value) {
-        let Some(old) = AREAS
-            .iter()
-            .flat_map(|a| list(&self.state["self"], a))
-            .find(|p| p["uid"] == piece["uid"] && p["id"] == piece["id"])
-        else {
-            return;
-        };
-        for key in ["meta", "boughtRound", "itemUids"] {
-            if piece.get(key).is_none()
-                && old.get(key).is_some()
-                && (key != "itemUids" || old["items"] == piece["items"])
-            {
-                piece[key] = old[key].clone();
-            }
-        }
-    }
+fn is_cell(p: &str) -> bool {
+    p.starts_with("/self/hand/") || p.starts_with("/self/temp/") || p.starts_with("/self/board/")
+}
 
-    pub(super) fn normalize(&mut self, high: &mut u64) -> Res<()> {
-        if !self.state.is_object() {
-            return Err("invalid live state".into());
-        }
-        let own = &mut self.state["self"];
-        if !own.is_object() || !own["shop"].is_object() || !self.stats.is_object() {
-            return Err("invalid live view".into());
-        }
-        let shop = &mut own["shop"];
-        if int(shop, "refreshPrice").is_some_and(|p| p > 0) && shop["freeRefreshes"].is_null() {
-            shop["freeRefreshes"] = json!(0);
-        }
-        if let Some(slots) = shop.get_mut("slots").and_then(Value::as_array_mut) {
-            for s in slots {
-                if text(s, "id").is_none() || int(s, "price").is_none() {
-                    *s = Value::Null;
+impl Session<'_> {
+    pub(super) fn view(&self) -> Value {
+        let g = &self.game;
+        let screen = &self.screen;
+        let mut state = screen.context.clone();
+        state["match"]["round"] = json!(g.round);
+        let mut own = transaction::own(g);
+        let blocked = screen.blocked(g);
+        own["shop"]["rewardPending"] = json!(blocked && own["shop"]["rewardOffer"].is_null());
+        state["self"]["shop"].as_object_mut().unwrap().append(own["shop"].as_object_mut().unwrap());
+        own.as_object_mut().unwrap().remove("shop");
+        state["self"].as_object_mut().unwrap().append(own.as_object_mut().unwrap());
+        for (key, reason) in &screen.needs {
+            let occupied = reason == OCCUPIED;
+            if let Some(tile) = key.strip_prefix("/self/board/") {
+                let Some(row) = state["self"]["board"].as_array_mut() else { continue };
+                row.retain(|p| format!("{},{}", p["row"], p["col"]) != tile);
+                if occupied {
+                    let (r, c) = tile.split_once(',').unwrap();
+                    row.push(json!({"row":r.parse::<i32>().unwrap(),"col":c.parse::<i32>().unwrap(),"occupied":true}));
                 }
-            }
-        }
-        let mut ids = BTreeSet::new();
-        for area in AREAS {
-            for p in list(own, area).iter().filter(|p| !p.is_null()) {
-                for id in p.get("uid").into_iter().chain(list(p, "itemUids")) {
-                    let n = id
-                        .as_u64()
-                        .filter(|n| (1..=1_000_000_000).contains(n))
-                        .ok_or("invalid uid")?;
-                    if !ids.insert(n) {
-                        return Err("duplicate uid".into());
+            } else if is_cell(key) || key.starts_with("/self/shop/slots/") {
+                if let Some(v) = state.pointer_mut(key) {
+                    *v = if occupied { json!({"occupied":true}) } else { Value::Null };
+                }
+            } else if let Some((parent, field)) = key.rsplit_once('/') {
+                if let Some(m) = state.pointer_mut(parent).and_then(Value::as_object_mut) {
+                    m.remove(field);
+                    if field == "freeRefreshes" {
+                        m.remove("refreshPrice");
                     }
-                    *high = (*high).max(n);
                 }
             }
         }
-        if let Some(base) = own["uidBase"].as_u64() {
-            *high = (*high).max(base);
-            if *high > 1_000_000_000 {
-                return Err("invalid uidBase".into());
-            }
-            own["uidBase"] = json!(*high);
+        let mut view = json!({"state":state,"stats":screen.stats(g),"needs":screen.needs,
+            "seq":self.seq,"frame":self.frame,"highWater":g.uid_seq,"enemyScale":g.d.live_enemy_scale(g.round)});
+        if let Some(mut c) = state["self"]["command"].as_object().cloned() {
+            let reason =
+                if blocked { Some("specialRecruit") } else { g.command_skill().and_then(|s| g.command_reason(s)) };
+            c.insert("reason".into(), json!(reason));
+            c.insert("usable".into(), json!(!blocked && g.command_usable()));
+            c.insert(
+                "targets".into(),
+                json!(g.command_targets().iter().filter(|_| !blocked).map(|t| t.json()).collect::<Vec<_>>()),
+            );
+            view["command"] = Value::Object(c);
         }
-        Ok(())
+        view
+    }
+}
+
+impl Screen {
+    pub fn blocked(&self, g: &Game) -> bool {
+        !g.offers.is_empty() || flag(&self.context["self"]["shop"], "rewardPending")
     }
 
-    pub(super) fn missing(&self, op: &str) -> Vec<String> {
-        let own = &self.state["self"];
-        let shop = &own["shop"];
-        let mut missing = self
-            .needs
-            .keys()
-            .filter(|p| AREAS.iter().any(|a| p.starts_with(&format!("/self/{a}/"))))
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in ["level", "freeRefreshes", "funds"] {
-            if self
-                .state
-                .pointer(&path(key))
-                .and_then(Value::as_u64)
-                .is_none()
-            {
-                missing.push(path(key));
+    pub(super) fn stats(&self, g: &Game) -> Value {
+        let mut stats = transaction::counters(g);
+        stats["steps"] = json!(self.steps);
+        stats.as_object_mut().unwrap().retain(|k, _| self.known_stats.contains(k));
+        stats
+    }
+
+    pub(super) fn accept_grant(&mut self, g: &Game, a: &Value) -> bool {
+        let live = g.live.unwrap();
+        if live.unknown_items + live.unknown_chess == 0 {
+            return true;
+        }
+        let count = |kind| list(a, "grants").iter().filter(|v| text(v, "kind") == Some(kind)).count();
+        if count("item") != live.unknown_items || count("chess") != live.unknown_chess {
+            return false;
+        }
+        self.needs.retain(|p, reason| !is_cell(p) || reason == OCCUPIED);
+        self.needs.remove("/self/uidBase");
+        if live.unknown_items > 0 && g.offers.is_empty() {
+            self.needs.remove("/self/shop/rewardOffer");
+            self.context["self"]["shop"]["rewardPending"] = json!(false);
+        }
+        true
+    }
+
+    /// Candidates and issued actions require the same observations.
+    pub fn missing(&self, g: &Game, op: &str, slot: Option<usize>) -> Vec<String> {
+        let mut missing = vec![];
+        let mut require = |key| {
+            let p = path(key);
+            if self.needs.contains_key(&p) {
+                missing.push(p);
             }
+        };
+        if matches!(op, "refresh" | "upgrade" | "buy" | "command") {
+            require("funds");
         }
-        for area in AREAS {
-            let row = list(own, area);
-            if self.needs.contains_key(&path(area))
-                || !complete_row(area, &own[area])
-                || row.iter().any(|p| {
-                    !p.is_null()
-                        && (!p["uid"].is_u64()
-                            || (!matches!(op, "freeze" | "upgrade" | "refresh")
-                                && list(p, "items").len() != list(p, "itemUids").len()))
-                })
-            {
-                missing.push(path(area));
-            }
+        if op == "refresh" {
+            require("freeRefreshes");
         }
-        if !own["uidBase"].is_u64() && !matches!(op, "freeze" | "refresh" | "upgrade") {
-            missing.push(path("uidBase"));
+        if !matches!(op, "freeze" | "move" | "destroy") {
+            require("level");
         }
-        if op == "buy" && self.needs.contains_key("/self/tacticUpgrades") {
-            missing.push(path("tacticUpgrades"));
+        if op == "buy" {
+            require("tacticUpgrades");
         }
-        if op == "upgrade" && !shop["upgradePrice"].is_u64() {
-            missing.push(path("upgradePrice"));
+        if op == "upgrade" {
+            require("upgradePrice");
         }
-        if matches!(op, "freeze" | "upgrade") && !shop["frozen"].is_boolean() {
-            missing.push(path("frozen"));
+        if matches!(op, "freeze" | "upgrade") {
+            require("frozen");
         }
-        if matches!(op, "buy" | "freeze" | "upgrade") && !shop["slots"].is_array() {
-            missing.push(path("slots"));
+        if op == "buy" || op == "command" && slot.is_some() {
+            require("slots");
         }
-        if op == "reward" && !shop["rewardOffer"].is_object() {
+        if op == "command" {
+            require("command");
+        }
+        if op == "reward" && g.offers.first().is_none_or(|o| o.slots.is_empty()) {
             missing.push(path("rewardOffer"));
+        }
+        if let Some(i) = slot.filter(|_| matches!(op, "buy" | "command")) {
+            let key = format!("/self/shop/slots/{i}");
+            if self.needs.contains_key(&key) {
+                missing.push(key);
+            }
+        }
+        if !matches!(op, "freeze" | "refresh" | "upgrade" | "choice") {
+            let item = op == "buy"
+                && slot
+                    .and_then(|i| g.shop.slots.get(i))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|s| s.kind == Kind::Item);
+            for (k, reason) in &self.needs {
+                if !is_holding(k) {
+                    continue;
+                }
+                if op == "move" && k.starts_with("/self/temp") {
+                    continue;
+                }
+                if item && k.starts_with("/self/hand/") && reason == OCCUPIED {
+                    continue;
+                }
+                missing.push(k.clone());
+            }
+            for u in g.all_chess() {
+                if g.piece(u).is_some_and(|p| p.items.iter().any(|i| i.uid == 0)) {
+                    missing.push(slots::path_of(g.find(u).unwrap()));
+                }
+            }
         }
         missing
     }
 
-    pub(super) fn invalidate(&mut self, key: &str, reason: &str) {
+    pub(in crate::live) fn invalidate(&mut self, key: &str, reason: &str) {
         let p = path(key);
-        let (parent, field) = p.rsplit_once('/').unwrap();
-        if key == "freeRefreshes" {
-            self.state["self"]["shop"]
-                .as_object_mut()
-                .unwrap()
-                .remove("refreshPrice");
-        }
-        if key == "stats" {
-            self.stats = json!({});
-        } else if let Some(m) = self
-            .state
-            .pointer_mut(parent)
-            .and_then(Value::as_object_mut)
-        {
-            m.remove(field);
-        }
-        self.needs.insert(p, reason.to_string());
+        let prefix = format!("{p}/");
+        self.needs.retain(|k, _| !k.starts_with(&prefix));
+        self.needs.insert(p, reason.into());
     }
 
-    // Expansion rotates the old fixed equipment to slot zero and appends
-    // an empty slot. Keep unread paths in the same coordinates as the cards.
-    pub(super) fn remap_expanded_shelf(&mut self, old_len: usize) {
-        if old_len == 0 || list(&self.state["self"]["shop"], "slots").len() != old_len + 1 {
+    pub(super) fn remap_expanded_shelf(&mut self, len: usize) {
+        if len == 0 {
             return;
         }
-        let Some(paths) = self.state.get_mut("unread").and_then(Value::as_array_mut) else {
-            return;
-        };
-        for path in paths {
-            let Some((index, suffix)) = path
-                .as_str()
-                .and_then(|s| s.strip_prefix("self.shop.slots["))
-                .and_then(|s| s.split_once(']'))
+        for p in self.context.get_mut("unread").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some((index, suffix)) =
+                p.as_str().and_then(|s| s.strip_prefix("self.shop.slots[")).and_then(|s| s.split_once(']'))
             else {
                 continue;
             };
-            let Ok(i) = index.parse::<usize>() else {
-                continue;
-            };
-            if i < old_len {
-                *path = json!(format!("self.shop.slots[{}]{suffix}", (i + 1) % old_len));
-            }
-        }
-    }
-
-    pub(super) fn mask_unknown(&mut self, result: &Value) {
-        let patch = &result["patch"];
-        let reason = text(result, "reason").unwrap_or("unknown");
-        for key in list(result, "observe").iter().filter_map(Value::as_str) {
-            if key == "rewardOffer" {
-                if patch["rewards"].is_object()
-                    && self.state["self"]["shop"]["rewardOffer"].is_object()
-                {
-                    continue;
+            if let Ok(i) = index.parse::<usize>() {
+                if i < len {
+                    *p = json!(format!("self.shop.slots[{}]{suffix}", (i + 1) % len));
                 }
-                self.state["self"]["shop"]["rewardPending"] = json!(true);
             }
-            if key == "board" && !list(result, "boardSlots").is_empty() {
-                for pos in list(result, "boardSlots") {
-                    let (r, c) = (&pos[0], &pos[1]);
-                    self.needs
-                        .insert(format!("/self/board/{r},{c}"), reason.into());
-                    if let Some(row) = self.state["self"]["board"].as_array_mut() {
-                        row.retain(|p| &p["row"] != r || &p["col"] != c);
-                    }
-                }
-                continue;
-            }
-            if key == "temp" && !list(result, "rackSlots").is_empty() {
-                for slot in list(result, "rackSlots") {
-                    self.needs
-                        .insert(format!("/self/temp/{slot}"), reason.into());
-                }
-                continue;
-            }
-            self.invalidate(if key == "shop" { "slots" } else { key }, reason);
-        }
-        if patch.get("uidBase").is_none() && self.state["self"]["uidBase"].is_u64() {
-            self.invalidate("uidBase", reason);
-        }
-        if patch.get("stats").is_none() {
-            self.invalidate("stats", reason);
         }
     }
 }

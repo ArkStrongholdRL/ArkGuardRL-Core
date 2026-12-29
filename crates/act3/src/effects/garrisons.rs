@@ -3,7 +3,7 @@
 use super::{bnum, context::ids, dispatch::MAX_DEPTH, modify_price, BView};
 use crate::data::{BId, CId, Garrison, IId};
 use crate::ev::{Ev, Hook};
-use crate::game::{Game, Key, Kind, Loc, Piece, HAND_SIZE};
+use crate::game::{Draw, Game, Key, Kind, Loc, Piece, HAND_SIZE};
 use crate::jsv;
 use serde_json::{json, Value};
 
@@ -194,10 +194,7 @@ impl Game<'_> {
             }
             "SERVER_GAIN_FREE_REFRESH_COUNT" => { self.grant_free_refresh(bnum(bb.get("count"), 1.0)); }
             "SERVER_POOL_EQUIP" => {
-                if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-                    view.unknown_items += bnum(bb.get("count"), 1.0).ceil().clamp(1.0, 10.0) as usize;
-                    return;
-                }
+                if self.defer_draw(Draw::Items(bnum(bb.get("count"), 1.0).ceil().clamp(0.0, 10.0) as usize)) { return; }
                 let golden = g.id.ends_with("_b");
                 let pool = bbs.get("pool").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let n = 10f64.min(bnum(bb.get("count"), 1.0));
@@ -209,6 +206,7 @@ impl Game<'_> {
                 let pool = bbs.get("pool").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let n = 10f64.min(bnum(bb.get("count"), 1.0));
                 let mut i = 0.0;
+                if self.defer_draw(Draw::Chess(n.ceil() as usize)) { return; }
                 while i < n { if let Some((Kind::Chess, id, golden)) = self.roll_pool(&pool) { self.grant_chess(id, golden, true, &key_s); } i += 1.0; }
             }
             "SERVER_MOST_BOND" => {
@@ -221,12 +219,7 @@ impl Game<'_> {
                     let c = self.bond_count(b);
                     if c > bc { bc = c; best = vec![b]; } else if c == bc && c > 0.0 { best.push(b); }
                 }
-                if !best.is_empty() {
-                    if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-                        view.unknown_chess = true;
-                        return;
-                    }
-                }
+                if !best.is_empty() && self.defer_draw(Draw::Chess(1)) { return; }
                 let order = if best.len() > 1 { let mut v = best.clone(); self.rng_meta.shuffle(&mut v); v } else { best };
                 let no_self = g.desc.contains("自身除外") || g.desc.contains("无法获得自身");
                 let _ = me; let self_base = if no_self { Some(self.d.base_chess(live.id)) } else { None };
@@ -243,6 +236,7 @@ impl Game<'_> {
                 let pool_id = bbs.get(&format!("pool{}", self.shop.level)).and_then(|x| x.as_str()).filter(|s| !s.is_empty()).or_else(|| bbs.get("max_pool").and_then(|x| x.as_str())).unwrap_or("").to_string();
                 let pool = self.d.file("choices").and_then(|c| c.get("pools")).and_then(|p| p.get(&pool_id)).cloned();
                 let tier = pool.as_ref().and_then(|p| jsv::int_of(p.get("tier")));
+                if self.defer_offer(&key_s, tier, None) { return; }
                 let count = 1.max(self.d.reward_offer().0);
                 let mut list: Vec<CId> = vec![];
                 let mut i = 0;
@@ -319,10 +313,7 @@ impl Game<'_> {
                 }
             }
             "SERVER_GAIN_RANDOM_EQUIP" => {
-                if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-                    view.unknown_items += bnum(bb.get("count"), 1.0).ceil().clamp(1.0, 10.0) as usize;
-                    return;
-                }
+                if self.defer_draw(Draw::Items(bnum(bb.get("count"), 1.0).ceil().clamp(0.0, 10.0) as usize)) { return; }
                 let cnt = if has_key(bb, "count") { bnum(bb.get("count"), 1.0) } else { 1.0 }; // 0.4.1: no 两 / 二 text rule
                 let n = 10f64.min(cnt.max(0.0));
                 let mut i = 0.0;

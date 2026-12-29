@@ -84,7 +84,7 @@ pub struct Piece {
     pub merged_into: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub kind: Kind, // chess | item
     pub id: u16,
@@ -93,7 +93,7 @@ pub struct Slot {
     pub sold: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Shop {
     pub level: i64,
     pub upgrade_price: f64,
@@ -106,9 +106,9 @@ pub struct Shop {
     pub bond_refresh: Vec<(BId, i64)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OfferSlot { pub kind: Kind, pub id: u16, pub price: f64, pub sold: bool }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     pub tier: Option<i64>,
     pub source: String,
@@ -186,15 +186,60 @@ impl Board {
     }
 }
 
+/// Destination of an engine draw. Live play defers the result to the screen.
+pub(crate) enum Draw {
+    Items(usize),
+    Chess(usize),
+    Shop,
+    Slot(usize),
+    Take(usize),
+    Funds,
+    Command,
+    FundsAndCooldown,
+}
+
+impl Game<'_> {
+    pub(crate) fn draw_amount(&mut self, lo: f64, hi: f64, draw: Draw) -> Option<f64> {
+        if self.live.is_some_and(|v| v.projecting) {
+            if hi == lo { return Some(lo); }
+            self.defer_draw(draw);
+            return None;
+        }
+        Some(lo + self.rng_meta.int(hi - lo + 1.0))
+    }
+
+    pub(crate) fn defer_draw(&mut self, draw: Draw) -> bool {
+        let Some(v) = self.live.as_mut().filter(|v| v.projecting) else { return false };
+        match draw {
+            Draw::Items(n) => v.unknown_items += n,
+            Draw::Chess(n) => v.unknown_chess += n,
+            Draw::Shop => v.unknown_shop = true,
+            Draw::Slot(i) => v.unknown_slot = Some(i),
+            Draw::Take(n) => { v.unknown_shop = true; v.unknown_chess += n; }
+            Draw::Funds => v.unknown_funds = true,
+            Draw::Command => v.unknown_command = true,
+            Draw::FundsAndCooldown => { v.unknown_funds = true; v.unknown_command = true; }
+        }
+        true
+    }
+}
+
 /// what the screen settles for a live seat, where a simulated match would derive it
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct LiveView {
     /// A real trade cannot know the next random draw.
     pub projecting: bool,
     /// Random equipment is resolved by the reader, never by the simulator's seed.
     pub unknown_items: usize,
+    /// A missing carrier can change where an incoming item ends up.
+    pub unread_carrier: bool,
+    pub unknown_rack: Option<usize>,
     pub unknown_refresh: bool,
-    pub unknown_chess: bool,
+    pub unknown_chess: usize,
+    pub unknown_shop: bool,
+    pub unknown_slot: Option<usize>,
+    pub unknown_command: bool,
+    pub unknown_funds: bool,
     /// A bond reached a payout tier without an observed paid-through counter.
     pub unknown_payout: bool,
     /// the seat plays the right half of the leader field

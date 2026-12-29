@@ -233,6 +233,11 @@ impl Game<'_> {
         let p = self.d.file("choices").and_then(|c| c.get("pools")).and_then(|ps| ps.get(pool_id)).filter(|v| v.is_object()).cloned()?;
         let lvl = 1.max(6.min(self.shop.level));
         let kind = p.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+        if self.defer_draw(match kind {
+            "equip" => crate::game::Draw::Items(1),
+            "chess" => crate::game::Draw::Chess(1),
+            _ => return None,
+        }) { return None; }
         if kind == "equip" { return self.roll_item_id(Some(pool_id), None, 6, lvl, &[]).map(|i| (Kind::Item, i, false)); }
         if kind != "chess" { return None; }
         let free = |g: &Game, id: &str| -> Option<CId> {

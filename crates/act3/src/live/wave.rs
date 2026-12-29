@@ -170,6 +170,8 @@ pub(super) fn observe(g: &mut Game, m: &Value, own: &Value) -> Option<Vec<Pick>>
     let known = fit.is_some().then_some(others);
     g.setup.picks = vec![None; g.round.max(0) as usize + 1];
     let wave = fit.map(|f| { g.setup.picks[g.round as usize] = Some(f.pick); f.wave });
+    g.wave = None;
+    g.boss_wave = None;
     if g.round == d.boss_round() || Some(g.round) == d.hidden_round() {
         // the leader field is the one deployed on, whether or not its wave is known
         g.boss_wave = Some(wave.unwrap_or(Wave { template_id: None, spawns: vec![], time_limit: f64::INFINITY, pick: None }));

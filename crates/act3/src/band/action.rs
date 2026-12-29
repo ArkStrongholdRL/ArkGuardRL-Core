@@ -4,7 +4,7 @@
 use super::registry::{self, Action, Rule};
 use super::{buffs, CommandTarget, Params, DISCOUNTS};
 use crate::data::{BId, CId, IId};
-use crate::game::{Game, Kind};
+use crate::game::{Draw, Game, Kind};
 use serde_json::{json, Value};
 
 pub(super) fn chess_slots(g: &Game) -> Vec<usize> {
@@ -42,6 +42,8 @@ fn transform_chess(g: &mut Game, uid: u32, id: u16) -> Option<u32> {
 /// Only the results of the draws and the pre-payment snapshots are retained.
 /// A missing plan is a rejected action, even if a cost modifier was present.
 pub(super) enum CommandPlan {
+    Unobserved,
+    Remove(u32),
     Discount(f64, f64),
     Replace(usize, Kind, u16),
     Copy(CId, Vec<IId>),
@@ -60,6 +62,8 @@ pub(super) enum CommandPlan {
 fn take_shop(g: &mut Game, count: Option<usize>) -> Option<CommandPlan> {
     let mut slots = chess_slots(g);
     // Even TakeAll shuffles. The acquisition order can change subsequent merges.
+    let n = count.unwrap_or(slots.len()).min(slots.len());
+    if n > 0 && g.defer_draw(Draw::Take(n)) { return Some(CommandPlan::Unobserved); }
     g.rng_meta.shuffle(&mut slots);
     if let Some(n) = count {
         slots.truncate(n);
@@ -77,6 +81,7 @@ fn refresh(
     bond: Option<BId>,
     filter: Option<&dyn Fn(CId) -> bool>,
 ) -> Option<CommandPlan> {
+    if g.defer_draw(Draw::Shop) { return Some(CommandPlan::Unobserved); }
     let level = g.shop.level;
     let mut ids = Vec::with_capacity(count);
     for _ in 0..count {
@@ -116,6 +121,7 @@ pub(super) fn command_plan(
                 return None;
             };
             let tier = d.chess_tier(g.shop.slots.get(i)?.as_ref()?.id);
+            if g.defer_draw(Draw::Slot(i)) { return Some(Unobserved); }
             Replace(
                 i,
                 Kind::Chess,
@@ -151,7 +157,7 @@ pub(super) fn command_plan(
         Action::Gold => {
             let lo = p.num("mingold", 0.0);
             let hi = p.num("maxgold", lo).max(lo);
-            Gold(lo + g.rng_meta.int(hi - lo + 1.0))
+            g.draw_amount(lo, hi, Draw::FundsAndCooldown).map_or(Unobserved, Gold)
         }
         Action::Trigger => {
             let CommandTarget::Chess(uid) = target else {
@@ -164,6 +170,7 @@ pub(super) fn command_plan(
                 return None;
             };
             let tier = (d.chess_tier(g.piece(uid)?.id) + 1).min(6);
+            if g.defer_draw(Draw::Chess(1)) { return Some(Remove(uid)); }
             Transform(uid, g.roll_chess(6, Some(tier), None, None, false, &[])?)
         }
         Action::TakeSome => take_shop(g, Some(p.count(0) as usize))?,
@@ -216,6 +223,7 @@ pub(super) fn command_plan(
                 .as_ref()
                 .filter(|s| s.kind == Kind::Item)
                 .map(|s| s.id);
+            if g.defer_draw(Draw::Slot(i)) { return Some(Unobserved); }
             Replace(
                 i,
                 Kind::Item,
@@ -228,6 +236,7 @@ pub(super) fn command_plan(
             match target {
                 CommandTarget::Shop(i) if in_shop => {
                     let tier = d.chess_tier(g.shop.slots.get(i)?.as_ref()?.id);
+                    if g.defer_draw(Draw::Slot(i)) { return Some(Unobserved); }
                     Replace(
                         i,
                         Kind::Chess,
@@ -236,6 +245,7 @@ pub(super) fn command_plan(
                 }
                 CommandTarget::Chess(uid) if !in_shop => {
                     let tier = d.chess_tier(g.piece(uid)?.id);
+                    if g.defer_draw(Draw::Chess(1)) { return Some(Remove(uid)); }
                     Transform(uid, g.roll_chess(tier, None, Some(bi), None, false, &[])?)
                 }
                 _ => return None,
@@ -243,6 +253,7 @@ pub(super) fn command_plan(
         }
         Action::GrantByBond => {
             let bi = p.bond(g)?;
+            if g.defer_draw(Draw::Chess(p.count(0) as usize)) { return Some(Unobserved); }
             let mut ids = Vec::new();
             for _ in 0..p.count(0) {
                 if let Some(id) = g.roll_chess(level, None, Some(bi), None, false, &[]) {
@@ -314,6 +325,8 @@ impl CommandPlan {
     pub(super) fn apply(self, g: &mut Game) {
         use CommandPlan::*;
         match self {
+            Unobserved => {}
+            Remove(uid) => { g.destroy_piece(uid); }
             Discount(times, amount) => {
                 let ds = g
                     .counters

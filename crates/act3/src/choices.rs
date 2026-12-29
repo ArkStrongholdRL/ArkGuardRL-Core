@@ -362,6 +362,7 @@ impl<'d> Game<'d> {
             match key.as_str() {
                 "global_special_choice_gain_equip" => {
                     let gain = count.min(240.0);
+                    if self.defer_draw(Draw::Items(gain as usize)) { continue; }
                     let mut i = 0.0;
                     while i < gain {
                         let r = p.get("pool").and_then(|x| x.as_str()).map(|s| s.to_string()).and_then(|pl| self.roll_pool(&pl));
@@ -394,6 +395,7 @@ impl<'d> Game<'d> {
                 "single_special_choice_gain_bond_chess" => {
                     if let Some(bond) = p.get("bond").and_then(|x| x.as_str()).and_then(|s| d.bid(s)) {
                         let gain = count.min(240.0);
+                        if self.defer_draw(Draw::Chess(gain as usize)) { continue; }
                         let mut i = 0.0;
                         while i < gain {
                             let lvl = 1.max(self.shop.level);

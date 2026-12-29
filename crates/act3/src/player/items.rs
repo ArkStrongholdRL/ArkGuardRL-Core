@@ -6,6 +6,11 @@ use crate::game::{Game, Kind, Loc, Piece, R, TEMP_SIZE};
 impl<'d> Game<'d> {
     /// g.equip(itemUid, targetUid)
     pub fn equip(&mut self, item_uid: u32, target_uid: u32) -> R {
+        self.equip_replacing(item_uid, target_uid, None)
+    }
+
+    /// The live replacement dialog can select a specific attachment.
+    pub(crate) fn equip_replacing(&mut self, item_uid: u32, target_uid: u32, replace: Option<usize>) -> R {
         self.gate()?;
         let iloc = match self.find(item_uid) { Some(l) if self.at(l).kind == Kind::Item && matches!(l, Loc::Hand(_) | Loc::Temp(_)) => l, _ => return Err(ERR_BAD_TARGET) };
         if crate::game::item_row_only() && matches!(iloc, Loc::Temp(i) if i >= TEMP_SIZE) { return Err(ERR_BAD_TARGET); }
@@ -13,12 +18,18 @@ impl<'d> Game<'d> {
         let rec = self.d.it(iid);
         if rec.item_type != "EQUIP" { return Err(ERR_BAD_TARGET); }
         let tloc = match self.find(target_uid) { Some(l) if self.at(l).kind == Kind::Chess && !matches!(l, Loc::Equipped { .. }) => l, _ => return Err(ERR_BAD_TARGET) };
-        let _ = tloc;
+        let holder = self.at(tloc);
+        if let Some(i) = replace {
+            if i >= holder.items.len() || holder.items.len() < self.d.equip_slots(holder.id) as usize {
+                return Err(ERR_BAD_TARGET);
+            }
+        }
+        let index = replace.unwrap_or(0);
         if self.d.item_forbids_diy(iid) && self.d.ch(self.piece(target_uid).unwrap().id).is_diy { return Err(ERR_BAD_TARGET); }
         let consume = rec.kind.as_deref().map(|k| k.starts_with("consume_on_equip")).unwrap_or(false);
         if consume {
             if !self.has_item_handler(iid) { return Err(ERR_BAD_TARGET); }
-            let off = self.take_replaced(target_uid);
+            let off = self.take_replaced(target_uid, index);
             let item = self.at(iloc).clone();
             let mut ev = Ev { item: Some(item.clone()), target_uid: Some(target_uid), golden: rec.is_golden, keep: false, error: None, consumed_flag: true, ..Default::default() };
             self.dispatch_item(&item, Some(target_uid), Hook::Equip, &mut ev);
@@ -51,9 +62,10 @@ impl<'d> Game<'d> {
             if self.merge_item(item.id, Some(item.clone())).is_some() { self.recompute(); return Ok(()); }
             if self.find(iuid).is_none() { self.stow(item.clone(), true, None); }
             // JS then attaches `item` (the object) to the target: the stowed copy is the same object — detach it again
-            if let Some(l) = self.find(iuid) { let it = self.detach(l); self.attach(target_uid, it); } else { self.attach(target_uid, item.clone()); }
+            let it = if let Some(l) = self.find(iuid) { self.detach(l) } else { item.clone() };
+            self.attach_at(target_uid, it, index);
         } else {
-            self.attach(target_uid, item.clone());
+            self.attach_at(target_uid, item.clone(), index);
         }
         self.stats.items_equipped += 1;
         let mut ev = Ev { item: Some(item.clone()), target_uid: Some(target_uid), golden: self.d.it(item.id).is_golden, consumed_flag: false, ..Default::default() };
@@ -64,19 +76,24 @@ impl<'d> Game<'d> {
     }
     /// _attach(target, item): replaces the oldest when full
     pub fn attach(&mut self, target_uid: u32, item: Piece) {
+        self.attach_at(target_uid, item, 0);
+    }
+
+    fn attach_at(&mut self, target_uid: u32, item: Piece, mut index: usize) {
         let cap = self.d.equip_slots(self.piece(target_uid).unwrap().id) as usize;
         while self.piece(target_uid).unwrap().items.len() >= cap {
-            let old = self.piece_mut(target_uid).unwrap().items.remove(0);
+            let old = self.piece_mut(target_uid).unwrap().items.remove(index);
+            index = 0;
             let mut ev = Ev { item: Some(old.clone()), holder_uid: Some(target_uid), reason: "replace".into(), ..Default::default() };
             self.dispatch_item(&old, Some(target_uid), Hook::Destroy, &mut ev);
             self.release_item_stock(&old);
         }
         self.piece_mut(target_uid).unwrap().items.push(item);
     }
-    fn take_replaced(&mut self, target_uid: u32) -> Option<(Piece, usize)> {
+    fn take_replaced(&mut self, target_uid: u32, index: usize) -> Option<(Piece, usize)> {
         let t = self.piece(target_uid).unwrap();
         if (t.items.len() as i64) < self.d.equip_slots(t.id) { return None; }
-        let p = self.piece_mut(target_uid).unwrap().items.remove(0);
-        Some((p, 0))
+        let p = self.piece_mut(target_uid).unwrap().items.remove(index);
+        Some((p, index))
     }
 }

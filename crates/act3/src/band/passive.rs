@@ -4,7 +4,7 @@ use super::action::chess_slots;
 use super::registry::{passive, Passive};
 use super::{buffs, st, Params, DISCOUNTS};
 use crate::ev::{Ev, Hook};
-use crate::game::{Game, Kind};
+use crate::game::{Draw, Game, Kind};
 use crate::jsv;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -209,6 +209,7 @@ impl<'d> Game<'d> {
             }
             Passive::GrantItem => {
                 if hook == Hook::PrepStart && self.round == p.int("round", -1) {
+                    if self.defer_draw(Draw::Items(1)) { return; }
                     if let Some(id) = self.roll_item_id(None, Some(level), level, level, &[]) {
                         self.grant_item(id, true, "command");
                     }
@@ -335,6 +336,7 @@ impl<'d> Game<'d> {
             return;
         }
         let Some(bi) = p.bond(self) else { return };
+        if self.defer_draw(Draw::Chess(p.count(1) as usize)) { return; }
         let any_tier = !self.d.regulation_layers();
         for _ in 0..p.count(1) {
             if let Some(id) = roll_bond(self, bi, any_tier) {
@@ -402,10 +404,7 @@ impl<'d> Game<'d> {
         let bought = self.inc_counter(&format!("command:buy:{effect}"), 1.0);
         let every = p.num("count", 0.0);
         if every > 0.0 && bought % every == 0.0 {
-            if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-                view.unknown_items += p.int("count2", 0).max(0) as usize;
-                return;
-            }
+            if self.defer_draw(Draw::Items(p.int("count2", 0).max(0) as usize)) { return; }
             for _ in 0..p.int("count2", 0) {
                 if let Some(id) = self.roll_item_id(None, None, level, level, &[]) {
                     self.grant_item(id, true, "command");
@@ -452,20 +451,37 @@ impl<'d> Game<'d> {
             return;
         }
         let Some(bi) = p.bond(self) else { return };
-        if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-            view.unknown_chess = true;
-            return;
+        // Deferring the identity still consumes this refresh trigger.
+        if self.defer_draw(Draw::Chess(1))
+            || roll_bond(self, bi, false)
+                .and_then(|id| self.grant_chess(id, false, true, "band"))
+                .is_some()
+        {
+            bump(self, CHIAVE);
         }
-        if let Some(id) = roll_bond(self, bi, false) {
-            if self.grant_chess(id, false, true, "band").is_some() {
-                bump(self, CHIAVE);
-            }
-        }
+    }
+
+    fn item_offer_available(&self, p: Params<'_>) -> bool {
+        round_count(self, "command:equip") + 1.0 <= p.num("n", 0.0)
+    }
+
+    pub(crate) fn unread_item_offer(&self) -> bool {
+        let Some(draw) = self.live else { return false };
+        if draw.unknown_items == 0 && draw.unknown_rack.is_none() { return false; }
+        let eligible = self.band_meta_row().into_iter().flat_map(buffs).any(|b| {
+            passive(b) == Some(Passive::MergeItems) && self.item_offer_available(Params(b))
+        });
+        eligible && (draw.unknown_rack.is_some() || draw.unknown_items > 1
+            || self.item_cards().iter().any(|p| self.completes_item_merge(p.id))
+            || self.all_chess().into_iter().filter_map(|u| self.piece(u))
+                .flat_map(|p| &p.items).any(|it| self.completes_item_merge(it.id)))
     }
 
     fn offer_after_item_merge(&mut self, p: Params<'_>) {
         let level = self.shop.level;
-        if bump(self, "command:equip") > p.num("n", 0.0) {
+        let available = self.item_offer_available(p);
+        bump(self, "command:equip");
+        if !available {
             return;
         }
         if self.live.is_some_and(|v| v.projecting) {

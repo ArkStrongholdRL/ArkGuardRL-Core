@@ -30,6 +30,47 @@ class SessionTest(unittest.TestCase):
     def start(self, st=None):
         return self.engine.session(st or state(), version=VERSION, opening=True)
 
+    def test_resume_from_json_with_positions_only(self):
+        st = state()
+        del st['self']['shop']['freeRefreshes']
+        st['self']['shop']['slots'].append(dict(kind='item', id=ITEM, price=1))
+        s = self.start(st)
+        tile = dict(row=9, col=3)
+        for action in [
+            dict(op='choice', card=dict(kind='tactic', id='allybuff_select_4')),
+            {'op': 'buy', 'from': dict(area='shop', slot=0)},
+            {'op': 'move', 'from': dict(area='hand', slot=9), 'to': tile, 'dir': 'RIGHT'},
+            dict(op='buy', area='shop', slot=3),
+            {'op': 'equip', 'from': dict(area='temp', slot=4), 'target': tile},
+            {'op': 'sell', 'from': tile},
+            dict(op='refresh', price=0),
+        ]:
+            checkpoint = json.loads(json.dumps(s.save()))
+            self.assertTrue({'hand', 'temp', 'board'}.isdisjoint(checkpoint['screen']['context']['self']))
+            s = self.engine.restore_session(checkpoint)
+            view = s.view()
+            self.assertEqual(view['enemyScale'], self.engine.enemy_scale(view['state']['match']['round']))
+            self.assertTrue(s.inputs('econ')[1])
+            self.assertEqual(s.save(), checkpoint)
+            result = s.issue(view['seq'] + 1, action)
+            self.assertTrue(result['applied'], (action, result))
+        self.assertEqual(s.view()['state']['self']['shop']['freeRefreshes'], 1)
+        self.assertEqual(s.view()['state']['self']['temp'][4]['id'], ITEM)
+        self.assertEqual(self.engine.enemy_scale(14), [12.28, 1.3, 2.14, 30])
+        self.assertIsNone(self.engine.enemy_scale(16))
+
+    def test_policy_reads_game_after_restore(self):
+        from unittest.mock import patch
+        s = self.start()
+        s.issue(1, BUY)
+        s = self.engine.restore_session(json.loads(json.dumps(s.save())))
+        with patch.object(s, 'view', side_effect=AssertionError), patch.object(self.engine, 'inputs', side_effect=AssertionError):
+            _, actions = s.inputs('econ')
+        self.assertEqual([a['idx'] for a in actions if a['kind'] == 'buy'], [1, 2])
+        v = s.view()
+        uid = v['state']['self']['hand'][9]['uid']
+        self.assertTrue(s.issue(v['seq'] + 1, dict(op='sell', uid=uid))['applied'])
+
     def test_checkpoint_and_correction(self):
         s = self.start()
         for i in range(2):
@@ -140,6 +181,7 @@ class SessionTest(unittest.TestCase):
         offer = dict(slots=[dict(CARD, price=0)]*2, picks=2, taken=0)
         s.observe(1, {'self': {'shop': {'rewardOffer': offer}}})
         for i in range(2):
+            self.assertIn(i, [a['idx'] for a in s.inputs('offer')[1]])
             a = dict(BUY, op='reward', price=0, slot=i)
             r = s.issue(4+i, a)
             self.assertEqual(r['patch']['rewards']['consumed'], bool(i))
@@ -364,14 +406,18 @@ class SessionTest(unittest.TestCase):
         self.assertEqual([p and p['uid'] for p in r['patch']['temp']], [None]*4+[3])
 
     def test_tactic_is_consumed_once(self):
-        st = state()
-        st['self']['tacticUpgrades'] = {'chess': 1}
-        s = self.start(st)
-        r = s.issue(1, BUY)
+        s = self.start()
+        for seq, card in enumerate(('allybuff_select_4', 'allybuff_select_6'), 1):
+            self.assertTrue(s.issue(seq, dict(op='choice', card=dict(kind='tactic', id=card)))['applied'])
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.view()['state']['self']['tacticUpgrades'], {'chess': 1})
+        self.assertEqual(s.view()['state']['self']['shop']['freeRefreshes'], 2)
+        r = s.issue(3, dict(op='buy', slot=0))
         self.assertNotEqual(r['patch']['hand'][9]['id'], CARD['id'])
         self.assertEqual(s.view()['state']['self']['tacticUpgrades'], {})
         s = self.engine.restore_session(s.save())
-        self.assertEqual(s.issue(2, dict(BUY, slot=1))['patch']['hand'][8]['id'], CARD['id'])
+        self.assertEqual(s.issue(4, dict(op='buy', slot=1))['patch']['hand'][8]['id'], CARD['id'])
+        self.assertEqual(s.issue(5, dict(op='refresh'))['patch']['freeRefreshes'], 1)
 
     def test_expanded_shop_maps_device_order(self):
         st = state()
@@ -404,8 +450,7 @@ class SessionTest(unittest.TestCase):
         own = s.view()['state']['self']
         own['temp'][4] = dict(kind='item', id=ITEM, uid=7)
         s.observe(1, {'self': {'temp': own['temp']}})
-        self.assertNotIn('uidBase', s.view()['state']['self'])
-        s.observe(2, {'self': {k: own[k] for k in ('temp','board','hand')}})
+        self.assertEqual(s.view()['state']['self']['uidBase'], 7)
         self.assertEqual(s.issue(2, dict(BUY, slot=1))['patch']['uidBase'], 8)
 
     def test_unknown_equipment_does_not_block_refresh(self):
@@ -429,6 +474,327 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.view()['stats']['buys'], 2)
         self.assertEqual(s.issue(2, BUY)['status'], 'duplicate')
         self.assertTrue(s.view()['state']['self']['shop']['slots'][1]['sold'])
+
+    def test_refresh_between_draw_and_observation(self):
+        for raw in (True, False):
+            st = state()
+            st['self']['shop']['slots'] = [dict(CARD, id='chess_char_2_14_a')]
+            s = self.start(st)
+            s.issue(1, dict(BUY, id='chess_char_2_14_a'))
+            r = s.issue(2, dict(op='refresh'))
+            self.assertTrue(r['applied'], r)
+            self.assertEqual(r['patch']['funds'], 7)
+            self.assertIn('/self/temp/4', r['needs'])
+            self.assertIn('/self/shop/slots', r['needs'])
+            self.assertNotIn('slots', s.view()['state']['self']['shop'])
+            s = self.engine.restore_session(s.save())
+            item = dict(kind='item', id=ITEM)
+            if raw:
+                a = dict(op='gain', source='prep', grants=[item])
+                self.assertTrue(s.issue(3, a)['applied'])
+                self.assertEqual(s.issue(3, a)['status'], 'duplicate')
+            else:
+                s.observe(1, {}, rack={4: item})
+                self.assertEqual(s.observe(1, {}, rack={4: item})['status'], 'duplicate')
+            own = s.view()['state']['self']
+            self.assertEqual(own['uidBase'], 2)
+            self.assertEqual([p['uid'] for p in own['temp'] if p], [2])
+            self.assertEqual(list(s.view()['needs']), ['/self/shop/slots'])
+            self.assertFalse(s.issue(s.view()['seq']+1, BUY)['applied'])
+
+    def test_unconfirmed_buy_invalidates_counters(self):
+        s = self.start()
+        first = s.view()
+        s.issue(1, BUY)
+        s.observe(1, {'self': {k: first['state']['self'][k]
+                               for k in ('hand', 'board', 'temp', 'shop', 'funds')}},
+                  stats=dict(buys=None, spent=None, gold=None, gainedChess=None))
+        self.assertNotIn('buys', s.view()['stats'])
+        self.assertIn('/stats/spent', s.view()['needs'])
+        s = self.engine.restore_session(s.save())
+        s.observe(2, {}, stats=first['stats'])
+        self.assertTrue(s.issue(2, BUY)['applied'])
+        self.assertEqual(s.view()['stats']['buys'], 1)
+        self.assertEqual(s.view()['stats']['spent'], 2)
+
+    def test_merge_raw_or_final_gift(self):
+        for raw in (True, False):
+            st = state()
+            st['self']['temp'][4] = dict(kind='item', id=ITEM, uid=5)
+            st['self']['shop']['slots'] = [dict(CARD, id='chess_char_2_14_a')]
+            s = self.start(st)
+            s.issue(1, dict(BUY, id='chess_char_2_14_a'))
+            self.assertTrue(s.issue(2, dict(op='refresh'))['applied'])
+            s = self.engine.restore_session(s.save())
+            self.assertFalse(any(s.view()['state']['self']['temp']))
+            if raw:
+                a = dict(op='gain', source='prep', grants=[dict(kind='item', id=ITEM)])
+                self.assertTrue(s.issue(3, a)['applied'])
+                self.assertEqual(s.issue(3, a)['status'], 'duplicate')
+            else:
+                s.observe(1, {}, rack={3: None, 4: dict(kind='item', id=ITEM[:-1]+'b')})
+            self.assertEqual([p['id'] for p in s.view()['state']['self']['temp'] if p], [ITEM[:-1]+'b'])
+            self.assertEqual(list(s.view()['needs']), ['/self/shop/slots'])
+
+    def test_prep_batch_needs_all_raw_items_or_sparse_final_cells(self):
+        st = state()
+        st['self']['board'] = [dict(CARD, id='chess_char_4_24_b', uid=1, row=9, col=3, dir='RIGHT')]
+        s = self.start(st)
+        r = s.observe(1, {'match': dict(round=2)}, round_start=True)
+        self.assertEqual(r['prep']['randomItems'], 2)
+        saved = s.save()
+        a = dict(kind='item', id=ITEM)
+        b = dict(kind='item', id='chess_item_1_02_e_a')
+        gain = dict(op='gain', source='prep', grants=[a])
+        self.assertFalse(s.issue(1, gain)['applied'])
+        self.assertEqual(s.save(), saved)
+        self.assertTrue(s.issue(1, dict(gain, grants=[a, b]))['applied'])
+        self.assertEqual([p['id'] for p in s.view()['state']['self']['temp'] if p], [b['id'], a['id']])
+        s = self.engine.restore_session(saved)
+        s.observe(2, {}, rack={4: a})
+        self.assertIn('/self/temp/3', s.view()['needs'])
+        self.assertFalse(s.issue(1, gain)['applied'])
+        s.observe(3, {}, rack={3: b})
+        self.assertNotIn('/self/temp/3', s.view()['needs'])
+
+    def test_round_command_uses_survive_corrections(self):
+        st = state()
+        st['self'].update(bandId='band_price', command=dict(effectId='aceffect_band_73', usesLeft=0))
+        for observed in (False, True):
+            s = self.start(st)
+            self.assertEqual(s.view()['command']['usesLeft'], 0)
+            delta = {'match': dict(round=2)}
+            if observed:
+                delta['self'] = dict(command=st['self']['command'])
+            s.observe(1, delta, round_start=True)
+            s.observe(2, {}, hand={2: CARD})
+            self.assertEqual(self.engine.restore_session(s.save()).view()['command']['usesLeft'], int(not observed))
+
+    def test_random_item_merge_reward_needs_screen(self):
+        item = 'chess_item_1_04_e_a'
+        st = state()
+        st['self']['bandId'] = 'band_equipment'
+        st['self']['temp'][4] = dict(kind='item', id=item, uid=1)
+        st['self']['shop']['slots'] = [dict(CARD, id='chess_char_2_14_a')]
+        s = self.start(st)
+        r = s.issue(1, dict(BUY, id='chess_char_2_14_a'))
+        self.assertIn('/self/shop/rewardOffer', r['needs'])
+        raw = self.engine.restore_session(s.save())
+        raw.issue(2, dict(op='gain', source='prep', grants=[dict(kind='item', id=ITEM)]))
+        self.assertTrue(raw.issue(3, dict(op='refresh'))['applied'])
+        s.observe(1, {}, rack={3: None, 4: dict(kind='item', id=item[:-1]+'b')})
+        self.assertFalse(s.issue(2, dict(op='refresh'))['applied'])
+        s.observe(2, {'self': dict(shop=dict(rewardOffer=None))})
+        self.assertTrue(s.issue(2, dict(op='refresh'))['applied'])
+
+    def test_refresh_grant_only_once_in_round(self):
+        for raw in (False, True):
+            st = state()
+            st['self']['bandId'] = 'band_bond'
+            s = self.start(st)
+            for i in range(1, 9):
+                r = s.issue(s.view()['seq']+1, dict(op='refresh'))
+                self.assertTrue(r['applied'], r)
+                self.assertEqual(r.get('randomChess', 0), int(i == 4))
+                if i == 4:
+                    if raw:
+                        self.assertTrue(s.issue(5, dict(op='gain', source='choice', grants=[CARD]))['applied'])
+                    else:
+                        s.observe(1, {}, hand={9: CARD})
+                    s = self.engine.restore_session(s.save())
+
+    def test_prep_gift_once_and_takeover(self):
+        st = state()
+        st['self']['board'] = [dict(CARD, id='chess_char_4_24_a', uid=1, row=9, col=3, dir='RIGHT')]
+        s = self.start(st)
+        frame = {'match': dict(round=2)}
+        r = s.observe(1, frame, round_start=True)
+        self.assertEqual(r['prep']['randomItems'], 1)
+        self.assertIn('/self/temp/4', r['needs'])
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.observe(1, frame, round_start=True)['status'], 'duplicate')
+        self.assertNotIn('prep', s.observe(2, frame, round_start=True))
+        s.observe(3, {}, rack={4: dict(kind='item', id=ITEM)})
+        self.assertEqual(s.view()['state']['self']['uidBase'], 2)
+        s = self.start(st)
+        self.assertNotIn('/self/temp/4', s.observe(1, frame)['needs'])
+        s = self.start(st)
+        self.assertNotIn('/self/temp/4', s.observe(1, frame, round_start=True, rack={4: None})['needs'])
+
+    def test_move_rotate_equip_and_destroy(self):
+        st = state()
+        own = st['self']
+        own['hand'][0] = CARD
+        own['temp'][4] = dict(kind='item', id=ITEM)
+        own['temp'][3] = dict(kind='item', id='chess_item_1_02_e_a')
+        s = self.start(st)
+        hand = dict(area='hand', idx=0)
+        self.assertTrue(s.issue(1, {'op':'equip', 'from':dict(area='temp', idx=4), 'target':hand})['applied'])
+        tile = dict(area='board', row=9, col=3)
+        for seq, direction in enumerate(('RIGHT', 'LEFT'), 2):
+            s = self.engine.restore_session(s.save())
+            r = s.issue(seq, {'op':'move', 'from':hand if seq == 2 else tile, 'to':tile, 'dir':direction})
+            self.assertTrue(r['applied'], r)
+            self.assertEqual(r['patch']['board'][0]['dir'], direction)
+        self.assertFalse(s.issue(4, {'op':'move', 'from':tile, 'to':dict(area='hand', idx=20)})['applied'])
+        self.assertEqual(s.view()['state']['self']['board'][0]['items'], [ITEM])
+        self.assertTrue(s.issue(4, {'op':'destroy', 'from':dict(area='temp', idx=3)})['applied'])
+        self.assertFalse(any(s.view()['state']['self']['temp']))
+
+    def test_withdraw_then_hand_only_next_round(self):
+        for rnd, count in ((6, 1), (9, 2)):
+            st = state()
+            st['self']['hand'][:4] = [dict(CARD, uid=20+i) for i in range(4)]
+            st['self']['board'] = [dict(CARD, uid=i+1, row=9+i//5, col=1+i%5, dir='RIGHT',
+                                         items=[(ITEM, 'chess_item_1_02_e_a')[i]] if i < count else [],
+                                         itemUids=[30+i] if i < count else []) for i in range(8+count)]
+            st['match']['round'] = rnd-1
+            st['self']['uidBase'] = 40
+            s = self.engine.session(st, version=VERSION)
+            for i in range(count):
+                r = s.issue(i+1, dict(op='move', uid=i+1, to=dict(area='hand', idx=i+4)))
+                self.assertTrue(r['applied'], r)
+            s = self.engine.restore_session(s.save())
+            hand = [dict(CARD) if v else None for v in s.view()['state']['self']['hand']]
+            s.observe(1, {'match': dict(round=rnd), 'self': dict(hand=hand)}, round_start=True)
+            own = s.view()['state']['self']
+            self.assertEqual(len(own['board']), 8)
+            pieces = own['board'] + list(filter(None, own['hand']))
+            self.assertEqual(len(set(p['uid'] for p in pieces)), 12+count)
+            for i in range(count):
+                self.assertEqual(own['hand'][4+i]['itemUids'], [30+i])
+
+    def test_random_command_and_known_targets(self):
+        st = state()
+        st['self']['bandId'] = 'band_transfer'
+        s = self.start(st)
+        self.assertEqual(s.view()['command']['currentCost'], 0)
+        r = s.issue(1, dict(op='command', target=dict(slot=0)))
+        self.assertEqual(list(r['needs']), ['/self/shop/slots/0'])
+        for _ in range(2):
+            self.assertNotIn(dict(slot=0), s.view()['command']['targets'])
+            self.assertFalse(s.issue(2, BUY)['applied'])
+            s = self.engine.restore_session(s.save())
+        self.assertTrue(s.issue(2, dict(BUY, slot=1))['applied'])
+        self.assertIsNone(s.view()['state']['self']['shop']['slots'][0])
+        st['self']['bandId'] = 'band_support'
+        s = self.start(st)
+        self.assertEqual(s.issue(1, dict(op='command'))['patch']['funds'], 9)
+        self.assertFalse(any(a['kind'] == 'buy' for a in s.inputs('econ')[1]))
+        self.assertEqual(s.view()['command']['usesLeft'], 2)
+
+    def test_consume_item_and_read_random_recruit(self):
+        st = state()
+        st['self']['hand'][0] = dict(CARD, uid=1)
+        st['self']['temp'][4] = dict(kind='item', id='chess_item_5_03_e_a', uid=2)
+        s = self.start(st)
+        r = s.issue(1, dict(op='equip', itemUid=2, targetUid=1))
+        self.assertIn('/self/hand/9', r['needs'])
+        self.assertFalse(any(s.view()['state']['self']['temp']))
+        s = self.engine.restore_session(s.save())
+        s.observe(1, {}, hand={9: CARD})
+        self.assertEqual(s.view()['state']['self']['hand'][9]['uid'], 3)
+        self.assertFalse(s.view()['needs'])
+
+    def test_r14_item_candidate_executes_with_unknown_hand(self):
+        st = state()
+        st['match']['round'] = 14
+        st['self']['shop']['slots'] = [CARD, dict(kind='item', id=ITEM, price=1, sold=False)]
+        s = self.engine.session(st, version=VERSION, stats=dict(extra={}, counters={}))
+        s.observe(1, {}, hand={2: dict(occupied=True)})
+        buys = [a['idx'] for a in s.inputs('econ')[1] if a['kind'] == 'buy']
+        self.assertEqual(buys, [1])
+        r = s.issue(1, dict(op='buy', slot=buys[0], id=ITEM, price=1))
+        self.assertTrue(r['applied'], r)
+        own = s.view()['state']['self']
+        self.assertEqual(own['funds'], 9)
+        self.assertTrue(own['shop']['slots'][1]['sold'])
+        self.assertIsNone(own['temp'][4])
+        self.assertIn('/self/temp/4', r['needs'])
+        self.assertNotIn('temp', r['patch'])
+        self.assertIsNone(s.save()['engine']['temp'][4])
+        self.assertEqual(own['hand'][2], dict(occupied=True))
+        self.assertIn('/self/hand/2', s.view()['needs'])
+
+        s.observe(2, {}, rack={4: None}, hand={2: dict(CARD, items=[ITEM[:-1]+'b'], itemUids=[8])})
+        self.assertFalse(s.view()['needs'])
+        self.assertFalse(any(s.view()['state']['self']['temp']))
+
+    def test_replace_selected_attachment(self):
+        st = state()
+        st['self']['hand'][0] = dict(CARD, uid=1, items=[ITEM, 'chess_item_1_02_e_a'], itemUids=[2, 3])
+        st['self']['temp'][4] = dict(kind='item', id='chess_item_1_05_e_a', uid=4)
+        equip = dict(op='equip', itemUid=4, targetUid=1)
+        for selector, kept in (({}, 3), (dict(replaceSlot=1), 2), (dict(replaceUid=3), 2),
+                               (dict(replace=3), 2)):
+            s = self.start(st)
+            r = s.issue(1, dict(equip, **selector))
+            self.assertTrue(r['applied'], r)
+            own = self.engine.restore_session(s.save()).view()['state']['self']
+            self.assertEqual(own['hand'][0]['itemUids'], [kept, 4])
+            self.assertFalse(any(own['temp']))
+        s = self.start(st)
+        for bad in (dict(replaceUid=99), dict(replaceSlot=2), dict(replaceSlot=0, replaceUid=3)):
+            self.assertFalse(s.issue(1, dict(equip, **bad))['applied'])
+            self.assertEqual(s.view()['state']['self']['hand'][0]['itemUids'], [2, 3])
+        st['self']['temp'][4]['id'] = 'chess_item_1_03_e_a'
+        s = self.start(st)
+        self.assertTrue(s.issue(1, dict(equip, replaceUid=3))['applied'])
+        self.assertEqual(s.view()['state']['self']['hand'][0]['itemUids'], [2])
+
+    def test_deferred_prep_after_hand_read(self):
+        for same_frame in (False, True):
+            st = state()
+            st['self']['board'] = [dict(CARD, id='chess_char_4_24_a', uid=1, row=9, col=3, dir='RIGHT')]
+            s = self.start(st)
+            s.observe(1, {}, hand={2: dict(occupied=True)})
+            hand = [None]*10
+            hand[2] = CARD
+            delta = {'match': dict(round=2)}
+            if same_frame:
+                delta['self'] = dict(hand=hand)
+            result = s.observe(2, delta, round_start=True)
+            if not same_frame:
+                self.assertIn('/self/hand/2', result['prep']['observe'])
+                s = self.engine.restore_session(s.save())
+                result = s.observe(3, {}, hand={2: CARD})
+            self.assertEqual(result['prep']['randomItems'], 1)
+            self.assertIn('/self/temp/4', s.view()['needs'])
+            s = self.engine.restore_session(s.save())
+            self.assertNotIn('prep', s.observe(4, {}, hand={2: CARD}, round_start=True))
+            self.assertNotIn('/self/temp/4', s.observe(5, {}, rack={4: None})['needs'])
+
+    def test_occupied_unknown_is_not_an_empty_target(self):
+        s = self.start()
+        s.observe(1, {}, hand={9: dict(occupied=True)})
+        self.assertNotIn('buy', {a['kind'] for a in s.inputs('econ')[1]})
+        self.assertIn('/self/hand/9', s.issue(1, BUY)['observe'])
+        self.assertTrue(s.issue(1, dict(op='refresh'))['applied'])
+        self.assertEqual(s.view()['state']['self']['hand'][9], dict(occupied=True))
+        self.assertNotIn('buy', {a['kind'] for a in s.inputs('econ')[1]})
+        s.observe(2, {'self': {'shop': {'slots': [CARD]}}}, hand={9: None})
+        self.assertTrue(s.issue(2, BUY)['applied'])
+
+    def test_r15_reward_physical_slots(self):
+        st = state()
+        st['match']['round'] = 15
+        st['self']['uidBase'] = 0
+        s = self.engine.session(st, version=VERSION, stats=dict(extra={}, counters={}))
+        def show(frame, cards):
+            s.observe(frame, {'self': dict(shop=dict(rewardOffer=dict(slots=cards)))})
+        a = dict(CARD, price=0)
+        b = dict(a, id='chess_char_1_02_a')
+        show(1, [a, None])
+        self.assertIsNone(s.view()['state']['self']['shop']['rewardOffer']['slots'][1])
+        take = dict(BUY, op='reward', price=0)
+        self.assertTrue(s.issue(1, take)['applied'])
+        s = self.engine.restore_session(s.save())
+        # A complementary partial observation cannot confirm the next group.
+        s.observe(2, {'self': dict(shop=dict(rewardPending=True))})
+        self.assertFalse(s.issue(2, dict(take, slot=1, id=b['id']))['applied'])
+        show(3, [b, None])
+        self.assertTrue(s.issue(2, dict(take, id=b['id']))['applied'])
+        self.assertEqual([p['id'] for p in s.view()['state']['self']['hand'] if p], [b['id'], a['id']])
 
     def test_random_equipment(self):
         st = state()

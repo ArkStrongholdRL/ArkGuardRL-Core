@@ -20,18 +20,33 @@ pub(super) fn kind_id(d: &Data, v: &Value) -> Res<(Kind, u16)> {
     }
 }
 
-fn piece(d: &Data, v: &Value, item_uid: &mut u32) -> Res<Option<Piece>> {
-    if v.is_null() { return Ok(None); }
+pub(super) fn piece(d: &Data, v: &Value, old: Option<&Piece>, mut item_uid: impl FnMut() -> u32) -> Res<Option<Piece>> {
+    if v.is_null() || (flag(v, "occupied") && text(v, "id").is_none()) { return Ok(None); }
     let (kind, id) = kind_id(d, v)?;
     let blank = |uid: u32, kind: Kind, id: u16, bought_round: i64| Piece { uid, kind, id, items: vec![], count: None, owner_uid: None, pool_copies: 0,
         bought_round, meta: Default::default(), dir: None, defer_merge: false, pending_fusion: false, merged_into: None };
     let uid = v.get("uid").and_then(|x| x.as_u64()).and_then(|x| u32::try_from(x).ok()).ok_or("a piece without uid")?;
-    // a piece whose round is unknown is an old one
-    let mut p = blank(uid, kind, id, int(v, "boughtRound").unwrap_or(0));
-    p.dir = text(v, "dir").and_then(Dir::parse);
-    if kind == Kind::Token { p.count = Some(int(v, "count").unwrap_or(1)); p.owner_uid = v.get("ownerUid").and_then(|x| x.as_u64()).map(|x| x as u32); }
-    if kind == Kind::Chess {
-        for it in list(v, "items") { *item_uid += 1; p.items.push(blank(*item_uid, Kind::Item, item(d, it.as_str().ok_or("an equipped item without id")?)?, 0)); }
+    let mut p = old.cloned().unwrap_or_else(|| blank(uid, kind, id, 0));
+    if let Some(n) = int(v, "boughtRound") { p.bought_round = n; }
+    if v.get("dir").is_some() { p.dir = text(v, "dir").and_then(Dir::parse); }
+    if kind == Kind::Token {
+        p.count = int(v, "count").or(p.count).or(Some(1));
+        if v.get("ownerUid").is_some() { p.owner_uid = v["ownerUid"].as_u64().map(|x| x as u32); }
+    }
+    if kind == Kind::Chess && v.get("items").is_some() {
+        let mut items = Vec::new();
+        for (i, it) in list(v, "items").iter().enumerate() {
+            let id = item(d, it.as_str().ok_or("an equipped item without id")?)?;
+            let supplied = v["itemUids"][i].as_u64().and_then(|n| u32::try_from(n).ok());
+            let prev = p.items.iter().enumerate().find(|(j, x)| x.id == id && supplied.map_or(i == *j, |u| u == x.uid));
+            items.push(match prev {
+                Some((_, x)) => x.clone(),
+                None => blank(supplied.unwrap_or_else(&mut item_uid), Kind::Item, id, 0),
+            });
+        }
+        p.items = items;
+    }
+    if kind == Kind::Chess && old.is_none() {
         // the unconditional fixed resale price an operator gets when it is gained
         for g in d.ch(id).garrisons.iter().filter_map(|g| d.garrison(g)) {
             if text(&g.raw, "eventType") != Some("SERVER_GAIN") || g.effect_key != "SERVER_SELF_SELL_PRICE_FIXED" { continue; }
@@ -39,6 +54,7 @@ fn piece(d: &Data, v: &Value, item_uid: &mut u32) -> Res<Option<Piece>> {
             if let Some(x) = num(&g.bb, "price") { p.meta.insert("sellPrice".into(), json!(x)); p.meta.insert("sellFixed".into(), json!(true)); }
         }
     }
+    if let Some(meta) = v["meta"].as_object() { p.meta.extend(meta.clone()); }
     Ok(Some(p))
 }
 
@@ -63,25 +79,30 @@ fn bring(g: &mut Game, sh: &Shared, picks: &Value) -> Res<()> {
     Ok(())
 }
 
-/// The seat of a request, at the prep of its round. The caller keeps a `ViewGuard` while it uses the seat.
-pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
+pub(super) fn restore_choice(g: &mut Game, m: &Value) {
+    let d = g.d;
+    g.bond_choice = m.get("bondChoice").filter(|c| c.is_object()).map(|c| {
+        let group = |i: usize| c.get("groups").and_then(|x| x.get(i)).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|b| d.bid(b.as_str()?)).collect::<Vec<_>>();
+        ([group(0), group(1)], int(c, "picked").filter(|i| (0..2).contains(i)).map(|i| i as usize))
+    });
+}
+
+/// Rebind the static tables without reconstructing a player from a view.
+pub(super) fn base<'d>(sh: &'d Shared, state: &Value) -> Res<Game<'d>> {
     let d = &sh.d;
-    let state = req.get("state").ok_or("no state")?;
-    let (m, own) = (state.get("match").ok_or("state.match")?, state.get("self").ok_or("state.self")?);
-    let null = Value::Null;
-    let shop = own.get("shop").unwrap_or(&null);
+    let (m, own) = (&state["match"], &state["self"]);
     let mut g = Game::new(d, 1);
     g.loadout = sh.tabs.loadout.iter().map(|(&c, (s, module))| (c, *s, module.clone())).collect();
     g.loadout.sort_by_key(|x| x.0);
-    let scale = |i: usize| req.get("enemyScale").and_then(|x| Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)));
-    g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
-        enemy_scale: scale(0), enemy_attack: scale(2), ..Default::default() });
-    // ---- match
-    g.round = int(m, "round").filter(|&r| d.supports_round(r)).ok_or("match.round")?;
     g.phase = Phase::Prep;
-    g.stage_id = text(m, "stageId").map(|s| s.to_string());
-    if let Some(b) = text(m, "bossId") { g.boss_id = Some(b.into()); }
-    if let Some(b) = text(m, "hiddenBossId") { g.setup.hidden_boss_id = Some(b.into()); }
+    g.live = Some(LiveView::default());
+    bring(&mut g, sh, &own["diy"])?;
+    bans(&mut g, m)?;
+    Ok(g)
+}
+
+pub(super) fn bans(g: &mut Game, m: &Value) -> Res<()> {
+    let d = g.d;
     let drawn = if m.get("drawnDisabledBonds").is_some() { "drawnDisabledBonds" } else { "disabledBonds" };
     let mut off: Vec<_> = list(m, drawn).iter().filter_map(|b| b.as_str()).map(|b| d.bid(b).ok_or_else(|| format!("unknown bond {b}"))).collect::<Res<Vec<_>>>()?;
     off.retain(|b| !d.mode_inactive_bonds.contains(b));
@@ -90,45 +111,67 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     g.disabled_bonds = off;
     g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
     g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-    g.bond_choice = m.get("bondChoice").filter(|c| c.is_object()).map(|c| {
-        let group = |i: usize| c.get("groups").and_then(|x| x.get(i)).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|b| d.bid(b.as_str()?)).collect::<Vec<_>>();
-        ([group(0), group(1)], int(c, "picked").filter(|i| (0..2).contains(i)).map(|i| i as usize))
-    });
-    let known = wave::observe(&mut g, m, own);
-    // ---- seat
-    bring(&mut g, sh, own.get("diy").unwrap_or(&null))?;
-    if let Some(band) = text(own, "bandId").filter(|s| !s.is_empty()) {
-        d.validate_band_identity(band).map_err(|why| format!("self.bandId: {why}"))?;
-        g.band_id = Some(band.to_owned());
-    }
-    g.lp = num(own, "lp").unwrap_or(0.0);
-    g.funds = num(own, "funds").unwrap_or(0.0);
+    Ok(())
+}
 
-    restore_shop(&mut g, shop)?;
-    g.deploy_cap_bonus = int(own, "deployCap").map(|c| c - d.deploy_cap()).unwrap_or(0);
-    g.deploy_cap_min = 0;
-    for b in list(own, "bonds") {
-        if let (Some(id), Some(n)) = (text(b, "bondId").and_then(|b| d.bid(b)), num(b, "layers").filter(|n| *n != 0.0)) { g.set_layers(id, n); }
-    }
-    g.command_marks = list(own, "commandMarks").to_vec();
-    // ---- pieces
+pub(super) fn set_match(g: &mut Game, state: &Value, scale: &Value) -> Option<Vec<Pick>> {
+    let (m, own) = (&state["match"], &state["self"]);
+    g.stage_id = text(m, "stageId").map(str::to_owned);
+    g.boss_id = text(m, "bossId").map(str::to_owned);
+    if m.get("hiddenBossId").is_some() { g.setup.hidden_boss_id = text(m, "hiddenBossId").map(str::to_owned); }
+    restore_choice(g, m);
+    let measured = g.d.live_enemy_scale(g.round);
+    let pair = |i: usize| if scale.is_array() { Some((scale[i].as_f64()?, scale[i+1].as_f64()?)) }
+        else { measured.map(|v| (v[i], v[i+1])) };
+    let live = g.live.as_mut().unwrap();
+    live.right_half = text(own, "deployField") == Some("bossRight");
+    live.enemy_scale = pair(0);
+    live.enemy_attack = pair(2);
+    g.deploy_map = None;
+    wave::observe(g, m, own)
+}
+
+/// The seat of a standalone request. Keep a ViewGuard while using it.
+pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
+    let d = &sh.d;
+    let state = req.get("state").ok_or("no state")?;
+    let (m, own) = (state.get("match").ok_or("state.match")?, state.get("self").ok_or("state.self")?);
+    let mut g = base(sh, state)?;
+    g.round = int(m, "round").filter(|&r| d.supports_round(r)).ok_or("match.round")?;
+    let known = set_match(&mut g, state, &req["enemyScale"]);
     let mut item_uid = 1_000_000;
-    for (i, p) in list(own, "hand").iter().enumerate() {
-        if i < HAND_SIZE { g.hand[i] = piece(d, p, &mut item_uid)?; } else if !p.is_null() { return Err(format!("hand slot {i}")); }
+    let mut decode = |v| piece(d, v, None, || { item_uid += 1; item_uid });
+    for (i, v) in list(own, "hand").iter().enumerate() {
+        if let Some(p) = decode(v)? { *g.hand.get_mut(i).ok_or("hand slot")? = Some(p); }
     }
-    let temp = list(own, "temp").iter().map(|p| piece(d, p, &mut item_uid)).collect::<Res<Vec<_>>>()?;
-    for (i, p) in temp.into_iter().enumerate() { if i < g.temp.len() { g.temp[i] = p; } else { g.temp.push(p); } }
-    for v in list(own, "board") {
-        let Some(p) = piece(d, v, &mut item_uid)? else { continue };
-        let at = |k: &str| int(v, k).map(|x| x as i32).ok_or_else(|| format!("board piece {} without {k}", p.uid));
-        let k = (at("row")?, at("col")?);
-        g.board.set(k, p);
+    g.temp.resize(list(own, "temp").len().max(TEMP_SIZE), None);
+    for (i, v) in list(own, "temp").iter().enumerate() { g.temp[i] = decode(v)?; }
+    for v in list(own, "board").iter().filter(|v| !v.is_null()) {
+        let k = (int(v, "row").ok_or("missing row")? as i32, int(v, "col").ok_or("missing col")? as i32);
+        if let Some(p) = decode(v)? { g.board.set(k, p); }
     }
+    let top = g.all_chess().into_iter().chain(g.hand.iter().chain(g.temp.iter()).flatten().map(|p| p.uid)).max().unwrap_or(0);
+    g.uid_seq = top.max(item_uid).saturating_add(1000);
+    stock(&mut g);
+    super::transaction::restore_observed(&mut g, own, &req["stats"])?;
+    g.recompute();
+    if let Some(c) = own.get("command") { restore_command(&mut g, c)?; }
+    Ok((g, known))
+}
+
+pub(super) fn stock(g: &mut Game) {
+    let d = g.d;
     let held: Vec<(u16, bool)> = g.hand.iter().chain(g.temp.iter()).flatten().chain(g.board.v.iter().map(|x| &x.1))
         .filter(|p| p.kind == Kind::Chess).map(|p| (d.base_chess(p.id), d.ch(p.id).is_golden)).collect();
     for (base, golden) in held { g.pool.take(base, if golden { d.merge_count(base).max(1) as f64 } else { 1.0 }, true); }
-    let top = g.all_chess().into_iter().chain(g.hand.iter().chain(g.temp.iter()).flatten().map(|p| p.uid)).max().unwrap_or(0);
-    g.uid_seq = top.max(item_uid) + 1000;
+}
+
+pub(super) fn restore_bonds(g: &mut Game, own: &Value) {
+    let d = g.d;
+    g.bond_count_bonus.clear();
+    for b in list(own, "bonds") {
+        if let (Some(id), Some(n)) = (text(b, "bondId").and_then(|b| d.bid(b)), num(b, "layers")) { g.set_layers(id, n); }
+    }
     // members the screen counts beyond the pieces' own (granted by effects)
     g.bonds = g.compute_bonds();
     g.bond_count_bonus = list(own, "bonds").iter().filter_map(|b| {
@@ -137,10 +180,6 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
         (more > 0.0).then_some((id, more as i64))
     }).collect();
     g.bonds = g.compute_bonds();
-    g.recompute();
-    if let Some(c) = own.get("command") { restore_command(&mut g, c)?; }
-    restore_stats(&mut g, &req["stats"]);
-    Ok((g, known))
 }
 
 pub(super) fn known_seat<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> {
@@ -195,13 +234,31 @@ pub(crate) fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
 
 pub(super) fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
     let d = g.d;
-    restore_shop_level(g, shop);
-    g.shop.frozen = flag(shop, "frozen");
-    g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);
-    g.shop.upgrade_price = num(shop, "upgradePrice").or_else(|| d.upgrade_base(g.shop.level)).unwrap_or(0.0);
-    // the price on screen has every discount in it: Game::price_of takes it as it is
-    g.shop.slots = list(shop, "slots").iter().map(|s| if s.is_null() { Ok(None) } else {
-        kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: num(s, "price").filter(|p| *p >= 0.0).unwrap_or(f64::NAN), frozen: flag(s, "frozen"), sold: flag(s, "sold") })) }).collect::<Res<Vec<_>>>()?;
+    if let Some(reward) = shop.get("rewardOffer") {
+        if reward.is_null() {
+            g.offers.clear();
+        } else {
+            let slots = offer_slots(d, reward)?;
+            let picks = int(reward, "picks").unwrap_or(1);
+            let taken = int(reward, "taken").unwrap_or(0);
+            if taken < 0 || taken >= picks || picks > slots.len() as i64 { return Err("invalid reward counters".into()); }
+            let offer = Offer { tier: None, source: "live".into(), label: None, slots, picks: Some(picks), taken, due: i64::MAX };
+            if g.offers.is_empty() { g.offers.push(offer); } else { g.offers[0] = offer; }
+        }
+    }
+    if let Some(level) = int(shop, "level") {
+        if !(1..=d.max_shop_level()).contains(&level) { return Err("invalid shop level".into()); }
+        restore_shop_level(g, shop);
+    }
+    if let Some(frozen) = shop["frozen"].as_bool() { g.shop.frozen = frozen; }
+    if let Some(n) = int(shop, "freeRefreshes") { g.shop.free_refreshes = n; }
+    if let Some(n) = num(shop, "upgradePrice") { g.shop.upgrade_price = n; }
+    if let Some(slots) = shop["slots"].as_array() {
+        g.shop.slots = slots.iter().map(|s| {
+            let Some(price) = num(s, "price").filter(|p| *p >= 0. && text(s, "id").is_some()) else { return Ok(None); };
+            kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: price, frozen: flag(s, "frozen"), sold: flag(s, "sold") }))
+        }).collect::<Res<_>>()?;
+    }
     Ok(())
 }
 
@@ -224,7 +281,7 @@ pub(crate) fn restore_stats(g: &mut Game, stats: &Value) {
 pub(super) fn offer_slots(d: &Data, reward: &Value) -> Res<Vec<OfferSlot>> {
     let sold = OfferSlot { kind: Kind::Chess, id: 0, price: 0.0, sold: true };
     list(reward, "slots").iter().map(|s| if s.is_null() { Ok(sold.clone()) } else {
-            kind_id(d, s).map(|(kind, id)| OfferSlot { kind, id, price: 0.0, sold: flag(s, "sold") }) }).collect()
+            kind_id(d, s).map(|(kind, id)| OfferSlot { kind, id, price: num(s, "price").unwrap_or(0.), sold: flag(s, "sold") }) }).collect()
 }
 
 /// The records of brought 自选 operators, {slot id: {charId, skillIndex}} giving {slot id and its elite's: record}.

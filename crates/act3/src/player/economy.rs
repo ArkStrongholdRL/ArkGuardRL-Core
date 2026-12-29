@@ -219,12 +219,15 @@ impl<'d> Game<'d> {
         self.recompute();
         Ok(())
     }
+    pub(crate) fn refresh_cost(&self) -> f64 {
+        if self.shop.free_refreshes > 0 { 0.0 } else { self.d.refresh_price() }
+    }
     /// economy.js refresh (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
     pub fn refresh(&mut self) -> R { self.jsf_in(1, true); let r = self.refresh_js(); self.jsf_out(1, true); r }
     fn refresh_js(&mut self) -> R {
         self.gate()?;
         let free = self.shop.free_refreshes > 0;
-        let price = if free { 0.0 } else { self.d.refresh_price() };
+        let price = self.refresh_cost();
         if !free && self.funds < price { return Err(ERR_NO_FUNDS); }
         if free { self.shop.free_refreshes -= 1; } else { self.spend(price); }
         self.shop.frozen = false;
