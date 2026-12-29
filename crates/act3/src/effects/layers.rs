@@ -1,5 +1,6 @@
 //! Economy garrisons that grant layers. Input order matters for nested layer events.
-use super::*;
+use crate::data::{BId, Garrison};
+use crate::game::{Game, Kind, Piece};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Layer {

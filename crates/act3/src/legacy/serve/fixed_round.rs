@@ -2,8 +2,10 @@
 //! are accepted. Each policy commits a single layout before the ordinary game
 //! code advances its copy through preparation, combat and settlement.
 use super::{SendGame, Server};
-use crate::game::{Game, Phase};
-use crate::teach::{self, GenCfg, Generator};
+use crate::battle;
+use crate::game::{settlement, Game, Phase};
+use crate::placement::plan::{board_plan, sig_of};
+use crate::placement::generator::{GenCfg, Generator};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -42,12 +44,12 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
             g.round, model.path, record[6]
         ));
     }
-    let signature = teach::sig_of(&teach::board_plan(&g));
+    let signature = sig_of(&board_plan(&g));
     let kind = crate::placement::round_kind(&g).ok_or("missing live wave")?;
     g.set_ready(true).map_err(|e| format!("ready: {e:?}"))?;
     g.resolve_stash();
-    g.finish_prep(false);
-    let sim = crate::env::sim_ctx();
+    g.finish_prep(|_| ());
+    let sim = crate::battle::sim_ctx();
     let (mut metrics, pp) = if kind {
         let hidden = g.round != g.d.boss_round();
         g.hidden_layer_sum = g
@@ -63,14 +65,14 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
         } else {
             Phase::FinalAssault
         };
-        let out = teach::run_final_profile(&mut g, &sim, hidden, &mut team_lp, None, normal20);
+        let out = battle::run_final_profile(&mut g, &sim, hidden, &mut team_lp, None, normal20);
         let (hp, max_hp) = out.pool;
         let share = if max_hp > 0. {
             (1. - hp / max_hp).clamp(0., 1.)
         } else {
             0.
         };
-        teach::finish_final(&mut g, &sim, hidden, &out, team_lp);
+        settlement::finish_final(&mut g, &sim, hidden, &out, team_lp);
         (
             [
                 share,
@@ -83,7 +85,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
         )
     } else {
         g.phase = Phase::Combat;
-        let pp = teach::run_normal_live(&mut g, &sim);
+        let pp = battle::run_normal_live(&mut g, &sim);
         g.phase = Phase::Settle;
         let leaks = pp["leaked"]
             .as_array()
@@ -92,7 +94,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
             .filter(|x| x.is_object() && x["counted"] != false)
             .count();
         let kills = pp["killed"].as_f64().unwrap_or(0.);
-        teach::settle_normal(&mut g, &pp);
+        settlement::settle_normal(&mut g, &pp);
         (
             [lp - g.lp, leaks as f64, layers(&g) - before, kills, 0.],
             pp,

@@ -12,7 +12,10 @@
 //! ECON_STAKE_SEC (default 30) the dummy fight's length in seconds of the in-game countdown (the boss clock ÷ timeScale, the
 //!   clock of real.hcSec); ECON_STAKE_KEY (default enemy_1007_slime) the enemy record the dummy is built from.
 use crate::game::*;
-use crate::teach::{boss_wave, boss_field_spawns, battle_input, content_info, boss_flag_scale, jn, normal_wave, state_of, SimCtx};
+use crate::battle::{battle_input, content_info, SimCtx};
+use crate::jsv::jn;
+use crate::placement::snapshot::state_of;
+use crate::waves::field::{boss_wave, boss_field_spawns, boss_flag_scale, normal_wave};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -78,7 +81,7 @@ pub fn optimise(g: &mut Game, t: &mut Tally) -> Gains {
         let r = crate::theory::opt_state(tab, &st, cap());
         t.ms += t0.elapsed().as_secs_f64() * 1000.0;
         return match r {
-            Ok(o) => { crate::teach::apply_plan(g, &o.plan_json(), 8); t.moved += o.moved as f64; if o.skipped.is_some() { t.skips += 1; } Some(o.perm) }
+            Ok(o) => { crate::placement::plan::apply_plan(g, &o.plan_json(), 8); t.moved += o.moved as f64; if o.skipped.is_some() { t.skips += 1; } Some(o.perm) }
             Err(e) => { t.fails += 1; t.last_err = Some(e); None }
         };
     }
@@ -88,7 +91,7 @@ pub fn optimise(g: &mut Game, t: &mut Tally) -> Gains {
     t.calls += 1;
     let r = match post(port, &json!({ "state": st }).to_string()) { Ok(r) => r, Err(e) => { t.fails += 1; t.last_err = Some(e); t.ms += t0.elapsed().as_secs_f64() * 1000.0; return None; } };
     if let Some(plan) = r.get("plan").filter(|x| x.as_array().map(|a| !a.is_empty()).unwrap_or(false)) {
-        crate::teach::apply_plan(g, plan, 8);
+        crate::placement::plan::apply_plan(g, plan, 8);
     }
     t.moved += r.get("moved").and_then(|x| x.as_f64()).unwrap_or(0.0);
     t.ms += t0.elapsed().as_secs_f64() * 1000.0;
@@ -105,8 +108,7 @@ pub fn skip_battle(g: &mut Game, gn: &crate::econ::gains::Gains, gains: Gains, t
     g.phase = Phase::Combat;
     g.deploy_map_now();
     if g.legality_stale { g.recompute(); }
-    let mut ev = crate::ev::Ev { battle_kind: Some(if boss { "boss" } else { "normal" }), round: Some(g.round), ..Default::default() };
-    g.dispatch(crate::ev::Hook::BattleStart, &mut ev);
+    g.dispatch_battle_start(g.round, if boss { "boss" } else { "normal" });
     let snap = g.econ_snapshot(gn);
     g.battle_living_chess = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).count() as i64;
     g.phase = Phase::Settle;
@@ -159,8 +161,8 @@ thread_local! {
     static ARMOR: RefCell<HashMap<String, (f64, f64, i64)>> = RefCell::new(HashMap::new());
 }
 
-/// the real hidden-core field's spec (teach::run_final's, without a pool), for the leader's stats and the dummy's field
-fn field_spec(g: &mut Game, sim: &SimCtx, bid: Option<&str>, wave: &crate::teach::WaveJs, spawns: Vec<Value>, overrides: Value, seed: u32) -> Value {
+/// the real hidden-core field's spec (battle::run_final's, without a pool), for the leader's stats and the dummy's field
+fn field_spec(g: &mut Game, sim: &SimCtx, bid: Option<&str>, wave: &crate::waves::field::WaveJs, spawns: Vec<Value>, overrides: Value, seed: u32) -> Value {
     let br = sim.data.raw["game"]["bossRules"].clone();
     let board = g.board.clone(); let bonds = g.bonds.clone();
     let mut input = battle_input(g, &sim.seat, &board, &bonds);
@@ -184,7 +186,7 @@ fn armor(g: &mut Game, sim: &SimCtx, bid: &str) -> Option<(f64, f64, i64)> {
     let wave = boss_wave(g.d, &g.setup, g.round, bid);
     let spawns = boss_field_spawns(g.d, g.round, &wave, &[], "ai_0");
     let ri = spawns.iter().find(|s| s.get("tag").and_then(|x| x.as_str()) == Some("boss")).and_then(|s| s.get("routeIndex")).and_then(|x| x.as_i64()).unwrap_or(0);
-    let spec = field_spec(g, sim, Some(bid), &wave, crate::teach::sanitize_spawns(g.d, spawns, None), wave.overrides.clone(), 1);
+    let spec = field_spec(g, sim, Some(bid), &wave, crate::battle::spec::sanitize_spawns(g.d, spawns, None), wave.overrides.clone(), 1);
     let br = &sim.data.raw["game"]["bossRules"];
     let max_hp = crate::jsmath::max(1.0, br["poolHp"][bid].as_f64().unwrap_or(1e6));
     let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, 1, "b1", Some(crate::sim::boss::BossPool::credit(max_hp, max_hp)));
@@ -234,10 +236,9 @@ pub fn run_stake(g: &mut Game, sim: &SimCtx) -> StakeOut {
     let overrides = json!({ k: { "stats": { "maxHp": max_hp, "atk": 0.0, "def": def, "res": res, "moveSpeed": 0.0, "rangeRadius": 0.0 } } });
     let seed = crate::rng::derive_seed(g.seed, &format!("stake:{}", g.round));
     let spec = field_spec(g, sim, None, &wave, spawns, overrides, seed);
-    let mut ev = crate::ev::Ev { round: Some(g.round), battle_kind: Some("hidden"), ..Default::default() };
-    g.dispatch(crate::ev::Hook::BattleStart, &mut ev);
+    g.dispatch_battle_start(g.round, "hidden");
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "b1");
-    let scale = crate::teach::boss_time_scale(&br, g.d.is_solo());
+    let scale = crate::realfix::timing::boss_time_scale(&br, g.d.is_solo());
     let n = (sec() * scale / b.dt).ceil() as usize;
     let mut stake: Option<usize> = None;
     let mut ticks = 0usize;

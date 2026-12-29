@@ -3,9 +3,11 @@
 //! teacher labels can replace the board before its score is recorded.
 use super::{enemies_now, prep::{builtin_layout, finish_hand, record_deploy}, RoundState, Session};
 use crate::game::{Game, Kind};
-use crate::placement;
 use crate::jsmath::{fixed_num, min};
-use crate::teach::{self, jn};
+use crate::jsv::jn;
+use crate::placement::{self, plan::apply_plan, snapshot::state_of};
+use crate::teach;
+use crate::waves::field::{boss_wave, normal_wave, WaveJs};
 use serde_json::{json, Value};
 use std::time::Instant;
 
@@ -86,7 +88,7 @@ impl<'d> RoundState<'d> {
                     direct = provider.direct_only(boss);
                     placement::decide(&mut self.g, provider)
                 } else if let Some(gc) = cfg.gen.as_ref().filter(|gc| gc.all || boss) {
-                    direct = teach::direct_formation(boss);
+                    direct = crate::placement::generator::direct_formation(boss);
                     teach::gen_pick_or_search(&mut self.g, gc)
                 } else {
                     Ok(None)
@@ -140,7 +142,7 @@ impl<'d> RoundState<'d> {
                 let hidden = Some(g.round) == d.hidden_round() && g.round != d.boss_round();
                 capture(g, &leader_wave(g, hidden), Some(hidden), lp_set);
             } else if self.trnd.next() < teacher.cfg.pn {
-                let wave = teach::normal_wave(d, &g.setup, g.round);
+                let wave = normal_wave(d, &g.setup, g.round);
                 capture(g, &wave, None, None);
             }
             return;
@@ -152,7 +154,7 @@ impl<'d> RoundState<'d> {
                 if let Some(v) = lp_set {
                     rec.as_object_mut().unwrap().insert("lpSet".into(), jn(v));
                 }
-                let applied = teach::apply_plan(g, &rec["best"], 4);
+                let applied = apply_plan(g, &rec["best"], 4);
                 rec.as_object_mut()
                     .unwrap()
                     .insert("applied".into(), json!(applied));
@@ -199,7 +201,7 @@ impl<'d> RoundState<'d> {
                 // state_of refreshes the deploy-map cache.
                 report
                     .st_fight
-                    .push((r, teach::state_of(&mut g.clone(), &wave, true)));
+                    .push((r, state_of(&mut g.clone(), &wave, true)));
             }
         }
         if cfg.trace {
@@ -216,13 +218,13 @@ impl<'d> RoundState<'d> {
     }
 }
 
-fn leader_wave(g: &Game, hidden: bool) -> teach::WaveJs {
+fn leader_wave(g: &Game, hidden: bool) -> WaveJs {
     let id = if hidden {
         &g.setup.hidden_boss_id
     } else {
         &g.boss_id
     };
-    teach::boss_wave(g.d, &g.setup, g.round, id.as_deref().unwrap_or_default())
+    boss_wave(g.d, &g.setup, g.round, id.as_deref().unwrap_or_default())
 }
 
 /// ECON_LINEUP14 records active bonds and bonds with layers, plus each fielded

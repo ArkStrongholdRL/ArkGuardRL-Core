@@ -5,7 +5,7 @@ use crate::game::{Game, Kind};
 use crate::rng::{derive_seed, Rng};
 use crate::sim::ai::RouteSpec;
 use crate::sim::{Battle, MAX_ALIVE_ENEMIES};
-use crate::teach::SeatTables;
+use crate::battle::input::SeatTables;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -163,7 +163,7 @@ pub(crate) fn apply_input(
                     }) else {
                         continue;
                     };
-                    let mut reserve = crate::teach::chess_unit(g, seat, piece, tile);
+                    let mut reserve = crate::battle::input::chess_unit(g, seat, piece, tile);
                     reserve["dir"] = u["dir"].clone();
                     reserve["commandReserveFor"] = u["uid"].clone();
                     reserve.as_object_mut().unwrap().remove("itemProgress");
@@ -466,7 +466,7 @@ fn rewritten_duck_spawns(
                 row.insert("interval".into(), json!(0.0));
                 row.insert(
                     "time".into(),
-                    crate::teach::jn(meta.time + copy as f64 * interval),
+                    crate::jsv::jn(meta.time + copy as f64 * interval),
                 );
             }
             if let Some((enemy, owner)) = replacements.get(&(meta.seq_start + copy as u64)) {

@@ -1,10 +1,18 @@
 //! Match construction and the player phase hooks shared by solo, co-op and JS parity.
-use super::detail::offers_detail;
 use crate::data::Data;
 use crate::ev::{Ev, Hook};
 use crate::game::*;
 use crate::rng::{derive_seed, Rng};
-use serde_json::Value;
+
+/// Apply prep-end traits after placement so positional effects reach the preview.
+/// Omit the offer, shop and funds bookkeeping that cannot affect this fight.
+pub fn preview_prep_end(g: &mut Game) {
+    let _ = g.set_ready(true);
+    g.resolve_stash();
+    g.dispatch_prep_end();
+    g.resolve_stash();
+    g.recompute();
+}
 
 impl<'d> Game<'d> {
     /// new Match(opts) for one bot seat (Match.js constructor: rng streams, setupMatchWaves, drawDisabledBonds, pools)
@@ -170,14 +178,18 @@ impl<'d> Game<'d> {
         self.recompute();
     }
 
-    /// Called after resolve_stash. Capture offers before due rewards expire.
-    pub(crate) fn finish_prep(&mut self, record_offers: bool) -> Option<Value> {
+    fn dispatch_prep_end(&mut self) {
         let mut ev = Ev {
             round: Some(self.round),
             ..Default::default()
         };
         self.dispatch(Hook::PrepEnd, &mut ev);
-        let offers_pre = record_offers.then(|| offers_detail(self));
+    }
+
+    /// Called after resolve_stash. Allow the caller to snapshot offers before they expire.
+    pub(crate) fn finish_prep<T>(&mut self, snapshot: impl FnOnce(&Self) -> T) -> T {
+        self.dispatch_prep_end();
+        let offers_pre = snapshot(self);
         self.ps_end_prep();
         offers_pre
     }
@@ -188,9 +200,13 @@ impl<'d> Game<'d> {
         if self.legality_stale {
             self.recompute();
         }
+        self.dispatch_battle_start(self.round, "normal");
+    }
+
+    pub(crate) fn dispatch_battle_start(&mut self, round: i64, kind: &'static str) {
         let mut ev = Ev {
-            battle_kind: Some("normal"),
-            round: Some(self.round),
+            battle_kind: Some(kind),
+            round: Some(round),
             ..Default::default()
         };
         self.dispatch(Hook::BattleStart, &mut ev);
@@ -336,4 +352,34 @@ impl<'d> Game<'d> {
         self.recompute();
         true
     }
+}
+
+#[test]
+fn preview_runs_prep_end_without_consuming_a_prep() {
+    let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+    let mut g = Game::new(&d, 137);
+    g.round = 3;
+    g.phase = Phase::Prep;
+    g.funds = 7.0;
+    g.shop.slots = vec![Some(Slot {
+        kind: Kind::Chess,
+        id: d.cid("chess_char_3_13_a").unwrap(),
+        base_price: 3.0,
+        frozen: false,
+        sold: false,
+    })];
+
+    let mut preview = g.clone();
+    preview_prep_end(&mut preview);
+    assert_eq!(preview.counters["bondaddon:prepEndedRound"], 3);
+    assert_eq!((preview.funds, preview.preps_ended), (7.0, 0));
+    assert!(preview.shop.slots[0].is_some());
+
+    g.set_ready(true).unwrap();
+    g.resolve_stash();
+    let recorded = g.finish_prep(|seat| (seat.funds, seat.shop.slots[0].is_some()));
+    assert_eq!(g.counters["bondaddon:prepEndedRound"], 3);
+    assert_eq!(recorded, (7.0, true));
+    assert_eq!((g.funds, g.preps_ended), (0.0, 1));
+    assert!(g.shop.slots[0].is_none());
 }

@@ -157,7 +157,7 @@ fn game_json(o: &GameOut, start: usize, kstart: usize, n: usize, k: usize) -> Ro
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // sh_env serve [threads] [cap]: the placement generator's layout evaluator (src/serve.rs)
+    // sh_env serve [threads] [cap]: the placement generator's layout evaluator (src/legacy/serve.rs)
     if args.first().map(|s| s == "serve").unwrap_or(false) {
         let envn = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -166,7 +166,7 @@ fn main() {
         stronghold_rs::serve::serve(threads, cap);
         return;
     }
-    // sh_env theory <states.jsonl> <out.jsonl> [cap=60]: the engine's theoretical optimum (src/theory.rs, ECON_STAKE_TAB) on
+    // sh_env theory <states.jsonl> <out.jsonl> [cap=60]: the engine's theoretical optimum (src/legacy/theory.rs, ECON_STAKE_TAB) on
     // {"state": …} lines, for the parity test against training/train/gen/stake_tab.py ref
     if args.first().map(|s| s == "theory").unwrap_or(false) {
         if args.len() < 3 { eprintln!("usage: sh_env theory <states.jsonl> <out.jsonl> [cap=60] (ECON_STAKE_TAB=<stake_tab.py export>)"); std::process::exit(2); }
@@ -185,7 +185,7 @@ fn main() {
         return;
     }
     // sh_env fachain <out.jsonl> <games> <seed0> <net> [threads] [K] [S] [HS] [greedy]: the Final Assault layout → layers →
-    // Hidden Core chain (src/fachain.rs; the placement plan's step 0)
+    // Hidden Core chain (src/legacy/fachain.rs; the placement plan's step 0)
     if args.first().map(|s| s == "fachain").unwrap_or(false) {
         match stronghold_rs::fachain::Args::parse(&args[1..]) {
             Ok(a) => stronghold_rs::fachain::run(a),
@@ -193,13 +193,13 @@ fn main() {
         }
         return;
     }
-    // sh_env layercap-board <spec.json> <out.jsonl>: a hand-made board in a real game's Final Assault (src/layercap.rs)
+    // sh_env layercap-board <spec.json> <out.jsonl>: a hand-made board in a real game's Final Assault (src/legacy/layercap.rs)
     if args.first().map(|s| s == "layercap-board").unwrap_or(false) {
         if args.len() < 3 { eprintln!("usage: sh_env layercap-board <spec.json> <out.jsonl>"); std::process::exit(2); }
         stronghold_rs::layercap::board_run(&args[1], &args[2]); return;
     }
     // sh_env layercap <out.jsonl> <games> <seed0> <net> [threads] [seeds]: the battle layer-cap calculator on the leader fights
-    // of real games (src/layercap.rs; the placement plan's step 1)
+    // of real games (src/legacy/layercap.rs; the placement plan's step 1)
     if args.first().map(|s| s == "layercap").unwrap_or(false) {
         match stronghold_rs::layercap::Args::parse(&args[1..]) {
             Ok(a) => stronghold_rs::layercap::run(a),

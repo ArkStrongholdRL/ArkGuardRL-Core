@@ -1,0 +1,84 @@
+use super::*;
+
+#[test]
+fn rehearsal_rescales_the_round_but_not_the_leader_pool() {
+    let live = LiveView { enemy_scale: Some((12.0, 1.3)), enemy_attack: Some((3.0, 30.0)), ..Default::default() };
+    let base = json!({ "hpMul": 8.0, "atkMul": 2.0, "speedMul": 1.0 });
+    let mut spawns = [json!({ "mods": { "hpMul": 16.0, "atkMul": 2.0, "speedMul": 1.0 } }), json!({ "mods": { "atkMul": 2.0, "speedMul": 1.0 } })];
+    live.rescale(base.as_object().unwrap(), &mut spawns);
+    assert_eq!(spawns[0]["mods"], json!({ "hpMul": 24.0, "atkMul": 3.0, "speedMul": 1.3, "aspdAdd": 30.0 }));
+    assert_eq!(spawns[1]["mods"], json!({ "atkMul": 3.0, "speedMul": 1.3, "aspdAdd": 30.0 }));
+}
+
+#[test]
+fn multiplayer_snapshot_can_read_protect_before_its_unsupported_upgrade() {
+    let sh = Shared::load_mode(None, "mode_multi_abyss");
+    assert!(sh.d.validate_band("band_protect").unwrap_err().contains("skill_drop_hp_to_low_gain_coin"));
+    let mut req = json!({
+        "phase": "econ",
+        "state": {
+            "match": {"round": 1, "stageId": "act3autochess_m02"},
+            "self": {
+                "bandId": "band_protect", "lp": 10, "funds": 3,
+                "command": {"effectId": "aceffect_band_93"},
+                "shop": {"level": 1, "slots": []}, "hand": [], "board": []
+            }
+        }
+    });
+    assert!(!decision(&sh, &req).unwrap().cands.is_empty());
+    assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
+
+    let id = "chess_char_1_02_a";
+    req["version"] = json!("act3autochess@V3_1_2");
+    req["state"]["config"] = json!({"modeId": "mode_multi_abyss"});
+    req["state"]["self"]["hand"] = json!(vec![Value::Null; HAND_SIZE]);
+    req["state"]["self"]["temp"] = json!(vec![Value::Null; TEMP_SIZE]);
+    req["state"]["self"]["shop"] = json!({"level": 1, "freeRefreshes": 0,
+        "slots": [{"kind": "chess", "id": id, "price": 2}]});
+    req["action"] = json!({"op": "buy", "slot": 0, "id": id, "price": 2});
+    req["stats"] = json!({"counters": {}, "extra": {}});
+    let purchase = transaction(&sh, &req).unwrap();
+    assert_eq!(purchase["status"], "exact", "{purchase}");
+    assert_eq!(purchase["patch"]["funds"], 1);
+    assert_eq!(purchase["patch"]["soldSlot"], 0);
+    assert!(list(&purchase["patch"], "hand").iter().any(|p| p["id"] == id));
+
+    req["state"]["config"]["modeId"] = json!("mode_single_20");
+    let mismatch = transaction(&sh, &req).unwrap();
+    assert_eq!(mismatch["status"], "rejected", "{mismatch}");
+    assert_eq!(mismatch["patch"], json!({}));
+    req["state"]["config"]["modeId"] = json!("mode_multi_abyss");
+
+    req["state"]["self"]["bandId"] = json!("missing_band");
+    assert!(weakest(&sh, &req).unwrap_err().contains("unknown band"));
+}
+
+#[test]
+fn multiplayer_dice_swap_is_readable_without_enabling_unported_action() {
+    let sh = Shared::load_mode(None, "mode_multi_abyss");
+    let mut req = json!({
+        "phase": "econ",
+        "state": {
+            "match": {"round": 4, "stageId": "act3autochess_m02"},
+            "self": {
+                "bandId": "band_bonus", "lp": 10, "funds": 3,
+                "command": {"effectId": "aceffect_band_94", "usesLeft": 1},
+                "shop": {"level": 1, "slots": []}, "hand": [], "board": []
+            }
+        }
+    });
+    assert!(!decision(&sh, &req).unwrap().cands.is_empty());
+    assert_eq!(weakest(&sh, &req).unwrap(), Value::Null);
+
+    let _view = ViewGuard::new();
+    let (mut g, _) = seat(&sh, &req).unwrap();
+    assert_eq!(g.band_id.as_deref(), Some("band_bonus"));
+    assert_eq!(g.command_band(), Some("band_protect"));
+    assert_eq!(g.command_skill().unwrap()["effectId"], "aceffect_band_94");
+    assert!(!g.command_usable());
+    assert_eq!(g.use_command_effect("aceffect_band_94"), Err(crate::band::ERR_NOT_PORTED));
+    assert_eq!((g.lp, g.funds), (10.0, 3.0));
+
+    req["state"]["self"]["command"]["effectId"] = json!("missing_effect");
+    assert!(weakest(&sh, &req).unwrap_err().contains("unknown effect"));
+}

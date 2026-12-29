@@ -8,7 +8,15 @@
 
 ## 准备训练数据
 
-需要 Git、Node.js 和 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 Git 检出目录。使用独立的参考服检出目录，输出路径必须尚不存在。
+单人开发与 CI 共用 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/4c51b1fbfe3f9513f2b42d5b33ccc32c9aceb1b8) 和 [ModelScope V2 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs)。以下命令在新目录组装训练包，校验游戏表、配装摘要、单人首领血池和权重。工具保留全池实机表，另按 `diy_pool.json` 的顺序从全池选择对应技能。倍率表直接来自 Static 的 `alpha-ark/training/econ/full/enemy_buffs_single20.json`。
+
+```sh
+export DATA=/path/to/act3-solo
+python3 tools/prepare_data.py "$DATA" --static /path/to/ArkHarness-static --model /path/to/formation-v2.genrs
+python3 tools/prepare_data.py --check "$DATA"
+```
+
+需要多人首领规则或重新导出战斗定义时，使用完整构建流程。需要 Git、Node.js 和 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 Git 检出目录。使用独立的参考服检出目录，输出路径必须尚不存在。
 
 ```sh
 export SP_REPO=/path/to/Stronghold-Protocol
@@ -96,7 +104,7 @@ AFTER=/path/to/candidate/bin/python
 "$AFTER" tools/episode_parity.py check .local/before.json.gz --data "$DATA"
 ```
 
-脚本用内置布阵和真实战斗，按记录的动作索引比较决策输入、局面、布阵、逐回合详情和结局，忽略耗时。部分用例还检查读档和布阵回放。`--leaders` 追加两局从第 14 回合打到第 15 回合的用例，分别保留和重排导入阵型。整局回归仅检查两次构建在这些轨迹上的一致性，不加载神经网络权重。
+脚本默认用内置布阵和真实战斗，按记录的动作索引比较决策输入、局面、布阵、逐回合详情和结局，忽略耗时。部分用例还检查读档和布阵回放。`--leaders` 追加两局从第 14 回合打到第 15 回合的用例，分别保留和重排导入阵型，另加一局直接从第 15 回合开始。记录时加 `--placement default` 可使用训练包内的 V2 权重，校验时沿用记录的布阵方式和用例。整局回归仅检查两次构建在这些轨迹上的一致性。
 
 用当前脚本调用旧版（如 `ad9733c`）时，脚本在创建环境前清除 `ECON_GEN_RS`，基线标记为 `placements=false`。跨版本检查只排除旧版没有的布阵记录，候选版仍须提供布阵记录并在读档用例中独立验证回放。反向用旧版检查含布阵记录的基线会报错。
 

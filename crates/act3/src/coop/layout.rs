@@ -2,12 +2,14 @@
 //! accepted plans so a replay cannot accidentally record a rejected proposal.
 use super::{Cfg, Game, GameOut, Shared, SEATS};
 use crate::placement::{self, PlacementProvider, Proposal, Request};
-use crate::teach::{self, Plan};
+use crate::game::Plan;
+use crate::placement::{generator, plan};
+use crate::teach;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// Select independently for each physical seat. A provider can be a
-/// `teach::Generator::native` or an external caller implementing the same trait.
+/// `generator::Generator::native` or an external caller implementing the same trait.
 pub enum CoopPlacement<'a> {
     Legacy,
     Builtin,
@@ -45,7 +47,7 @@ impl<'cfg, 'p> SeatPlacement<'cfg, 'p> {
         // As in solo, never advertise a partial trace as replayable.
         let search = matches!(policy, CoopPlacement::Legacy)
             && cfg.gen.is_some()
-            && (teach::gen_search_cfg().is_some() || teach::gen_search_normal_cfg().is_some());
+            && (generator::gen_search_cfg().is_some() || generator::gen_search_normal_cfg().is_some());
         Self {
             cfg,
             policy,
@@ -152,7 +154,7 @@ impl PlacementProvider for SeatPlacement<'_, '_> {
                     .gen
                     .as_ref()
                     .expect("legacy inference requires a generator");
-                teach::Generator::legacy(gc, request.boss).propose(request)
+                generator::Generator::legacy(gc, request.boss).propose(request)
             }
             CoopPlacement::Builtin => unreachable!("builtin keeps the initial layout"),
         }
@@ -163,7 +165,7 @@ impl PlacementProvider for SeatPlacement<'_, '_> {
             p.applied(round, plan, fallback);
         }
         if let Some(rows) = &mut self.rows {
-            rows.push(json!({"round": round, "plan": teach::plan_out(plan), "fallback": fallback}));
+            rows.push(json!({"round": round, "plan": plan::plan_out(plan), "fallback": fallback}));
         }
     }
 }
@@ -219,7 +221,7 @@ mod tests {
         {
             let g = c.take(seat);
             setup(g);
-            let initial = teach::board_plan(g);
+            let initial = plan::board_plan(g);
             let mut trnd = teach::TeachRng::new(137);
             let mut layout = SeatPlacement::new(&cfg, policy);
             layout.place(g, &mut trnd, &mut vec![]).unwrap();
@@ -228,12 +230,12 @@ mod tests {
             assert_eq!(result["placement_fallbacks"], u8::from(seat == 2));
             let rows = result["placements"].as_array().unwrap();
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0]["plan"], teach::plan_out(&initial));
+            assert_eq!(rows[0]["plan"], plan::plan_out(&initial));
             let mut replay = SeatPlacement::new(&cfg, CoopPlacement::recorded(rows).unwrap());
             replay.place(g, &mut trnd, &mut vec![]).unwrap();
             replay.finish(&mut result).unwrap();
             assert_eq!(result["placement_fallbacks"], 0);
-            assert_eq!(teach::board_plan(g), initial);
+            assert_eq!(plan::board_plan(g), initial);
         }
         assert!(external.rejected);
     }
@@ -291,7 +293,7 @@ mod tests {
         });
         let mut g = Game::new(&d, 137);
         setup(&mut g);
-        let initial = teach::board_plan(&g);
+        let initial = plan::board_plan(&g);
         let mut trnd = teach::TeachRng::new(137);
         let mut layout = SeatPlacement::new(&cfg, CoopPlacement::Legacy);
         let mut result = json!({});
@@ -300,14 +302,14 @@ mod tests {
         assert_eq!(result["placement_fallbacks"], 1);
         let rows = result["placements"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["plan"], teach::plan_out(&initial));
+        assert_eq!(rows[0]["plan"], plan::plan_out(&initial));
         assert!(rows[0]["fallback"].as_str().unwrap().starts_with("scorer"));
 
         let mut replay = SeatPlacement::new(&cfg, CoopPlacement::recorded(rows).unwrap());
         replay.place(&mut g, &mut trnd, &mut vec![]).unwrap();
         replay.finish(&mut result).unwrap();
         assert_eq!(result["placement_fallbacks"], 0);
-        assert_eq!(teach::board_plan(&g), initial);
+        assert_eq!(plan::board_plan(&g), initial);
     }
 
     #[test]

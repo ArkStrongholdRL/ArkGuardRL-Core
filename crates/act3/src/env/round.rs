@@ -323,7 +323,7 @@ impl<'d> RoundState<'d> {
         #[cfg(feature = "legacy-tools")]
         let before = crate::layercap::live_on().then(|| crate::layercap::layers_of(g));
         let record = detail_on() && run.cfg.real;
-        let offers = g.finish_prep(record);
+        let offers = g.finish_prep(|seat| record.then(|| super::detail::offers_detail(seat)));
         if record {
             self.report.det.push(details.finish(g, offers));
         }

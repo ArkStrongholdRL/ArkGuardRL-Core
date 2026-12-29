@@ -657,7 +657,7 @@ impl Placement {
                 ("route", vec![G + 1, 3], f.route.iter().flatten().copied().collect()), ("geo", vec![p, nt, 4, GEO], geometry(f)), ("lpv", vec![p, p], f.lpv.clone())],
         }
     }
-    /// The layout of the pieces on the state's board (teach::state_of): {"plan": [[uid, "row,col", dir]], "changed", "fallback"}.
+    /// The layout of the pieces on the state's board (placement::snapshot::state_of): {"plan": [[uid, "row,col", dir]], "changed", "fallback"}.
     /// `decode` gives every slot's deploy-tile index and facing from the inputs. A layout that breaks a rule is replaced by the
     /// board as it stands, with the reason as `fallback`. The summons already standing stay, as in `GenRs::respond` without "summons".
     pub fn respond(&self, s: &Value, decode: &dyn Fn(Inputs) -> Result<(Vec<i32>, Vec<i32>), String>) -> Result<Value, String> {

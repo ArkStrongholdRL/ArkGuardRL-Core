@@ -30,7 +30,8 @@ use crate::env::{decide, enemies_now, Cfg, GameOut, Shared, Step, PORTED_BANDS};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
 use crate::rng::{derive_seed, DoubleLcg, Rng};
-use crate::teach::{jn, SimCtx};
+use crate::battle::SimCtx;
+use crate::jsv::jn;
 use serde_json::{json, Map, Value};
 use std::rc::Rc;
 
@@ -560,18 +561,18 @@ pub fn build_unite_wave(d: &Data, leaked: &[Value], helpers: usize) -> (Option<S
         let window = a.map(|a| crate::jsmath::max(1.0, a.get("count").and_then(|x| x.as_i64()).unwrap_or(1) as f64) * crate::jsmath::max(0.0, num(a.get("interval"), 0.0))).unwrap_or(40.0);
         let most = owners.iter().map(|o| o.1.len()).max().unwrap_or(1).max(1) as f64;
         let step = crate::jsmath::min(crate::jsmath::max(window / most, 0.05 * window), 5.0);
-        let mut route_index = a.and_then(|a| a.get("routeIndex")).and_then(|x| x.as_i64()).unwrap_or_else(|| crate::teach::route_by_motion(&routes, fly, None));
+        let mut route_index = a.and_then(|a| a.get("routeIndex")).and_then(|x| x.as_i64()).unwrap_or_else(|| crate::waves::field::route_by_motion(&routes, fly, None));
         if route_index < 0 || route_index as usize >= routes.len() { route_index = 0; }
         for (k, (_, units)) in owners.iter().enumerate() {
             let start = t0 + k as f64 * 0.5;
             for (i, l) in units.iter().enumerate() {
                 let key = l.get("enemyKey").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let mods = l.get("mods").filter(|m| m.is_object()).cloned().unwrap_or_else(|| json!({ "slot": crate::teach::class_of(d, &key) }));
+                let mods = l.get("mods").filter(|m| m.is_object()).cloned().unwrap_or_else(|| json!({ "slot": crate::waves::field::class_of(d, &key) }));
                 let mut spec = Map::new();
                 spec.insert("time".into(), jn(start + i as f64 * step)); spec.insert("enemyKey".into(), json!(key)); spec.insert("routeIndex".into(), json!(route_index));
                 spec.insert("count".into(), json!(1)); spec.insert("interval".into(), json!(0)); spec.insert("mods".into(), mods);
                 spec.insert("sourcePlayerId".into(), l.get("sourcePlayerId").cloned().unwrap_or(Value::Null));
-                spec.insert("preview".into(), crate::teach::preview_info(d, &key, routes.get(route_index as usize), false, None));
+                spec.insert("preview".into(), crate::waves::field::preview_info(d, &key, routes.get(route_index as usize), false, None));
                 if idx >= 0 { spec.insert("actionIndex".into(), json!(idx)); }
                 if let Some(b) = l.get("bounty").filter(|b| b.get("coins").and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0) {
                     spec.insert("bounty".into(), json!({ "coins": b["coins"], "ownerPlayerId": b.get("ownerPlayerId").cloned().unwrap_or_else(|| l.get("sourcePlayerId").cloned().unwrap_or(Value::Null)) }));
@@ -589,7 +590,7 @@ pub fn build_unite_wave(d: &Data, leaked: &[Value], helpers: usize) -> (Option<S
 /// and each unit's 联防 carry state
 fn seat_input(g: &Game, sim: &SimCtx, i: usize, side: &str, col_offset: i64, carry: Option<&Vec<(u64, Value)>>) -> Value {
     let board = g.board.clone();
-    let mut input = crate::teach::battle_input(g, &sim.seat, &board, &g.bonds);
+    let mut input = crate::battle::input::battle_input(g, &sim.seat, &board, &g.bonds);
     let o = input.as_object_mut().unwrap();
     o.insert("playerId".into(), json!(pid(i))); o.insert("seat".into(), json!(i)); o.insert("side".into(), json!(side)); o.insert("colOffset".into(), json!(col_offset));
     if let (Some(cm), Some(units)) = (carry, o.get_mut("units").and_then(|x| x.as_array_mut())) {
@@ -602,7 +603,7 @@ fn seat_input(g: &Game, sim: &SimCtx, i: usize, side: &str, col_offset: i64, car
 }
 /// contentInfo with the match's bands (every seat's strategy)
 fn content_info(c: &Coop, i: usize, kind: &str) -> Value {
-    let mut ci = crate::teach::content_info(&c.seats[i], kind);
+    let mut ci = crate::battle::input::content_info(&c.seats[i], kind);
     let bands: Vec<Value> = c.seats.iter().filter_map(|g| g.band_id.clone()).map(Value::String).collect();
     ci.as_object_mut().unwrap().insert("matchBands".into(), Value::Array(bands));
     ci
@@ -621,16 +622,16 @@ fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize) -> Value { run_normal_s
 /// run_normal_seat with another battle seed root (crate::serve's co-op evaluation: derive_seed(root, n:<round>:<seat>); None =
 /// the match's own)
 fn run_normal_seat_s(g: &mut Game, sim: &SimCtx, i: usize, root: Option<u32>) -> Value {
-    let wave = crate::teach::normal_wave(g.d, &g.setup, g.round);
-    let mut spec = crate::teach::live_normal_opts(g, &sim.seat, &wave);
+    let wave = crate::waves::field::normal_wave(g.d, &g.setup, g.round);
+    let mut spec = crate::battle::spec::live_normal_opts(g, &sim.seat, &wave);
     let seed = derive_seed(root.unwrap_or(g.seed), &format!("n:{}:{}", g.round, i));
     spec["seed"] = json!(seed);
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
     let (cap, mut t) = (cap_ticks(b.dt), 0usize);
     while !b.finished && t < cap { b.step(); t += 1; }
     if !b.finished { b.force_end("timeout"); }
-    let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().filter(|x| !x.is_null()).unwrap_or_else(crate::teach::empty_per_player);
-    crate::teach::reconcile_command_chests(g, &pp);
+    let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().filter(|x| !x.is_null()).unwrap_or_else(crate::game::settlement::empty_per_player);
+    crate::game::settlement::reconcile_command_chests(g, &pp);
     pp
 }
 
@@ -639,7 +640,7 @@ fn run_unite(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Val
 fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Value>], root: Option<u32>) -> Value {
     let d = c.seats[0].d;
     let round = c.seats[0].round;
-    let limit = crate::teach::normal_wave(d, &c.seats[0].setup, round);
+    let limit = crate::waves::field::normal_wave(d, &c.seats[0].setup, round);
     let (template_id, spawns, routes) = build_unite_wave(d, &plan.leaked, plan.helpers.len());
     let n = plan.helpers.len();
     let mut players = vec![];
@@ -664,8 +665,7 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
         if g.legality_stale { g.recompute(); }
         let mut input = seat_input(g, sim, i, "L", col, Some(&carry));
         if let Some(tl) = r.get("tempLayerGains").filter(|x| x.as_object().map(|o| !o.is_empty()).unwrap_or(false)) { input.as_object_mut().unwrap().insert("tempLayers".into(), tl.clone()); }
-        let mut ev = Ev { round: Some(round), battle_kind: Some("unite"), ..Default::default() };
-        g.dispatch(Hook::BattleStart, &mut ev);
+        g.dispatch_battle_start(round, "unite");
         let ci = content_info(c, i, "unite");
         input.as_object_mut().unwrap().insert("contentInfo".into(), ci);
         players.push(input);
@@ -673,7 +673,7 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
     let seed = derive_seed(root.unwrap_or(c.seats[0].seed), &format!("u:{}", round));
     let spec = json!({
         "seed": seed, "kind": "unite", "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 20 },
-        "timeLimit": jn(limit.time_limit), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
+        "timeLimit": jn(limit.time_limit), "players": players, "spawns": crate::battle::spec::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
         "flags": dp_flags(d, &[("layerGainsEnabled", json!(false))]), "fieldId": "u", "enemyOverrides": limit.overrides, "waveId": template_id,
     });
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "u");
@@ -760,12 +760,12 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     let loss = { let team = team.clone(); Rc::new(move |n: f64| { if team.get().is_nan() || !n.is_finite() || !(n > 0.0) { return; } team.set(crate::jsmath::max(0.0, team.get() - n)); }) };
     for (fi, g) in pairs.iter().enumerate() {
         let solo = g.len() == 1;
-        let wave = crate::teach::selected_boss_wave(&c.seats[g[0]]);
-        let mut spawns: Vec<Value> = if solo { crate::teach::boss_field_spawns(d, round, &wave, &c.seats[g[0]].bounties, &pid(g[0])) } else { wave.spawns.clone() };
+        let wave = crate::waves::field::selected_boss_wave(&c.seats[g[0]]);
+        let mut spawns: Vec<Value> = if solo { crate::waves::field::boss_field_spawns(d, round, &wave, &c.seats[g[0]].bounties, &pid(g[0])) } else { wave.spawns.clone() };
         if !solo {
             for &i in g {
                 let (side, _) = c.seats[i].coop_boss_side.expect("assigned boss field");
-                spawns.extend(crate::teach::bounty_spawns(d, round, &wave, &c.seats[i].bounties, &pid(i), Some(side)));
+                spawns.extend(crate::waves::field::bounty_spawns(d, round, &wave, &c.seats[i].bounties, &pid(i), Some(side)));
             }
         }
         let mut inputs = vec![];
@@ -777,8 +777,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
             let (side, offset) = gm.coop_boss_side.expect("assigned boss field");
             let mut input = seat_input(gm, sim, i, side, offset, None);
             input.as_object_mut().unwrap().insert("lpForBoss".into(), jn(*team_lp));
-            let mut ev = Ev { round: Some(round), battle_kind: Some(kind), ..Default::default() };
-            gm.dispatch(Hook::BattleStart, &mut ev);
+            gm.dispatch_battle_start(round, kind);
             let ci = content_info(c, i, kind);
             input.as_object_mut().unwrap().insert("contentInfo".into(), ci);
             inputs.push(input);
@@ -787,8 +786,8 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         let seed = derive_seed(c.seats[0].seed, &format!("{}:{}", fid, round));
         let spec = json!({
             "fieldId": fid, "kind": kind, "seed": seed, "matchSeed": c.seats[0].seed, "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
-            "timeLimit": null, "players": inputs, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": wave.routes,
-            "flags": dp_flags(d, &[("layerGainsEnabled", json!(d.boss_layer_gains_enabled())), ("enemyScale", crate::teach::boss_flag_scale(d, &br, round))]),
+            "timeLimit": null, "players": inputs, "spawns": crate::battle::spec::sanitize_spawns(d, spawns, None), "routes": wave.routes,
+            "flags": dp_flags(d, &[("layerGainsEnabled", json!(d.boss_layer_gains_enabled())), ("enemyScale", crate::waves::field::boss_flag_scale(d, &br, round))]),
             "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid, "boss": { "poolHp": jn(max_hp), "poolMax": jn(max_hp) },
         });
         let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, seed, &fid, Some(crate::sim::boss::BossPool::shared(max_hp)));
@@ -826,7 +825,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
             let bd = pp.get("bossDamage").and_then(|x| x.as_f64()).unwrap_or(0.0);
             dmg[i] = if bd.is_finite() { crate::jsmath::max(0.0, bd) / max_hp } else { 0.0 };
             c.take(i);
-            crate::teach::finish_final_seat(&mut c.seats[i], victory, &pp);
+            crate::game::settlement::finish_final_seat(&mut c.seats[i], victory, &pp);
         }
     }
     sync_team_lp(c, *team_lp, lp_at_final);
@@ -968,8 +967,8 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
     let mut layouts = policies.map(|policy| SeatPlacement::new(cfg, policy));
     let d = &sh.d;
     let _view = crate::diy::ViewGuard::new();
-    let _blend = crate::teach::BlendGuard::new(seed);
-    let sim = crate::env::sim_ctx();
+    let _blend = crate::sim::enemy_schedule::BlendGuard::new(seed);
+    let sim = crate::battle::sim_ctx();
     let mut c = Coop::new(d, seed);
     c.set_all(|g| g.real_battles = true);
     let base = c.seats[0].obs_base_size(); let ext = Game::extra_size(&sh.tabs); let ban = Game::ban_size(&sh.tabs);
@@ -1124,7 +1123,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             if cap_on { cap_prep[i] = Some(cap_clone(g)); }
             g.set_ready(true).expect("co-op prep ended before the seat could ready");
             g.resolve_stash();
-            g.finish_prep(false);
+            g.finish_prep(|_| ());
         }
         for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
         if boss_round {
@@ -1174,7 +1173,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         c.set_all(|g| g.phase = Phase::Settle);
         if plan.is_some() && surv.is_some() { unite_n += 1; }
         for &i in &alive {
-            let pp = results[i].clone().unwrap_or_else(crate::teach::empty_per_player);
+            let pp = results[i].clone().unwrap_or_else(crate::game::settlement::empty_per_player);
             let leaker_surv = match (&plan, surv) { (Some(p), Some(s)) if p.leakers.contains(&i) => Some(s[i]), _ => None };
             // the LP 联防 saved this seat: what its own counted leaks would cost (min(cap, counted)) minus what it pays (min(cap, survivors))
             if let Some(sv) = leaker_surv {
@@ -1184,8 +1183,8 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             }
             let up = unite.as_ref().and_then(|u| u.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned();
             c.take(i);
-            if item_pool_on() { crate::teach::settle_normal_stay(&mut c.seats[i], &pp, leaker_surv, up.as_ref()); }
-            else { crate::teach::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref()); }
+            if item_pool_on() { crate::game::settlement::settle_normal_stay(&mut c.seats[i], &pp, leaker_surv, up.as_ref()); }
+            else { crate::game::settlement::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref()); }
         }
         // eliminateBroken after every seat's settle: until then a fallen seat's pieces still count against the pools
         if item_pool_on() { for &i in &alive { if c.seats[i].lp <= 0.0 { c.eliminate(i); } } }
@@ -1279,7 +1278,7 @@ fn counted_leaks(pp: &Value) -> f64 {
     pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).count()).unwrap_or(0) as f64
 }
 fn seat_out(d: &Data, results: &[Option<Value>], plan: Option<&UnitePlan>, surv: Option<&[f64; SEATS]>, i: usize) -> SeatOut {
-    let pp = results[i].clone().unwrap_or_else(crate::teach::empty_per_player);
+    let pp = results[i].clone().unwrap_or_else(crate::game::settlement::empty_per_player);
     let counted = counted_leaks(&pp);
     let cap = d.lp_cap_per_round() as f64;
     let leaker = plan.map(|p| p.leakers.contains(&i)).unwrap_or(false);
@@ -1310,10 +1309,7 @@ pub type CapFn<'a, 'd> = &'a mut dyn FnMut(CapRound<'d>);
 /// eval_normal's result row of a battle: [LP lost (Σ lpr of the counted leaks, at most the round cap), counted leaks, battle
 /// layer gains, kills, temporary layers]
 pub fn res_row(d: &Data, pp: &Value) -> [f64; 5] {
-    let sum_obj = |v: Option<&Value>| v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0);
-    let lk: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
-    let lp = lk.iter().fold(0.0, |a, l| a + l.get("lpr").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or(1.0));
-    [crate::jsmath::min(d.lp_cap_per_round() as f64, lp), lk.len() as f64, sum_obj(pp.get("layerGains")), pp.get("killed").and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0), sum_obj(pp.get("tempLayerGains"))]
+    crate::battle::preview::normal_metrics(pp, d.lp_cap_per_round() as f64)
 }
 
 fn seat_view(g: &Game) -> crate::diy::View { g.diy.as_ref().map(|st| crate::diy::view_of(st)).unwrap_or_default() }
@@ -1325,14 +1321,14 @@ fn seat_view(g: &Game) -> crate::diy::View { g.diy.as_ref().map(|st| crate::diy:
 /// owns the 自选 view guard (the view is set here). → (the seat's outcome, its battle's result row, its perPlayer result)
 #[allow(clippy::too_many_arguments)]
 pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<'d>>, holder: usize, results: &[Option<Value>], seat: usize,
-                       plan: &crate::teach::Plan, root: Option<u32>, sim: &SimCtx) -> Result<(SeatOut, [f64; 5], Value), String> {
+                       plan: &crate::game::Plan, root: Option<u32>, sim: &SimCtx) -> Result<(SeatOut, [f64; 5], Value), String> {
     let d = g.d;
-    let _blend = crate::teach::BlendGuard::new(g.seed);
+    let _blend = crate::sim::enemy_schedule::BlendGuard::new(g.seed);
     crate::diy::put_view(seat_view(&g));
-    if !crate::teach::apply_plan(&mut g, &crate::teach::plan_out(plan), 8) { return Err("the plan did not apply".into()); }
+    if !crate::placement::plan::apply_plan(&mut g, &crate::placement::plan::plan_out(plan), 8) { return Err("the plan did not apply".into()); }
     g.set_ready(true).map_err(|e| format!("replay seat cannot ready: {e:?}"))?;
     g.resolve_stash();
-    g.finish_prep(false);
+    g.finish_prep(|_| ());
     g.phase = Phase::Combat;
     combat_sh.put(&mut g);
     let pp = run_normal_seat_s(&mut g, sim, seat, root);

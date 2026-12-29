@@ -68,27 +68,8 @@ jobs:
         run: |
           url=https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs
           test -f formation-v2.genrs || curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o formation-v2.genrs "$url"
-          echo "5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33  formation-v2.genrs" | sha256sum -c
-          source=static/alpha-ark
-          mkdir -p bundle/data/stronghold-protocol bundle/engine bundle/models
-          echo '{"version": "act3autochess@V3_1_2"}' > bundle/reference.json
-          cp -r $source/training bundle/
-          cp -r $source/data/. bundle/data/
-          cp -r static/data/act3autochess-v3_1_2 bundle/data/stronghold-protocol/
-          cp $source/training/econ/versions/v3_1_2/loadout.json bundle/data/loadout_v3_1_2.json
-          cp $source/engine/tables_v3_1_2.json bundle/engine/
-          python - <<'EOF'
-          # Training matches read the small self-pick pool. It is the published table cut down to diy_pool.json, in its order.
-          import json
-          pool = json.load(open('bundle/data/pool/diy_pool.json'))['pool']
-          table = json.load(open('static/alpha-ark/engine/diy_v3_1_2_all.json'))
-          for tier in table['tiers'].values():
-              cands = {(c['charId'], c['skillIndex']): c for c in tier['cands']}
-              tier['cands'] = [cands[p['charId'], p['skill'] - 1] for p in pool]
-          table.update(pool='diy_pool.json', tokens={})
-          json.dump(table, open('bundle/engine/diy_v3_1_2.json', 'w'), ensure_ascii=False)
-          EOF
-          cp formation-v2.genrs bundle/models/
+          python -m unittest -v tests/test_prepare_data.py tests/test_audit_upstream.py
+          python tools/prepare_data.py bundle --static static --model formation-v2.genrs
       # Live and training matches configure the engine differently, so each file gets its own process.
       - name: Test the placement
         if: github.event_name == 'pull_request'

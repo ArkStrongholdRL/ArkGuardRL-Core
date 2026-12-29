@@ -368,7 +368,7 @@ fn potential_full<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<Strin
     (total, temp, by_bond)
 }
 
-/// a lineup on a movable layout (engine/src/theory.rs, ECON_STAKE): layerpot.potential of the operators at their tiles
+/// a lineup on a movable layout (engine/src/legacy/theory.rs, ECON_STAKE): layerpot.potential of the operators at their tiles
 pub struct LpEval<'a> { tab: &'a LpTab, ops: Vec<Op<'a>>, active: HashSet<String>, tk: String, kind: String, sunt_on: bool }
 impl<'a> LpEval<'a> {
     /// units at (r, c, dir 0–3 UP RIGHT DOWN LEFT) in plan order; bonds: the state's `bonds`

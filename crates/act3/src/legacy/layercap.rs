@@ -27,7 +27,7 @@
 //! **Runner.** `sh_env layercap <out.jsonl> <games> <seed0> <net> [threads=8] [seeds=1]` plays games as
 //! sh_env fachain does. Lines (`line`):
 //! - `fight`: every fight the game itself plays — each normal round's field (`kind` normal), the Final Assault and the
-//!   Hidden Core (final / hidden) — with a log (env.rs arms the next live fight; teach.rs attaches).
+//!   Hidden Core (final / hidden) — with a log (env/combat.rs arms the next live fight, battle.rs attaches).
 //! - `prepEnd` / `settle`: the bond layers before and after the prep end (traits that trigger there) and the normal
 //!   round's settle (battle gains committed under BOND_LAYER_CAP's room, onBattleResult).
 //! - `refight` (seeds > 0): at the FA and HC prep ends, the prep end on a copy, then the board as it stands on `seeds`
@@ -37,7 +37,7 @@ use crate::env::{run_game_cap, Shared};
 use crate::game::*;
 use crate::sim::content::garrisons::{self, GarView};
 use crate::sim::Battle;
-use crate::teach::{self, Plan, WaveJs};
+use crate::waves::field::WaveJs;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -143,7 +143,7 @@ pub fn note_capped(b: &Battle, l: &Rc<dyn std::any::Any>, _pid: &str, bond: &str
 
 fn bb_num(v: &Value, k: &str) -> Option<f64> { v.get(k).and_then(|x| x.as_f64()) }
 fn bb_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(|x| x.as_str()) }
-fn jn(x: f64) -> Value { if x.is_finite() { teach::jn(x) } else { Value::Null } }
+fn jn(x: f64) -> Value { if x.is_finite() { crate::jsv::jn(x) } else { Value::Null } }
 
 /// the casts the SP this fight gave the unit allows: floor((init + Σ SP gained, every reason) / cost) — the SP log, so
 /// rate buffs that grow with the layers, SP from other units' abilities and items all count (None: no skill / no cost)
@@ -314,15 +314,15 @@ fn patch_skills(v: &mut Value, over: &BTreeMap<String, i64>) {
     }
 }
 
-pub fn boss_fight(g: &mut Game, sim: &teach::SimCtx, wave: &WaveJs, plan: &Plan, seed: u32, hidden: bool) -> (Value, Value) { boss_fight_with(g, sim, wave, plan, seed, hidden, &BTreeMap::new()) }
-pub fn boss_fight_with(g: &mut Game, sim: &teach::SimCtx, wave: &WaveJs, plan: &Plan, seed: u32, hidden: bool, skills: &BTreeMap<String, i64>) -> (Value, Value) {
+pub fn boss_fight(g: &mut Game, sim: &crate::battle::SimCtx, wave: &WaveJs, plan: &Plan, seed: u32, hidden: bool) -> (Value, Value) { boss_fight_with(g, sim, wave, plan, seed, hidden, &BTreeMap::new()) }
+pub fn boss_fight_with(g: &mut Game, sim: &crate::battle::SimCtx, wave: &WaveJs, plan: &Plan, seed: u32, hidden: bool, skills: &BTreeMap<String, i64>) -> (Value, Value) {
     let br = sim.data.raw["game"]["bossRules"].clone();
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan());
     let after = lt.unwrap_or(br["overtimeAfterReal"].as_f64().unwrap());
-    let (ts, drain) = (teach::boss_time_scale(&br, g.d.is_solo()), br["overtimeDrainReal"].as_f64().unwrap());
+    let (ts, drain) = (crate::realfix::timing::boss_time_scale(&br, g.d.is_solo()), br["overtimeDrainReal"].as_f64().unwrap());
     let due = |gt: f64| { let over = gt / ts - after; if over >= 1.0 { over.floor() * drain } else { 0.0 } };
     let lp0 = crate::jsmath::max(1.0, g.lp);
-    let mut spec = teach::boss_candidate_opts(g, sim, wave, plan, hidden);
+    let mut spec = crate::battle::spec::boss_candidate_opts(g, sim, wave, plan, hidden);
     let pool_hp = spec["boss"]["poolHp"].as_f64().unwrap();
     spec["seed"] = json!(seed);
     spec["flags"]["layerGainsEnabled"] = json!(true);
@@ -334,7 +334,7 @@ pub fn boss_fight_with(g: &mut Game, sim: &teach::SimCtx, wave: &WaveJs, plan: &
     { let lo = lost.clone(); b.on("enemyLeak", Rc::new(move |bt: &mut Battle, c: &mut crate::sim::hooks::Ctx| { if let Some(e) = c.enemy { let r = bt.units[e].lpr; lo.set(lo.get() + if r.is_finite() && r >= 0.0 { r } else { 1.0 }); } }), -1000.0, crate::sim::hooks::Owner::Tag("pdata".into()), false); }
     { let lo = lost.clone(); b.on("lpLoss", Rc::new(move |_bt: &mut Battle, c: &mut crate::sim::hooks::Ctx| { if c.amount > 0.0 { lo.set(lo.get() + c.amount); } }), -1000.0, crate::sim::hooks::Owner::Tag("pdata".into()), false); }
     let hp = |b: &Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
-    let t = teach::step_leader_candidate(&mut b, |sec| lp0 - lost.get() - due(sec));
+    let t = crate::battle::preview::step_leader_candidate(&mut b, |sec| lp0 - lost.get() - due(sec));
     let result = match &b.result { Some(r) => r.clone(), None => b.build_result() };
     let pp = result.get("perPlayer").and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
     let (h, m) = (hp(&b), b.shared_boss.as_ref().map(|p| p.max_hp()).unwrap_or(1.0));
@@ -355,9 +355,9 @@ impl Args {
 }
 
 fn fight_lines(g: &Game, wave: &WaveJs, hidden: bool, seed: u32, a: &Args) -> Vec<Value> {
-    let sim = crate::env::sim_ctx();
+    let sim = crate::battle::sim_ctx();
     let mut gc = g.clone();
-    crate::fachain::prep_end(&mut gc);
+    crate::game::preview_prep_end(&mut gc);
     let plan = crate::fachain::board_plan(&gc);
     (0..a.seeds as u32).map(|i| {
         let s = seed.wrapping_mul(7919) ^ (g.round as u32).wrapping_mul(31337) ^ i.wrapping_add(1).wrapping_mul(104729) ^ 0x1A7E_CA95;
@@ -423,7 +423,7 @@ pub fn board_run(spec_path: &str, out_path: &str) {
     {
         let mut cb = |g: &Game<'_>, wave: &WaveJs, kind: Option<bool>, _lp: Option<f64>| {
             if kind != Some(false) || !lines.is_empty() { return; }
-            let sim = crate::env::sim_ctx();
+            let sim = crate::battle::sim_ctx();
             let mut gc = g.clone();
             // spec.keep: the game's own FA board stays and the spec's pieces replace whatever stands on their tiles
             let base: Vec<Value> = gc.board.v.iter().map(|(k, p)| json!([gc.d.ch(p.id).id, gc.d.ch(p.id).raw.get("name"), format!("{},{}", k.0, k.1), p.dir.map(|d| d.as_str()), gc.d.ch(p.id).raw.get("position")])).collect();
@@ -442,7 +442,7 @@ pub fn board_run(spec_path: &str, out_path: &str) {
                 gc.board.set((r, c), p);
             }
             gc.legality_stale = true; gc.recompute();
-            crate::fachain::prep_end(&mut gc);
+            crate::game::preview_prep_end(&mut gc);
             let bonds: Vec<Value> = gc.bonds.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).filter(|(_, s)| s.count > 0.0 || s.layers > 0.0)
                 .map(|(i, s)| json!({ "bond": gc.d.bonds[i].id, "count": jn(s.count), "active": s.active, "tier": jn(s.tier as f64), "layers": jn(s.layers) })).collect();
             let plan = crate::fachain::board_plan(&gc);

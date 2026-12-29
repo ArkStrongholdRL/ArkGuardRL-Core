@@ -119,7 +119,7 @@ fn prep_positional(tab: &Tab, active: &HashSet<String>, at: &[(&Value, Tile, usi
 /// a change of the layout: (index into the plan order, tile, dir), at most three
 type Ch = Vec<(usize, Tile, usize)>;
 
-/// theory.theory_opt(state, base, cap) on a teach::state_of state (its `start` or, without one, the board as it stands)
+/// theory.theory_opt(state, base, cap) on a placement::snapshot::state_of state (its `start` or, without one, the board as it stands)
 pub fn opt_state(tab: &Tab, st: &Value, cap: f64) -> Result<Out, String> {
     let t0 = std::time::Instant::now();
     let pieces = st.get("pieces").and_then(|x| x.as_array()).ok_or("state: pieces")?;

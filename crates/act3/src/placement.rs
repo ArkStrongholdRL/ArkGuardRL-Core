@@ -1,7 +1,14 @@
 //! The optional second placement decision, after built-in layout, links and temp resolution.
 //! A provider sees a snapshot and a separate sampling seed. Only the engine can change the board.
-use crate::game::{Board, Dir, Game, Kind, Piece};
-use crate::teach::{self, Plan};
+pub mod generator;
+pub mod plan;
+pub mod snapshot;
+
+use crate::game::{Board, Dir, Game, Kind, Piece, Plan};
+use crate::teach;
+use crate::waves::field::{normal_wave, selected_boss_wave};
+use plan::{apply_plan, board_plan, gen_check, plan_out, realize_plan, sig_of, summon_change};
+use snapshot::{prep_positional, state_of, summon_info};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -20,7 +27,7 @@ pub(crate) fn scorer_pick(
     g: &mut Game, rng: &mut teach::TeachRng, cfg: &teach::PickCfg,
 ) -> Result<Option<(bool, bool, f64)>, String> {
     let Some(p) = teach::pick_noeval(g, rng, cfg)? else { return Ok(None) };
-    let applied = p.changed && teach::apply_plan(g, &teach::plan_out(&p.pick), 4);
+    let applied = p.changed && apply_plan(g, &plan_out(&p.pick), 4);
     Ok(Some((p.changed, applied, p.v_pick - p.v_start)))
 }
 
@@ -139,12 +146,12 @@ fn validate_sources<'a>(board: &Board, stacks: impl Iterator<Item = &'a Piece>, 
 pub(crate) fn apply(g: &mut Game, plan: &Plan) -> Result<(), String> {
     validate_sources(&g.board, g.hand.iter().chain(&g.temp).flatten(), plan)?;
     let mut next = g.clone();
-    if teach::summon_change(&next, plan) {
-        teach::realize_plan(&mut next, plan)?;
+    if summon_change(&next, plan) {
+        realize_plan(&mut next, plan)?;
     } else {
-        let rows = teach::plan_out(plan);
-        if let Some(reason) = teach::gen_check(&mut next, rows.as_array().unwrap()) { return Err(reason); }
-        if !teach::apply_plan(&mut next, &rows, 8) { return Err("apply".into()); }
+        let rows = plan_out(plan);
+        if let Some(reason) = gen_check(&mut next, rows.as_array().unwrap()) { return Err(reason); }
+        if !apply_plan(&mut next, &rows, 8) { return Err("apply".into()); }
     }
     *g = next;
     Ok(())
@@ -154,16 +161,16 @@ pub(crate) fn propose(
     g: &mut Game, provider: &mut dyn PlacementProvider, start: &Plan, boss: bool,
 ) -> Result<Proposal, String> {
     let wave = if boss {
-        teach::selected_boss_wave(g)
+        selected_boss_wave(g)
     } else {
-        teach::normal_wave(g.d, &g.setup, g.round)
+        normal_wave(g.d, &g.setup, g.round)
     };
     let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761)
         ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
     let request = Request {
         round: g.round, boss, seed, game_seed: g.seed,
-        state: teach::state_of(g, &wave, boss), summons: teach::summon_info(g),
-        current: start, positional: &|plan| teach::prep_positional(g, plan),
+        state: state_of(g, &wave, boss), summons: summon_info(g),
+        current: start, positional: &|plan| prep_positional(g, plan),
     };
     provider.propose(request)
 }
@@ -173,7 +180,7 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
     if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) {
         return Ok(None);
     }
-    let start = teach::board_plan(g);
+    let start = board_plan(g);
     if provider.keep_current(boss) {
         provider.applied(g.round, &start, &Value::Null);
         return Ok(None);
@@ -186,13 +193,13 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
         }
     };
     if let Some(budget) = provider.rehearsal(boss) {
-        let wave = if boss { teach::selected_boss_wave(g) } else { teach::normal_wave(g.d, &g.setup, g.round) };
+        let wave = if boss { selected_boss_wave(g) } else { normal_wave(g.d, &g.setup, g.round) };
         let arena = crate::rehearsal::Arena::new(g, boss, vec![wave]);
         // The game's own moves settle summons and reject anything it would not allow.
-        let settle = |seat: &mut Game, plan: &Plan| teach::sig_of(plan) == teach::sig_of(&start) || apply(seat, plan).is_ok();
+        let settle = |seat: &mut Game, plan: &Plan| sig_of(plan) == sig_of(&start) || apply(seat, plan).is_ok();
         crate::rehearsal::choose(g, &mut answer, &start, budget, &arena, &settle, None);
     }
-    let changed = teach::sig_of(&answer.plan) != teach::sig_of(&start);
+    let changed = sig_of(&answer.plan) != sig_of(&start);
     let mut applied = false;
     if changed {
         match apply(g, &answer.plan) {
@@ -205,7 +212,7 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
                          answer.mode, answer.source, answer.fallback]);
     if *LOG_PLANS {
         let fields = rec.as_array_mut().unwrap();
-        fields.push(teach::plan_out(&answer.plan));
+        fields.push(plan_out(&answer.plan));
         fields.push(json!(g.board.v.iter().filter(|x| x.1.kind == Kind::Token).count()));
     }
     Ok(Some(rec))

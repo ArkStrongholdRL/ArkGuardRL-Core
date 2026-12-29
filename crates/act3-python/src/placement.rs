@@ -7,13 +7,15 @@ use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use stronghold_rs::env::Cfg;
+use stronghold_rs::game::Plan;
 #[cfg(feature = "native-placement")]
 use stronghold_rs::gen::{GenRs, ScorerRs};
+#[cfg(feature = "native-placement")]
+use stronghold_rs::placement::generator::GenCfg;
+use stronghold_rs::placement::generator::{self, Generator};
+use stronghold_rs::placement::plan::plan_out;
 use stronghold_rs::placement::{recorded_plans, PlacementProvider, Proposal, Request};
 use stronghold_rs::rehearsal::Budget;
-use stronghold_rs::teach::{self, plan_out, Generator, Plan};
-#[cfg(feature = "native-placement")]
-use stronghold_rs::teach::GenCfg;
 
 /// A resident, immutable lower policy. No game pool, data directory or
 /// economy policy is needed. Concurrent calls release the GIL.
@@ -119,7 +121,7 @@ impl Policy {
     /// Until it reports the accepted actions, don't present a partial trace as replayable.
     pub(super) fn replayable(&self) -> bool {
         !matches!(self, Self::Legacy(cfg) if cfg.gen.is_some() &&
-            (teach::gen_search_cfg().is_some() || teach::gen_search_normal_cfg().is_some()))
+            (generator::gen_search_cfg().is_some() || generator::gen_search_normal_cfg().is_some()))
     }
 }
 
@@ -131,7 +133,7 @@ impl PlacementProvider for Driver<'_> {
                 if boss { models.leader.is_formation() } else { models.normal.is_formation() }
             }
             Policy::Legacy(cfg) => cfg.gen.as_ref().is_some_and(|gc| gc.all || boss)
-                && teach::direct_formation(boss),
+                && generator::direct_formation(boss),
             _ => false,
         }
     }

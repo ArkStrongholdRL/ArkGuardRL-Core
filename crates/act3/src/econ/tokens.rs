@@ -235,7 +235,7 @@ pub fn tile_feats(m: &MapTiles, field: &str, r: i32, c: i32, dir: Option<Dir>) -
     let t = m.kind[k] as usize;
     if t > 0 { out[t - 1] = 1.0; }
     if let Some((fd, atk)) = m.flow[k] {
-        let ud = dir.unwrap_or(Dir::Right);   // the battle's default facing (teach.rs chess_unit)
+        let ud = dir.unwrap_or(Dir::Right);   // the battle's default facing (battle/input.rs chess_unit)
         out[7] = 1.0;
         out[8] = (if ud == fd { atk[0] } else if ud == fd.opposite() { atk[2] } else { atk[1] }) as f32;
     }

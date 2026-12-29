@@ -1,6 +1,7 @@
 //! JSON descriptions shared by the episode log and the live Python seat.
 use crate::econ::cands::Act;
 use crate::game::{Game, Kind, Piece};
+use crate::jsv::jn;
 use serde_json::{json, Value};
 
 pub fn detail_on() -> bool {
@@ -105,9 +106,9 @@ pub fn round_detail(g: &Game, r: i64, acts: Vec<Value>) -> Value {
                 bonds.insert(
                     d.bond(i as crate::data::BId).id.clone(),
                     json!([
-                        crate::teach::jn(s.count),
+                        jn(s.count),
                         s.tier,
-                        crate::teach::jn(s.layers)
+                        jn(s.layers)
                     ]),
                 );
             }
@@ -124,7 +125,7 @@ pub fn round_detail(g: &Game, r: i64, acts: Vec<Value>) -> Value {
                 .map(|p| json!([piece_name(d, p.kind, p.id), i]))
         })
         .collect();
-    let mut v = json!({ "r": r, "lp": crate::teach::jn(g.lp), "funds": crate::teach::jn(g.funds), "lvl": g.shop.level, "deploy": [g.deploy_count(), g.deploy_cap()],
+    let mut v = json!({ "r": r, "lp": jn(g.lp), "funds": jn(g.funds), "lvl": g.shop.level, "deploy": [g.deploy_count(), g.deploy_cap()],
             "board": board, "hand": hand, "items": items, "bonds": bonds, "acts": acts });
     // 2026-12-14 (for win rates per map and per enemy type): the map (round 1's record) and the round's enemy pick —
     // [type (factions.types: SPECIAL, FLY …), entry key (factions.entries), normal enemy, elite enemy, fly] — read only

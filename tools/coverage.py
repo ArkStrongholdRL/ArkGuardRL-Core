@@ -161,12 +161,12 @@ def indirect(data, fname, rid, rec, key, lits):
 
     if key == "prep_end_act_bond":
         if "chess_item_2_08_e" in lits and any(linked("items", item, effect) for item, effect in LETTER.items()):
-            return "effects.rs item_prep_end_act_bond (chess_item_2_08_e_a/b)"
+            return "effects/items.rs item_prep_end_act_bond (chess_item_2_08_e_a/b)"
     elif key == "bond_layer_char_garrison_bonus":
         events = {(b.get("bbStr") or {}).get("event") for b in rec.get("buffs", []) if b.get("key") == key}
         if ("investShip" in lits and linked("bonds", "investShip", "bondeffect_invest")
                 and events == {"SERVER_GAIN"}):
-            return "effects.rs invest_repeat (investShip, SERVER_GAIN)"
+            return "effects/bonds.rs invest_repeat (investShip, SERVER_GAIN)"
     elif key == "char_attribute_mul":
         if (fname == "effects" and rec.get("effectType") == "CHAR_MAP"
                 and re.fullmatch(r"aceffect_char_[1-4]", rid) and "cultivate" in lits):
