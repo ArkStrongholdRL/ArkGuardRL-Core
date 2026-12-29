@@ -106,6 +106,8 @@ AFTER=/path/to/candidate/bin/python
 
 ## 实战单笔交易
 
+实战入口统一用 `Data::supports_round` 判断回合。模式表的 `lastRound` 只表示常规末回合，另有 `hiddenRound` 的模式也接受该回合。例如常规第 14 回合后可以进入隐藏第 15 回合。是否实际触发隐藏首领由对局状态决定。
+
 `LiveEngine.transaction(state, action, version="act3autochess@V3_1_2", stats=stats)` 使用引擎加载的模式规则。若提供 `state.config.modeId`，它必须与引擎模式一致。每次从独立的 ScreenState 推演一次已选动作，不执行设备输入，也不修改调用方的状态。交易只检查当前指挥官身份和交易前后生效的效果。后续未解锁的技能和需要手动施放的「保护」技能不阻断普通交易，未知被动效果返回 `partial`。整局模拟仍校验完整技能链。
 
 - `state.match` 提供回合、关卡和禁用盟约等信息。`self` 提供余额、指挥官、手牌 10 格、装备栏 5 格及溢出队列、棋盘和商店。商店需要等级和 `freeRefreshes`。每件装备在持有者的 `itemUids` 中与 `items` 一一对应。`self.uidBase` 是已经分配过的最大 UID，包括已经离场的实体。
@@ -115,3 +117,26 @@ AFTER=/path/to/candidate/bin/python
 返回的 `status` 为 `exact`、`partial` 或 `rejected`。只消费 `patch` 中存在的字段。持仓按变动的整行替换，`fundsDelta` 仅供解释，禁止再加到返回的余额上。`rewards` 表示队首是否消耗及新增奖励，不填充未展示的卡牌。随机抽取、缺失计数和合成位置不唯一时，查看 `reason`、`observe` 及可选的 `rackSlots`、`boardSlots`。未返回的待观察行不能当作未变化。推演成功不证明输入已生效，调用方应在下一次正常观察时校准。
 
 换货影响商店时，`observe` 包含 `shop`，调用方须丢弃旧货架缓存。随机赠装可能参与合成时，穿戴装备的区域也会列为待观察，结果不返回依赖抽取结果的持仓、UID、合成和奖励计数。
+
+## 实局连续推演
+
+Harness 识别画面并发送操作。Core 用 Game 执行动作，按 Harness 传入的观测纠正当前状态。会话不判定点击成败，不保存操作历史，也不从余额差异反推失败动作。
+
+```python
+session = engine.session(screen, version="act3autochess@V3_1_2", opening=True)
+result = session.issue(1, {"op": "refresh", "price": 1})
+# 下一帧只读到了余额和货架，其他字段保持原值。
+session.observe(1, {"self": {"funds": funds, "shop": {"slots": visible_slots}}})
+view = session.view()
+checkpoint = session.save()
+session = engine.restore_session(checkpoint)
+```
+
+- 仅在第一回合首个动作前使用 `opening=True`。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。动作序号和观测帧号独立递增。只有 `applied=True` 才消耗动作序号。该标志只说明引擎接受了输入。
+- `buy`、`sell`、`reward` 沿用单笔格式。道具招募传 `sourceItemUid`，效果明确消耗目标时再传 `consumeUid`。支持 `refresh`、`freeze`、`upgrade` 和已观测的 `gain`。赠送传 `source`（prep 或 choice）和 `grants` 数组。
+- 以 `view()` 为准，不重复叠加 patch。随机结果和未读槽位见 `needs`。观察后传入实际读数，省略未读字段。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。空格传 None，已知 UID 和装备 UID 随实体传入。
+- 只修正余额会保留已推演的持仓和计数。需要一起纠正时在同一帧传入相应行及 `stats`。新回合传 `match.round`，确认处于紧邻回合开始时传 `round_start=True`。布阵通过 `sync_layout` 同步。
+- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 3 存档。旧版本需要从观测重新接管。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
+- 旧 Harness 读取的 `pending` 和 `pendingAreas` 始终为空，`confirm` 不再改变状态。已移除 `missed`、`confirm_through` 和 `settled_seq`。调用方直接提交观测，不再等待冲突或回滚报告。
+
+设置 `ACT3_LIVE_DATA` 指向 Harness 的 `assets/static` 或 Core 数据包，单独运行 `python tests/test_live_session.py` 和 `python tools/live_replay.py "$ACT3_LIVE_DATA" game*/decisions.jsonl`。回放按日志中的状态纠正，未标版本的日志单列在 `unversioned`。历史快照可能含缓存值，不能用作独立实机准确率。

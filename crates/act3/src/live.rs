@@ -1,5 +1,5 @@
 //! One decision on a match that is being played elsewhere: the seat is rebuilt from what the screen shows, then goes through
-//! the same candidates and tokens as a simulated match. Nothing is played on; every call starts from its own state. The networks
+//! the same candidates and tokens as a simulated match. Live sessions advance a Game between observations. The networks
 //! are the caller's: `decision` gives what the economy net reads, and `layout` / `evaluate` take the placement as a function.
 //!
 //! A request is {"state", "phase": "econ" | "offer" | "card" | "diy", "stats": {steps, buys, sells, refreshes}, "frozen",
@@ -7,6 +7,8 @@
 //! ScreenState: {"match": {round, stageId, bossId, hiddenBossId, disabledBonds, bondChoice, factions, sp}, "self": {lp, funds,
 //! bandId, command, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
 mod transaction;
+mod session;
+pub use session::Session;
 pub use transaction::transaction;
 
 use crate::data::Data;
@@ -190,7 +192,7 @@ fn bounties(v: &Value) -> Vec<Bounty> {
 /// nothing fits.
 pub fn preview(sh: &Shared, req: &Value) -> Res<Value> {
     let d = &sh.d;
-    let round = int(req, "round").ok_or("round")?;
+    let round = int(req, "round").filter(|&r| d.supports_round(r)).ok_or("round")?;
     let boss = (round == d.boss_round() || Some(round) == d.hidden_round()).then(|| text(req, "bossId").unwrap_or(""));
     let bounties = bounties(req);
     let seen = Seen { boss, kinds: seen_kinds(list(req, "kinds")), bounties: &bounties };
@@ -271,7 +273,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
         enemy_scale: scale(0), enemy_attack: scale(2), ..Default::default() });
     // ---- match
-    g.round = int(m, "round").ok_or("match.round")?;
+    g.round = int(m, "round").filter(|&r| d.supports_round(r)).ok_or("match.round")?;
     g.phase = Phase::Prep;
     g.stage_id = text(m, "stageId").map(|s| s.to_string());
     if let Some(b) = text(m, "bossId") { g.boss_id = Some(b.into()); }
@@ -309,13 +311,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.lp = num(own, "lp").unwrap_or(0.0);
     g.funds = num(own, "funds").unwrap_or(0.0);
 
-    restore_shop_level(&mut g, shop);
-    g.shop.frozen = flag(shop, "frozen");
-    g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);
-    g.shop.upgrade_price = num(shop, "upgradePrice").or_else(|| d.upgrade_base(g.shop.level)).unwrap_or(0.0);
-    // the price on screen has every discount in it: Game::price_of takes it as it is
-    g.shop.slots = list(shop, "slots").iter().map(|s| if s.is_null() { Ok(None) } else {
-        kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: num(s, "price").filter(|p| *p >= 0.0).unwrap_or(f64::NAN), frozen: flag(s, "frozen"), sold: flag(s, "sold") })) }).collect::<Res<Vec<_>>>()?;
+    restore_shop(&mut g, shop)?;
     g.deploy_cap_bonus = int(own, "deployCap").map(|c| c - d.deploy_cap()).unwrap_or(0);
     g.deploy_cap_min = 0;
     for b in list(own, "bonds") {
@@ -398,6 +394,18 @@ pub(crate) fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
             r.ready_round = round + 1;
         }
     }
+    Ok(())
+}
+
+fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
+    let d = g.d;
+    restore_shop_level(g, shop);
+    g.shop.frozen = flag(shop, "frozen");
+    g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);
+    g.shop.upgrade_price = num(shop, "upgradePrice").or_else(|| d.upgrade_base(g.shop.level)).unwrap_or(0.0);
+    // the price on screen has every discount in it: Game::price_of takes it as it is
+    g.shop.slots = list(shop, "slots").iter().map(|s| if s.is_null() { Ok(None) } else {
+        kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: num(s, "price").filter(|p| *p >= 0.0).unwrap_or(f64::NAN), frozen: flag(s, "frozen"), sold: flag(s, "sold") })) }).collect::<Res<Vec<_>>>()?;
     Ok(())
 }
 

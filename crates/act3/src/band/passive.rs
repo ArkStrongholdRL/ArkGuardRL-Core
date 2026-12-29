@@ -402,6 +402,10 @@ impl<'d> Game<'d> {
         let bought = self.inc_counter(&format!("command:buy:{effect}"), 1.0);
         let every = p.num("count", 0.0);
         if every > 0.0 && bought % every == 0.0 {
+            if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+                view.unknown_items += p.int("count2", 0).max(0) as usize;
+                return;
+            }
             for _ in 0..p.int("count2", 0) {
                 if let Some(id) = self.roll_item_id(None, None, level, level, &[]) {
                     self.grant_item(id, true, "command");
@@ -448,6 +452,10 @@ impl<'d> Game<'d> {
             return;
         }
         let Some(bi) = p.bond(self) else { return };
+        if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
+            view.unknown_chess = true;
+            return;
+        }
         if let Some(id) = roll_bond(self, bi, false) {
             if self.grant_chess(id, false, true, "band").is_some() {
                 bump(self, CHIAVE);
@@ -458,6 +466,16 @@ impl<'d> Game<'d> {
     fn offer_after_item_merge(&mut self, p: Params<'_>) {
         let level = self.shop.level;
         if bump(self, "command:equip") > p.num("n", 0.0) {
+            return;
+        }
+        if self.live.is_some_and(|v| v.projecting) {
+            for _ in 0..p.int("select_count", 0) {
+                self.offers.push(crate::game::Offer {
+                    source: format!("band:{}", self.band_id.as_deref().unwrap_or_default()),
+                    tier: None, label: None, slots: vec![], picks: None, taken: 0,
+                    due: i64::MAX,
+                });
+            }
             return;
         }
         let mut ids = vec![];

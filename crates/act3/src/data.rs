@@ -319,6 +319,10 @@ impl Data {
     pub fn last_round(&self) -> i64 { match jsv::int_of(self.mode.get("lastRound")) { Some(x) if x > 0 => x, _ => if self.mode_id == "mode_single_funny" { 9 } else { 14 } } }
     pub fn boss_round(&self) -> i64 { match jsv::int_of(self.mode.get("bossRound")) { Some(x) if x > 0 => x, _ => self.last_round() } }
     pub fn hidden_round(&self) -> Option<i64> { match jsv::int_of(self.mode.get("hiddenRound")) { Some(x) if x > 0 => Some(x), _ => None } }
+    /// lastRound ends the regular schedule. Only modes with hiddenRound allow that extra round.
+    pub fn supports_round(&self, round: i64) -> bool {
+        (1..=self.last_round()).contains(&round) || self.hidden_round() == Some(round)
+    }
     pub fn max_shop_level(&self) -> i64 { jsv::pos_int_or(self.mode.get("maxShopLevel"), 6) }
     pub fn round_cfg(&self, r: i64) -> Option<&Value> { self.mode.get("rounds").and_then(|x| x.get(r.to_string())).filter(|v| v.is_object()) }
     pub fn sp_rounds(&self) -> Vec<i64> { jsv::arr(self.mode.get("spRounds")).map(|a| a.iter().filter_map(|x| jsv::int_of(Some(x))).collect()).unwrap_or_default() }

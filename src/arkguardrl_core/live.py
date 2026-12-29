@@ -5,7 +5,21 @@ from pathlib import Path
 
 from . import act3
 
-VERSION = act3._LEGACY_VERSION  # Historical API constant. The active version comes from game_data.
+VERSION = 'act3autochess@V3_1_2'
+
+
+def resource_paths(root):
+    """Resolve a Harness assets/static directory or a Core data bundle for live sessions."""
+    root = Path(root)
+    slug = VERSION.lower().replace('@', '-')
+    if (root / 'alpha-ark').is_dir():
+        source, game = root / 'alpha-ark', root / 'data' / slug
+    else:
+        source, game = root, root / 'data/stronghold-protocol' / slug
+    version = json.loads((game / 'config.json').read_bytes())['version']['id']
+    if version != VERSION:
+        raise ValueError(f'Expected {VERSION} in {game}, got {version}')
+    return source, game
 
 
 def load(source, game_data):
@@ -59,6 +73,14 @@ class LiveEngine:
 
     def _ask(self, call, request, *args):
         return json.loads(getattr(self._live, call)(json.dumps(request), *args))
+
+    def session(self, state, *, version, stats=None, opening=False):
+        """Start one match. Only set opening before the first action of round one."""
+        return LiveSession(self, dict(state=state, stats=stats or {}, version=version, opening=opening))
+
+    def restore_session(self, checkpoint):
+        """Restore a session saved with the same mode, schema and game data."""
+        return LiveSession(self, dict(save=checkpoint))
 
     def transaction(self, state, action, *, version, stats=None):
         """Project one buy, sell or free reward from a ScreenState. No input or network is invoked.
@@ -118,3 +140,50 @@ class LiveEngine:
     def squad(self, picks):
         """The records of 自选 operators in their slots and as elites, {id: record}. picks: {slot id: {charId, skillIndex}}."""
         return self._ask('squad', picks)
+
+
+class LiveSession:
+    """A Rust-owned match on the existing LiveEngine. See docs/commander.md."""
+
+    def __init__(self, engine, request):
+        self._engine = engine
+        self._session = engine._live.session(json.dumps(request))
+
+    def _request(self, method, **kwargs):
+        return json.loads(self._session.request(json.dumps(dict(method=method, **kwargs))))
+
+    def issue(self, seq, action):
+        """Advance Game once for this sequence number."""
+        return self._request('issue', seq=seq, action=action)
+
+    def invest_repeat(self, layers):
+        """Return the on-gain multiplier for an active investor at known layers."""
+        return self._request('invest_repeat', layers=layers)
+
+    def sync_layout(self, frame, *, hand, temp, board, uidBase):
+        """Replace the layout supplied by Harness."""
+        seat = dict(hand=hand, temp=temp, board=board, uidBase=uidBase)
+        return self._request('observe', frame=frame, state={'self': seat}, layout=True)
+
+    def observe(self, frame, state, *, stats=None, round_start=False, rack=None, hand=None, board=None,
+                confirm=None):
+        """Correct the supplied fields directly. Legacy confirm has no effect."""
+        options = {} if stats is None else dict(stats=stats)
+        if board is not None:
+            board = {f'{k[0]},{k[1]}' if isinstance(k, tuple) else k: v for k, v in board.items()}
+        return self._request('observe', frame=frame, state=state, round_start=round_start,
+                             rack=rack, hand=hand, board=board, **options)
+
+    def view(self):
+        """Return detached state, stats and unknown fields."""
+        # Older Harness readers index these keys before submitting observations.
+        return dict(self._request('view'), pending=[], pendingAreas=[])
+
+    def save(self):
+        """Return a JSON-compatible checkpoint of the current engine."""
+        return self._request('save')
+
+    def inputs(self, phase, **options):
+        view = self.view()
+        options.setdefault('stats', view['stats'])
+        return self._engine.inputs(view['state'], phase, **options)

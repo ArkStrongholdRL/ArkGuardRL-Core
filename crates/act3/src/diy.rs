@@ -233,7 +233,7 @@ impl Drop for ViewGuard { fn drop(&mut self) { clear_view(); } }
 #[derive(Clone, Copy, Debug)]
 pub struct DiyPick { pub base: CId, pub golden: CId, pub tier: i64, pub ti: usize, pub ci: usize, pub si: usize }
 /// DiyStock entry { cap, left, tier, shopLevel }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DiyEntry { pub cap: i64, pub left: i64, pub tier: i64, pub shop_level: i64 }
 
 #[derive(Clone)]

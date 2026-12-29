@@ -53,11 +53,11 @@ pub fn banned_chess_for_bonds(d: &Data, drawn: &[BId], static_off: &[BId]) -> Ve
     d.visible_chess.iter().copied().filter(|c| d.bonds_exclude(*c, &off)).collect()
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct PoolEntry { pub cap: i64, pub left: i64, pub tier: i64 }
 
 /// SharedPool: entries in gd.visibleChess order (a Map in JS: insertion order = that order)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SharedPool {
     pub order: Vec<CId>,
     pub entries: Vec<Option<PoolEntry>>, // indexed by CId
@@ -131,7 +131,7 @@ impl SharedPool {
 }
 
 /// SharedItemPool's debt (the held count is computed from the player's pieces, player.rs)
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ItemDebt { pub debt: Vec<(IId, i64)> } // insertion-ordered map base id → copies
 impl ItemDebt {
     pub fn get(&self, base: IId) -> i64 { self.debt.iter().find(|x| x.0 == base).map(|x| x.1).unwrap_or(0) }

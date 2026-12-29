@@ -32,11 +32,11 @@ pub const FIELD_R1: i32 = 12;
 pub const FIELD_C0: i32 = 2;
 pub const FIELD_C1: i32 = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind { Chess, Item, Token }
 impl Kind { pub fn as_str(&self) -> &'static str { match self { Kind::Chess => "chess", Kind::Item => "item", Kind::Token => "token" } } }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Dir { Up, Right, Down, Left }
 impl Dir {
     pub fn as_str(&self) -> &'static str { match self { Dir::Up => "UP", Dir::Right => "RIGHT", Dir::Down => "DOWN", Dir::Left => "LEFT" } }
@@ -57,7 +57,7 @@ pub type Key = (i32, i32);
 pub fn key_str(k: Key) -> String { format!("{},{}", k.0, k.1) }
 pub fn in_field(r: i32, c: i32) -> bool { r >= FIELD_R0 && r <= FIELD_R1 && c >= FIELD_C0 && c <= FIELD_C1 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
     pub uid: u32,
     pub kind: Kind,
@@ -126,20 +126,20 @@ pub struct Bounty {
     pub econ_pick: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BondState { pub count: f64, pub active: bool, pub tier: i64, pub layers: f64, pub harmony: f64 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RoundStats { pub refreshes: i64, pub buys: i64, pub sells: i64, pub spent: f64, pub gained_chess: i64, pub arts: i64, pub extra: Vec<(String, f64)> }
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub dmg_dealt: f64, pub kills: f64, pub leaks: f64, pub gold: f64, pub refreshes: i64, pub merges: i64, pub item_merges: i64, pub items_equipped: i64,
     pub boss_damage: f64, pub lp_lost: f64, pub buys: i64, pub sells: i64, pub perfect_rounds: i64, pub funds_gained: f64, pub healing: f64, pub perfect_streak: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CommandRecord { pub effect_id: String, pub current_cost: f64, pub used: i64, pub round: i64, pub ready_round: i64, pub total_used: i64 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Command { pub band_id: String, pub current_effect_id: Option<String>, pub records: Vec<CommandRecord>, pub swapped: bool }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +163,7 @@ impl Loc {
 pub type R = Result<(), &'static str>;
 
 /// The insertion-ordered board (a JS Map 'r,c' → piece)
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Board { pub v: Vec<(Key, Piece)> }
 impl Board {
     pub fn get(&self, k: Key) -> Option<&Piece> { self.v.iter().find(|x| x.0 == k).map(|x| &x.1) }
@@ -188,6 +188,8 @@ pub struct LiveView {
     pub projecting: bool,
     /// Random equipment is resolved by the reader, never by the simulator's seed.
     pub unknown_items: usize,
+    pub unknown_refresh: bool,
+    pub unknown_chess: bool,
     /// A bond reached a payout tier without an observed paid-through counter.
     pub unknown_payout: bool,
     /// the seat plays the right half of the leader field

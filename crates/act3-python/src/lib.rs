@@ -401,8 +401,28 @@ impl Act3Live {
     }
 }
 
+// Game owns an Rc field cache. Keep each session on its creating thread.
+#[pyclass(unsendable)]
+struct Act3Session {
+    sh: &'static Shared,
+    session: stronghold_rs::live::Session<'static>,
+}
+
+#[pymethods]
+impl Act3Session {
+    fn request(&mut self, request: &str) -> PyResult<String> {
+        let req = serde_json::from_str(request).map_err(bad)?;
+        self.session.request(self.sh, &req).map(|v| v.to_string()).map_err(PyRuntimeError::new_err)
+    }
+}
+
 #[pymethods]
 impl Act3Live {
+    fn session(&self, request: &str) -> PyResult<Act3Session> {
+        let req = serde_json::from_str(request).map_err(bad)?;
+        let session = stronghold_rs::live::Session::open(self.sh, &req).map_err(PyRuntimeError::new_err)?;
+        Ok(Act3Session { sh: self.sh, session })
+    }
     /// `mode`: the game mode, mode_single_* or mode_multi_*
     #[new]
     #[pyo3(signature = (mode=SOLO))]
