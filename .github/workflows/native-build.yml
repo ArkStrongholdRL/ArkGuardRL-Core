@@ -53,7 +53,7 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           repository: ArkStrongholdRL/ArkHarness-static
-          ref: 3df21c22862bfacb69387cdf3afd05f95f6d4f89
+          ref: 4c51b1fbfe3f9513f2b42d5b33ccc32c9aceb1b8
           path: static
           sparse-checkout: |
             alpha-ark
