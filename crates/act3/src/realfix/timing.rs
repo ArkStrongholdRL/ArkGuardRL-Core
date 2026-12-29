@@ -37,7 +37,7 @@ fn battle_tick_for(kind: &str, boss_step: bool, fixed: bool) -> f64 {
     }
 }
 
-/// The training import used 1.3 where the pinned V3_1_1 data uses 1.
+/// The training import used 1.3 where the pinned V3_1_1 and V3_1_2 data use 1.
 /// Replace only neutral speed. Custom multipliers and already adjusted tables
 /// must be left intact, including when boss rules come from a separate bundle.
 pub(crate) fn training_speed(d: &crate::data::Data, round: i64, table: f64) -> f64 {
@@ -48,7 +48,7 @@ pub(crate) fn training_speed(d: &crate::data::Data, round: i64, table: f64) -> f
 }
 
 fn training_speed_for(version: Option<&str>, mode: &str, round: i64, table: f64) -> f64 {
-    if version == Some("act3autochess@V3_1_1")
+    if matches!(version, Some("act3autochess@V3_1_1" | "act3autochess@V3_1_2"))
         && mode == "mode_single_20"
         && (3..=15).contains(&round)
         && table == 1.0
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(training_speed_for(v, "mode_multi_abyss", 3, 1.0), 1.0);
         assert_eq!(
             training_speed_for(Some("act3autochess@V3_1_2"), solo, 3, 1.0),
-            1.0
+            1.3
         );
         assert_eq!(training_speed_for(None, solo, 3, 1.0), 1.0);
     }

@@ -84,7 +84,7 @@ crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
     /// Restrict the Arcane rider to HP damage, excluding elemental gauge gain.
     ARCANEHP = 30 => "arcanehp";
     /// Solo waves and mid-fight summons (leaders included) under SH_ENEMY_BUFFS: no ×1.3 move speed from round 3 unless the round's real effect list holds 急行军.
-    /// SH_SOLO_MOVE=training instead preserves the V3_1_1 solo-20 training speed, independent of the base table.
+    /// SH_SOLO_MOVE=training instead keeps the solo-20 training speed on V3_1_1 and V3_1_2, independent of the base table.
     SOLOMOVE = 31 => "solomove";
     /// Use the normal ranged selector for 鸿雪, including her S2.
     SNOWTARGET = 32 => "snowtarget";
