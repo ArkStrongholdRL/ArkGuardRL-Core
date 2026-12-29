@@ -138,7 +138,7 @@ impl Drop for HardGuard {
     }
 }
 /// round r's SH_ENEMY_BUFFS effect list (the thread's ECON_GEN_LABEL_HARD table while a HardGuard lives), None when unset — for
-/// the battle side, which multiplies the effects' buffs from its own data (SH_REAL_FIXES=childexcl, sim/content/ekits.rs)
+/// the battle side, which multiplies the effects' buffs from its own data (SH_REAL_FIXES=childexcl, sim/content/enemies/helpers.rs)
 pub fn real_effect_list(r: i64) -> Option<&'static [String]> {
     Some(
         sched()?

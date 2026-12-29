@@ -4,7 +4,7 @@
 //!    edits them in JS reaches Rust by re-running gen_simdata; nothing to edit here.
 //! 2. Constants that are private to a JS module (not exported) — copied below with their source, to re-check by hand.
 //! 3. The per-id dispatch tables stay where they are, one function each: operator kits by kit key
-//!    (content/kits/mod.rs `kit_for`), enemy kits by enemy key (content/ekits.rs `kit_for`), token kits by token id
+//!    (content/kits/mod.rs `kit_for`), enemy kits by enemy key (content/enemies/registry.rs `kit_for`), token kits by token id
 //!    (content/tokens.rs `token_kit`), core / extra / add-on bonds by bond id (content/bonds.rs `install`), garrisons and
 //!    items by effect key (content/garrisons.rs, content/items.rs). Numbers inside them come from the data records.
 use crate::sim::Battle;

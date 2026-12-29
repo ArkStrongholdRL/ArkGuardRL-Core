@@ -8,6 +8,23 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+pub(super) mod archetypes;
+mod dot;
+mod element;
+mod fly;
+pub(super) mod helpers;
+mod invisible;
+mod leaders;
+mod orchestra;
+mod passengers;
+mod reflection;
+pub(super) mod registry;
+mod regulation;
+mod special;
+mod times;
+
+pub use registry::kit_for;
+
 /// an ability handler: (ctx, battle, enemy, ability) → true when it acted (dispatch's `any`)
 pub type AbFn = Rc<dyn Fn(&mut Ctx, &mut Battle, UId, &Rc<Ability>) -> bool>;
 pub type AbUnitFn = Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>)>;
@@ -225,10 +242,10 @@ pub fn install(b: &mut Battle) {
 fn on_spawn(b: &mut Battle, e: UId) {
     let d = b.units[e].def.enemy_rc();
     let has_kit = d.v.get("hasKit").and_then(|x| x.as_bool()).unwrap_or(false);
-    if !has_kit && !super::ekits::missing_import_flag(&b.units[e].def_id) && !super::ekits::real_has_kit(&b.units[e].def_id) { return; }
+    if !has_kit && !registry::missing_import_flag(&b.units[e].def_id) && !registry::real_has_kit(&b.units[e].def_id) { return; }
     let key = d.raw.get("effectRef").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or(b.units[e].def_id.clone());
     let ab = ab_of(b, e);
-    let list = super::ekits::kit_for(b, e, &key, &ab);
+    let list = kit_for(b, e, &key, &ab);
     attach(b, e, list);
 }
 fn on_tick(b: &mut Battle, dt: f64) {
@@ -251,7 +268,7 @@ fn on_tick(b: &mut Battle, dt: f64) {
             }
             if a.fire.is_some() && a.cd.is_some() {
                 let left = advance(a.getn("left"), dt); a.set("left", left.into());
-                if !a.atk && ready_now(left) && super::ekits::can_cast(b, e, a.sil) && match a.cond.clone() { None => true, Some(f) => f(b, e, a) } { cast_now(b, e, a); }
+                if !a.atk && ready_now(left) && helpers::can_cast(b, e, a.sil) && match a.cond.clone() { None => true, Some(f) => f(b, e, a) } { cast_now(b, e, a); }
             }
         }
         let own = ab.borrow().own_turn;
@@ -263,8 +280,6 @@ fn on_tick(b: &mut Battle, dt: f64) {
         }
     }
 }
-
-pub use super::ekits::kit_for;
 
 /// enemies.js castNow(b, e, a): the cooldown restarts (from the end of its clip), then it fires
 fn cast_now(b: &mut Battle, e: UId, a: &Rc<Ability>) {
@@ -286,7 +301,7 @@ pub fn attack_turn_skill(b: &mut Battle, e: UId, own_only: bool) -> Option<Rc<Ab
     let mut ready: Vec<Rc<Ability>> = vec![]; let mut top = f64::NEG_INFINITY;
     for a in list {
         if !a.atk || a.fire.is_none() || a.cd.is_none() || !ready_now(a.getn("left")) || (own_only && !a.own) { continue; }
-        if !super::ekits::can_cast(b, e, a.sil) { continue; }
+        if !helpers::can_cast(b, e, a.sil) { continue; }
         if let Some(f) = a.cond.clone() { if !f(b, e, &a) { continue; } }
         if a.pr > top { top = a.pr; ready = vec![a]; } else if a.pr == top { ready.push(a); }
     }
@@ -316,3 +331,6 @@ fn chalice_share(b: &mut Battle, c: &mut Ctx) {
         break;
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -20,15 +20,15 @@ crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
     BEAST = 3 => "beast";
     /// `shellzone`: 刺胄之弹's blast leaves its 3×3 zone for killed.duration s; every second (from the blast) each unit inside takes
     /// killed.value physical and a killed.stun stun (PRTS 爆炸模式), instead of one stun + DoT on the units there at the blast —
-    /// sim/content/bosses.rs
+    /// sim/content/bosses/helm.rs
     SHELLZONE = 4 => "shellzone";
     /// `summonexcl`: under SH_ENEMY_BUFFS a leader's mid-fight summons (刺胄之弹, 胄's drones, 余音) take the real buffs with their own
-    /// key's enemy_exclude (补给线 / 攻坚装备XXXVII / LIX's HP spare the shell and 余音), as the wave spawns do — waves/field.rs, bosses.rs
+    /// key's enemy_exclude (补给线 / 攻坚装备XXXVII / LIX's HP spare the shell and 余音), as the wave spawns do — waves/scale.rs, bosses.rs
     SUMMONEXCL = 5 => "summonexcl";
     /// `childexcl` (2026-12-18): under SH_ENEMY_BUFFS an enemy spawned by another (器物 children, splits: helpers.js
-    /// spawnChildren with the parent's mods) takes the real buffs with its own key's enemy_exclude, as the wave spawns do (waves/field.rs
+    /// spawnChildren with the parent's mods) takes the real buffs with its own key's enemy_exclude, as the wave spawns do (waves/scale.rs
     /// real_override), instead of the parent's HP / ATK multipliers. 补给线 VI and others spare the 器物 children: the replay of 18 real
-    /// rounds with such parents leaked 35–40 against 14 real, 12–17 with each child's own exclusions — sim/content/ekits.rs
+    /// rounds with such parents leaked 35–40 against 14 real, 12–17 with each child's own exclusions — sim/content/enemies/helpers.rs
     CHILDEXCL = 6 => "childexcl";
     /// Initial leader pool for n living seats is floor(single × (100 n + 1) / 100).
     POOLEXTRA = 7 => "poolextra";
@@ -39,7 +39,7 @@ crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
     /// the remake leaves out (hasKit false): every third attack is the skill (spCost 2, SP from attacks) — the horn's strikes one
     /// more ally within 1.5 of its target (「攻击2次后，下一次攻击额外攻击一个目标」, PRTS 劈音), the drummer's is an ATK ×1 arts blast
     /// on every ally within 2.0 (PRTS 重奏), and the drummer attacks within 1.5 when unblocked (PRTS; its client range is
-    /// undefined, read as 0); not while silenced — sim/content/ekits.rs horn / drummer / real_has_kit, gated in enemies.rs on_spawn
+    /// undefined, read as 0); not while silenced — sim/content/enemies/orchestra.rs horn / drummer and registry.rs real_has_kit, gated in enemies.rs on_spawn
     ORCHESTRA = 9 => "orchestra";
     /// Non-tutorial leader fields in the training engine take 20 simulation steps per game second.
     BOSSSTEP = 10 => "bossstep";
