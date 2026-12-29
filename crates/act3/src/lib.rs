@@ -37,20 +37,10 @@ pub mod fixes;
 pub mod realfix;
 pub mod livefix;
 
-// Historical sh_env commands and diagnostics.
 #[cfg(feature = "legacy-tools")]
 pub mod coop;
 #[cfg(feature = "legacy-tools")]
-pub mod fachain;
+pub mod legacy;
+// Preserve pre-refactor Rust imports for legacy-tools clients.
 #[cfg(feature = "legacy-tools")]
-pub mod genobj;
-#[cfg(feature = "legacy-tools")]
-pub mod layercap;
-#[cfg(feature = "legacy-tools")]
-pub mod serve;
-#[cfg(feature = "legacy-tools")]
-pub mod stake;
-#[cfg(feature = "legacy-tools")]
-pub mod theory;
-#[cfg(feature = "legacy-tools")]
-pub mod tprof;
+pub use legacy::{fachain, genobj, layercap, serve, stake, theory, tprof};
