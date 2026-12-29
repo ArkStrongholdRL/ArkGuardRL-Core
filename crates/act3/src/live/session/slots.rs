@@ -79,7 +79,7 @@ fn uid(v: &Value) -> Res<u32> {
 }
 
 /// Reserve every explicit identity before matching. Prefer the same cell, then
-/// a unique unclaimed copy among the cells covered by this observation.
+/// match a single unclaimed copy to a single unexplained observation.
 pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()> {
     let own = &req["state"]["self"];
     let base = own["uidBase"].as_u64().unwrap_or(0);
@@ -112,9 +112,10 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
         .chain(g.temp.iter().skip(TEMP_SIZE).flatten())
         .map(|p| (p.uid, p))
         .collect::<BTreeMap<_, _>>();
-    let mut missing = BTreeMap::new();
+    let mut unexplained = BTreeMap::new();
     for (loc, v) in &mut reads {
-        if v.is_null() || v.get("uid").is_some() {
+        let observed_uid = v["uid"].as_u64();
+        if v.is_null() || observed_uid.is_some_and(|id| g.find(id as u32).is_some()) {
             continue;
         }
         if text(v, "id").is_none() {
@@ -124,10 +125,10 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
             continue;
         }
         let card = kind_id(g.d, v)?;
-        if let Some(p) = at(g, *loc).filter(|p| (p.kind, p.id) == card && claimed.insert(p.uid)) {
+        if let Some(p) = at(g, *loc).filter(|p| observed_uid.is_none() && (p.kind, p.id) == card && claimed.insert(p.uid)) {
             v["uid"] = json!(p.uid);
         } else {
-            *missing.entry(v["id"].to_string()).or_insert(0) += 1;
+            *unexplained.entry(v["id"].to_string()).or_insert(0) += 1;
         }
     }
     let mut changes = Vec::new();
@@ -146,7 +147,7 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
             g.piece(uid(id)?).filter(|p| (p.kind, p.id) == card)
         } else {
             let mut matches = old.values().copied().filter(|p| (p.kind, p.id) == card && !claimed.contains(&p.uid));
-            let only = matches.next().filter(|_| matches.next().is_none() && missing[&v["id"].to_string()] == 1);
+            let only = matches.next().filter(|_| matches.next().is_none() && unexplained[&v["id"].to_string()] == 1);
             let id = only.map_or_else(
                 || {
                     high += 1;
