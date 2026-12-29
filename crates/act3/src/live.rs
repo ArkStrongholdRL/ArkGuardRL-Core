@@ -1,5 +1,5 @@
 //! One decision on a match that is being played elsewhere: the seat is rebuilt from what the screen shows, then goes through
-//! the same candidates and tokens as a simulated match. Session journals speculative actions between observations. The networks
+//! the same candidates and tokens as a simulated match. Live sessions advance a Game between observations. The networks
 //! are the caller's: `decision` gives what the economy net reads, and `layout` / `evaluate` take the placement as a function.
 //!
 //! A request is {"state", "phase": "econ" | "offer" | "card" | "diy", "stats": {steps, buys, sells, refreshes}, "frozen",

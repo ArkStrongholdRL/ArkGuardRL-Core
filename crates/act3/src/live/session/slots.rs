@@ -391,7 +391,7 @@ impl View {
 
 // Rebase only observations independent of the speculative suffix. Do not
 // copy a predicted card from a different slot into an earlier snapshot.
-impl Pending {
+impl Anchor<'_> {
     pub(super) fn retain_observations(
         &mut self,
         current: &View,
@@ -469,6 +469,9 @@ impl Pending {
         }
         saved.reconcile_overflow(&[]);
         if saved.normalize(&mut high).is_ok() {
+            if saved.state != self.before.state || saved.stats != self.before.stats {
+                self.game = None;
+            }
             self.before = saved;
             self.layout_needs = layout_needs;
         }

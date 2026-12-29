@@ -1,5 +1,7 @@
-//! One device match. Keep the observed ScreenState as the durable representation:
-//! absent fields survive checkpoints without becoming Game's simulation defaults.
+//! Live preparation. Game advances inputs; View is the device wire format.
+//! A batch has one trusted starting point. Pending inputs have no snapshots.
+mod batch;
+mod checkpoint;
 mod slots;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -10,8 +12,6 @@ struct View {
     stats: Value,
     needs: std::collections::BTreeMap<String, String>,
     // Identity hints survive split observations and checkpoints, never a location.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    identities: Vec<Value>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     slot_hints: std::collections::BTreeMap<String, Value>,
 }
@@ -20,13 +20,22 @@ struct View {
 struct Pending {
     seq: u64,
     action: Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Anchor<'d> {
+    #[serde(skip)]
+    game: Option<Game<'d>>,
     before: View,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     layout_needs: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Session {
+pub struct Session<'d> {
+    #[serde(skip)]
+    game: Option<Game<'d>>,
+    anchor: Option<Anchor<'d>>,
     schema: u32,
     version: String,
     mode: String,
@@ -99,25 +108,8 @@ fn complete_row(area: &str, row: &Value) -> bool {
 
 impl View {
     fn invalidate_layout(&mut self, areas: &BTreeSet<String>) {
-        // Read only the rollback baseline. A failed purchase may have allocated
-        // new items or changed the equipment of a surviving operator.
-        for &area in &AREAS {
-            if !areas.contains(area) {
-                continue;
-            }
-            for piece in list(&self.state["self"], area)
-                .iter()
-                .filter(|p| p["uid"].is_u64())
-            {
-                let mut identity = json!({});
-                for key in ["uid", "id", "items", "itemUids", "meta", "boughtRound"] {
-                    if let Some(value) = piece.get(key) {
-                        identity[key] = value.clone();
-                    }
-                }
-                self.identities.push(identity);
-            }
-            self.invalidate(area, "layout depended on rolled back input");
+        for area in areas {
+            self.invalidate(area, "observe layout after discarded prediction");
         }
     }
 
@@ -125,7 +117,6 @@ impl View {
         let Some(old) = AREAS
             .iter()
             .flat_map(|a| list(&self.state["self"], a))
-            .chain(&self.identities)
             .find(|p| p["uid"] == piece["uid"] && p["id"] == piece["id"])
         else {
             return;
@@ -285,69 +276,14 @@ impl View {
         }
     }
 
-    fn apply(&mut self, sh: &Shared, result: &Value) {
+    fn mask_unknown(&mut self, result: &Value) {
         let patch = &result["patch"];
-        let own = &mut self.state["self"];
-        for key in [
-            "hand",
-            "temp",
-            "board",
-            "funds",
-            "uidBase",
-            "bonds",
-            "command",
-            "tacticUpgrades",
-        ] {
-            if let Some(v) = patch.get(key) {
-                own[key] = v.clone();
-            }
-        }
-        let shop = &mut own["shop"];
-        for key in ["freeRefreshes", "level", "upgradePrice", "slots", "frozen"] {
-            if let Some(v) = patch.get(key) {
-                shop[key] = v.clone();
-            }
-        }
-        if let Some(n) = int(patch, "freeRefreshes") {
-            shop["refreshPrice"] = json!(if n > 0 {
-                0
-            } else {
-                sh.d.refresh_price() as i64
-            });
-        }
-        if let Some(i) = patch["soldSlot"].as_u64() {
-            shop["slots"][i as usize]["sold"] = json!(true);
-        }
-        let rewards = &patch["rewards"];
-        if flag(rewards, "consumed") {
-            shop["rewardOffer"] = Value::Null;
-            if let Some(q) = shop["rewardQueue"].as_array_mut().filter(|q| !q.is_empty()) {
-                q.remove(0);
-            }
-        } else if let Some(i) = patch["takenSlot"].as_u64().filter(|_| rewards.is_object()) {
-            shop["rewardOffer"]["slots"][i as usize]["sold"] = json!(true);
-            shop["rewardOffer"]["taken"] = rewards["taken"].clone();
-        }
-        for r in list(rewards, "added") {
-            if !shop["rewardQueue"].is_array() {
-                shop["rewardQueue"] = json!([]);
-            }
-            shop["rewardQueue"].as_array_mut().unwrap().push(r.clone());
-        }
-        if let Some(stats) = patch["stats"].as_object() {
-            for (k, v) in stats {
-                if self.stats.get(k).is_some_and(|x| !x.is_null()) {
-                    self.stats[k] = v.clone();
-                }
-            }
-            if let Some(n) = int(&self.stats, "steps") {
-                self.stats["steps"] = json!(n + 1);
-            }
-        }
         let reason = text(result, "reason").unwrap_or("unknown");
         for key in list(result, "observe").iter().filter_map(Value::as_str) {
             if key == "rewardOffer" {
-                if rewards.is_object() && self.state["self"]["shop"]["rewardOffer"].is_object() {
+                if patch["rewards"].is_object()
+                    && self.state["self"]["shop"]["rewardOffer"].is_object()
+                {
                     continue;
                 }
                 self.state["self"]["shop"]["rewardPending"] = json!(true);
@@ -381,8 +317,8 @@ impl View {
     }
 }
 
-impl Session {
-    pub fn open(sh: &Shared, req: &Value) -> Res<Self> {
+impl<'d> Session<'d> {
+    pub fn open(sh: &'d Shared, req: &Value) -> Res<Self> {
         let mut s = if let Some(save) = req.get("save") {
             serde_json::from_value::<Self>(save.clone()).map_err(|e| e.to_string())?
         } else {
@@ -410,7 +346,9 @@ impl Session {
                 state["self"]["uidBase"] = json!(0);
             }
             Self {
-                schema: 1,
+                schema: 2,
+                game: None,
+                anchor: None,
                 version: text(req, "version").unwrap_or("").into(),
                 mode: sh.d.mode_id.clone(),
                 seq: 0,
@@ -420,14 +358,14 @@ impl Session {
                     state,
                     stats,
                     needs: Default::default(),
-                    identities: Vec::new(),
                     slot_hints: Default::default(),
                 },
                 pending: vec![],
                 unprojected: None,
             }
         };
-        if s.schema != 1
+        if s.schema != 2
+            || s.anchor.is_some() != !s.pending.is_empty()
             || s.mode != sh.d.mode_id
             || s.version != transaction::VERSION
             || text(&sh.d.config["version"], "id") != Some(&s.version)
@@ -443,14 +381,23 @@ impl Session {
                 return Err("invalid pending sequence".into());
             }
             last = p.seq;
-            p.before.normalize(&mut s.high_water)?;
+        }
+        if let Some(anchor) = &mut s.anchor {
+            anchor.before.normalize(&mut s.high_water)?;
         }
         s.current.normalize(&mut s.high_water)?;
         s.validate(sh, &s.current)?;
+        if let Some(save) = req.get("save") {
+            let _guard = ViewGuard::new();
+            s.game = checkpoint::load(sh, &s.current, &save["engine"])?;
+            if let Some(anchor) = &mut s.anchor {
+                anchor.game = checkpoint::load(sh, &anchor.before, &save["anchor"]["engine"])?;
+            }
+        }
         Ok(s)
     }
 
-    fn validate(&self, sh: &Shared, v: &View) -> Res<()> {
+    fn validate(&self, sh: &'d Shared, v: &View) -> Res<()> {
         if text(&v.state["config"], "modeId").is_some_and(|m| m != self.mode)
             || !int(&v.state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
         {
@@ -459,14 +406,23 @@ impl Session {
         Ok(())
     }
 
-    pub fn request(&mut self, sh: &Shared, req: &Value) -> Res<Value> {
+    pub fn request(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
         match text(req, "method") {
-            Some("save") => serde_json::to_value(&*self).map_err(|e| e.to_string()),
+            Some("save") => {
+                let mut save = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
+                if let Some(game) = &self.game {
+                    save["engine"] = checkpoint::save(game);
+                }
+                if let Some(game) = self.anchor.as_ref().and_then(|a| a.game.as_ref()) {
+                    save["anchor"]["engine"] = checkpoint::save(game);
+                }
+                Ok(save)
+            }
             Some("view") => {
                 let areas: Vec<_> = AREAS
                     .into_iter()
                     .filter(|k| {
-                        self.pending.iter().any(|p| {
+                        self.anchor.as_ref().is_some_and(|p| {
                             p.layout_needs.contains(*k)
                                 || p.before.state["self"][*k] != self.current.state["self"][*k]
                         })
@@ -499,7 +455,7 @@ impl Session {
         }
     }
 
-    fn issue(&mut self, sh: &Shared, req: &Value) -> Res<Value> {
+    fn issue(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
         let seq = req["seq"].as_u64().ok_or("missing sequence")?;
         if seq == 0 {
             return Err("sequences start at one".into());
@@ -531,8 +487,9 @@ impl Session {
                 json!({"status":"partial","applied":false,"observe":missing,"reason":"missing input"}),
             );
         }
-        let input = json!({"state":self.current.state,"stats":self.current.stats,"version":self.version,"action":a});
-        let mut result = match transaction::simulate(sh, &input, true) {
+        let _view = ViewGuard::new();
+        let mut candidate = self.game.clone();
+        let (mut result, mut next) = match Self::advance(sh, &self.current, &mut candidate, a) {
             Ok(r) => r,
             Err(reason) => return Ok(json!({"status":"rejected","applied":false,"reason":reason})),
         };
@@ -547,23 +504,12 @@ impl Session {
             result["patch"] = json!({});
             return Ok(result);
         }
-        let mut next = self.current.clone();
-        next.apply(sh, &result);
-        if op == "upgrade" {
-            next.remap_expanded_shelf(list(&self.current.state["self"]["shop"], "slots").len());
-        }
         if op == "gain" {
-            // The grant has already happened on the frame supplying the
-            // balance. No device input or additional spending took place.
-            next.state["self"]["funds"] = self.current.state["self"]["funds"].clone();
             result["patch"]
                 .as_object_mut()
                 .unwrap()
                 .remove("fundsDelta");
             result["patch"].as_object_mut().unwrap().remove("funds");
-            if let Some(n) = self.current.stats.get("steps") {
-                next.stats["steps"] = n.clone();
-            }
         }
         let mut high = self.high_water;
         if let Some(uid) = result["allocatedThrough"].as_u64() {
@@ -571,13 +517,19 @@ impl Session {
         }
         next.normalize(&mut high)?;
         self.high_water = high;
-        let before = std::mem::replace(&mut self.current, next);
+        let original = std::mem::replace(&mut self.game, candidate);
+        let previous = std::mem::replace(&mut self.current, next);
         if op != "gain" {
+            if self.anchor.is_none() {
+                self.anchor = Some(Anchor {
+                    before: previous,
+                    game: original,
+                    layout_needs: BTreeSet::new(),
+                });
+            }
             self.pending.push(Pending {
                 seq,
                 action: a.clone(),
-                before,
-                layout_needs: BTreeSet::new(),
             });
         }
         self.seq = seq;
@@ -586,7 +538,36 @@ impl Session {
         Ok(result)
     }
 
-    fn observe(&mut self, sh: &Shared, req: &Value) -> Res<Value> {
+    fn advance(
+        sh: &'d Shared,
+        view: &View,
+        game: &mut Option<Game<'d>>,
+        action: &Value,
+    ) -> Res<(Value, View)> {
+        let op = text(action, "op").ok_or("missing action")?;
+        let req = json!({"state":view.state,"stats":view.stats,"action":action,"version":transaction::VERSION});
+        if game.is_none() {
+            *game = Some(transaction::import(sh, &req)?);
+        }
+        let g = game.as_mut().unwrap();
+        let (result, observable) = transaction::run(sh, &req, Some(g))?;
+        let mut next = view.clone();
+        if result["patch"].as_object().is_some_and(|m| !m.is_empty()) {
+            if !observable {
+                // A drawn result cannot be trusted, including its side effects.
+                *game = None;
+            } else {
+                transaction::export(g, &mut next.state, &mut next.stats, op);
+            }
+            if op == "upgrade" {
+                next.remap_expanded_shelf(list(&view.state["self"]["shop"], "slots").len());
+            }
+            next.mask_unknown(&result);
+        }
+        Ok((result, next))
+    }
+
+    fn observe(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
         let frame = req["frame"].as_u64().ok_or("missing frame")?;
         if frame <= self.frame {
             return Ok(json!({"status":"duplicate"}));
@@ -667,70 +648,7 @@ impl Session {
                 json!({"seq":seq,"field":"action","action":self.pending[i].action}),
             ));
         } else if round == old_round {
-            let keys = [
-                "funds",
-                "level",
-                "frozen",
-                "freeRefreshes",
-                "upgradePrice",
-                "slots",
-                "hand",
-                "temp",
-                "board",
-                "rewardOffer",
-            ];
-            let fields = keys.into_iter().filter_map(|key| {
-                if flag(req, "layout") && AREAS.contains(&key) {
-                    return None;
-                }
-                let field = path(key);
-                let actual = delta.pointer(&field)?;
-                Some((key, field, actual))
-            });
-            let sparse = reads
-                .iter()
-                .map(|read| ("cell", read.path.clone(), &read.value, Some(read)));
-            for (key, field, actual, read) in fields.map(|(k, p, v)| (k, p, v, None)).chain(sparse)
-            {
-                if self.current.needs.contains_key(&field) {
-                    continue;
-                }
-                let Some(expected) = self.current.observed_field(&field, read) else {
-                    continue;
-                };
-                if actual.is_null() && !matches!(key, "rewardOffer" | "cell") {
-                    continue;
-                }
-                if self.current.matches_observation(key, expected, actual) {
-                    continue;
-                }
-                // An observed prefix identifies the first unreflected input.
-                // Otherwise report the earliest pending writer of this field.
-                let mut first = None;
-                for (i, p) in self.pending.iter().enumerate().skip(confirmed) {
-                    let before = p.before.observed_field(&field, read);
-                    let after = self
-                        .pending
-                        .get(i + 1)
-                        .map_or(&self.current, |x| &x.before)
-                        .observed_field(&field, read);
-                    if before != after {
-                        first.get_or_insert(i);
-                        if before.is_some_and(|v| p.before.matches_observation(key, v, actual)) {
-                            first = Some(i);
-                            break;
-                        }
-                    }
-                }
-                if let Some(i) = first {
-                    if conflict.as_ref().is_none_or(|(j, _)| i < *j) {
-                        conflict = Some((
-                            i,
-                            json!({"seq":self.pending[i].seq,"action":self.pending[i].action,"field":field,"expected":expected,"actual":actual}),
-                        ));
-                    }
-                }
-            }
+            conflict = self.divergence(sh, confirmed, delta, &reads, flag(req, "layout"));
         }
         // A known miss identifies the rejected suffix, not a receipt for
         // earlier inputs. At a round boundary also discard the unknown prefix.
@@ -740,11 +658,13 @@ impl Session {
             .iter()
             .map(|p| p.seq)
             .collect();
-        let rollback = self.pending.get(rollback_from);
-        let mut next = rollback.map_or(&self.current, |p| &p.before).clone();
-        if let Some(p) = rollback {
-            next.invalidate_layout(&p.layout_needs);
-        }
+        let mut next = if rollback_from < self.pending.len() {
+            let mut v = self.replay(sh, rollback_from);
+            v.invalidate_layout(&self.anchor.as_ref().unwrap().layout_needs);
+            v
+        } else {
+            self.current.clone()
+        };
         if round > old_round {
             next.stats
                 .as_object_mut()
@@ -962,62 +882,54 @@ impl Session {
         });
         next.slot_hints
             .retain(|key, _| next.needs.contains_key(key));
-        if !AREAS.iter().any(|a| next.needs.contains_key(&path(a))) {
-            next.identities.clear();
-        }
         let removed: Vec<_> = self.pending[rejected_from..]
             .iter()
             .map(|p| p.seq)
             .collect();
-        self.pending.truncate(rollback_from);
-        self.pending.drain(..confirmed);
-        if flag(req, "confirm") || round > old_round {
-            self.pending.clear();
-        }
-        if !flag(req, "layout") {
-            for p in &mut self.pending {
-                p.retain_observations(&self.current, &next, &reads, &observed_state);
+        let keep = !flag(req, "confirm") && round == old_round && confirmed < rollback_from;
+        let prefix = if keep && confirmed > 0 {
+            Some(self.replay(sh, confirmed))
+        } else {
+            None
+        };
+        if keep {
+            self.pending.truncate(rollback_from);
+            self.pending.drain(..confirmed);
+            let anchor = self.anchor.as_mut().unwrap();
+            if let Some(v) = prefix {
+                anchor.game = None;
+                anchor.before = v;
             }
-        }
-        if flag(req, "layout") && !self.pending.is_empty() {
-            // A layout is real, but does not confirm a purchase. Carry the
-            // move into each rollback point only if its source and destination
-            // rows were unchanged. Never install just one side of a move.
-            let own = &self.current.state["self"];
-            let changed: Vec<_> = AREAS
-                .into_iter()
-                .filter(|k| own[*k] != next.state["self"][*k])
-                .collect();
-            for p in &mut self.pending {
-                let saved = &mut p.before.state["self"];
-                if changed
-                    .iter()
-                    .all(|&k| saved[k] == own[k] && !p.layout_needs.contains(k))
-                {
-                    for &k in &changed {
-                        saved[k] = next.state["self"][k].clone();
+            if flag(req, "layout") {
+                anchor.game = None;
+                let changed: Vec<_> = AREAS
+                    .into_iter()
+                    .filter(|a| self.current.state["self"][*a] != next.state["self"][*a])
+                    .collect();
+                if changed.iter().all(|a| {
+                    anchor.before.state["self"][*a] == self.current.state["self"][*a]
+                        && !anchor.layout_needs.contains(*a)
+                }) {
+                    for area in changed {
+                        anchor.before.state["self"][area] = next.state["self"][area].clone();
                     }
                 } else {
-                    // A completed equipment swap can replace an item with
-                    // another copy of the same kind. Never resurrect the old
-                    // UID when the rollback later needs a fresh layout.
-                    for area in AREAS {
-                        for old in saved[area].as_array_mut().into_iter().flatten() {
-                            if !old["uid"].is_u64() || old.get("itemUids").is_none() {
-                                continue;
-                            }
-                            let current = AREAS
-                                .iter()
-                                .flat_map(|a| list(&next.state["self"], a))
-                                .find(|v| v["uid"] == old["uid"] && v["id"] == old["id"]);
-                            if current.is_some_and(|v| v["itemUids"] != old["itemUids"]) {
-                                old.as_object_mut().unwrap().remove("itemUids");
-                            }
-                        }
-                    }
-                    p.layout_needs.extend(changed.iter().map(|&k| k.to_owned()));
+                    anchor
+                        .layout_needs
+                        .extend(changed.into_iter().map(str::to_owned));
                 }
+            } else {
+                anchor.retain_observations(&self.current, &next, &reads, &observed_state);
             }
+        } else {
+            self.pending.clear();
+            self.anchor = None;
+        }
+        if self.current.state != next.state
+            || self.current.stats != next.stats
+            || conflict.is_some()
+        {
+            self.game = None;
         }
         if let Some(seq) = settled {
             self.seq = seq;

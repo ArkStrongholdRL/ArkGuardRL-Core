@@ -120,7 +120,7 @@ AFTER=/path/to/candidate/bin/python
 
 ## 实局连续推演
 
-每局通过同一个 `LiveEngine` 创建独立 Rust 会话。会话持有 ScreenState、计数和待确认动作，每次从工作状态构造临时规则对象。模型和布阵继续使用这台引擎，无需加载训练环境。设备输入和识别仍由 Harness 负责。
+每局通过同一个 `LiveEngine` 创建独立 Rust 会话。连续动作由同一个 Game 推进，资金、合成、持仓和计数由引擎计算。ScreenState 供设备观测和模型读取。实测值改变状态或出现不可预测的抽取时，会话丢弃失效的预测，下一次推演从校准后的视图构造 Game。模型和布阵继续使用这台引擎，无需加载训练环境。设备输入和识别仍由 Harness 负责。
 
 ```python
 session = engine.session(screen, version="act3autochess@V3_1_2", opening=True)
@@ -140,10 +140,11 @@ if result.get("applied"):
 - 仅开局第一笔输入前设置 `opening=True`，初始化 UID 分配进度和计数。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。缺失的历史不会写成零，`stats.gold` 为累计花费。正刷新价可确定免费次数为零，零价不能确定剩余次数。
 - `buy`、`sell`、`reward` 沿用单笔格式。装备触发的领奖传 `sourceItemUid`。「信标」还会销毁目标干员，需同时传入该干员的 `consumeUid`。已识别的赠送用 `op="gain"` 和 `grants=[{"kind":"item","id":item_id,"slot":4}]` 应用一次，合成由 Core 处理，不计设备动作。另有 `refresh`、`freeze`（切换）、`upgrade`，刷新和升级可传整数报价。序号从 1 递增，只有 `applied=True` 消耗序号。重复序号返回 `duplicate`。未应用时先看 `reason` 和 `observe`，若设备已经执行，用后续实测状态重建，不得重发输入或把旧状态当成已校准。
 - `partial` 可能已应用。只读取 `view()` 的当前值，禁止再叠加 patch。`needs` 用 JSON Pointer 标明不可依赖的字段或槽位。刷新后新商品待观察。单装备商店扩一格时按原卡屏幕坐标映射动作索引，保留未读格标记，`rewardQueue` 记录已推演出的奖励，`rewardOffer` 由实际展示补入。出现单格赠装时可用 `session.observe(frame, {"self": {"uidBase": high}}, rack={4: item})` 只补装备格和分配进度。推理前检查所需字段，未知区域不能按空格解释。
-- 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。动作前可补入点击帧实际读到的字段，不能把缓存的模型输入整份写回。若看到冲突，会话撤回首个相关动作及后续预测，再合入实测值。奖励弹窗遮挡的付费槽位和冻结状态不参与校准。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
+- 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。动作前可补入点击帧实际读到的字段，不能把缓存的模型输入整份写回。若看到冲突，会话从批次起点用引擎查找符合读数的动作前缀，丢弃后续预测，再合入实测值。若没有符合读数的前缀，只保留明确确认的部分。奖励弹窗遮挡的付费槽位和冻结状态不参与校准。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
 - 进入下一回合前需结清待确认动作。传 `{"match": {"round": n}, "self": ...}`，明确处于紧邻回合开始时加 `round_start=True` 重置回合计数。跨回合保留已确认的持仓、累计花费和技能计数。未传确认时，指定漏点及其后续动作列入 `rolledBack`，此前仍待确认的动作列入 `unconfirmed`，两组预测均撤回。结算收入、商店与外部部署结果通过观察更新。
 - `sync_layout` 同步已执行的布阵，不确认待处理交易。回滚时保留与交易无关的移动。若移动涉及交易改变的区域，按 `needs` 重读相关区域。只有 `observe` 提交的实测整行才能解除该行的重读要求。回滚前已确认的装备 UID 仅在干员 UID、干员 ID 和装备列表均一致时沿用，不恢复原位置。
-- `save()` 返回可 JSON 序列化的 schema 1 存档，包含模式、数据版本、当前视图、序号、帧号、UID 上界和未确认动作的前态。仅恢复同模式、同版本、同 schema 的可信存档。每局独立保存，加载不重放输入。
+- `save()` 返回可 JSON 序列化的 schema 2 存档，包含模式、数据版本、当前视图、引擎状态、序号、帧号和 UID 上界。每批只保留一个可信起点，待确认动作只保存序号和参数。加载不重发设备输入。仅恢复同模式、同版本的可信 schema 2 存档。旧存档需重新观测后接管。
+- Python 会话由创建它的线程使用。跨线程交接时，在原线程调用 `save()`，在目标线程调用 `restore_session()`。
 
 ### 局部校准与回滚
 

@@ -29,6 +29,35 @@ class SessionTest(unittest.TestCase):
     def start(self, st=None):
         return self.engine.session(st or state(), version=VERSION, opening=True)
 
+    def test_single_batch_checkpoint(self):
+        s = self.start()
+        for i in range(2):
+            self.assertTrue(s.issue(i + 1, dict(BUY, slot=i))['applied'])
+        saved = json.loads(json.dumps(s.save()))
+        self.assertEqual(saved['schema'], 2)
+        self.assertEqual(saved['engine']['stats']['buys'], 2)
+        self.assertIsNotNone(saved['anchor'])
+        self.assertEqual(saved['pending'], [dict(seq=i + 1, action=dict(BUY, slot=i)) for i in range(2)])
+        restored = self.engine.restore_session(saved)
+        self.assertEqual(restored.issue(3, dict(BUY, slot=2)), s.issue(3, dict(BUY, slot=2)))
+        self.assertEqual(restored.view(), s.view())
+        restored.observe(1, {}, confirm=True)
+        self.assertIsNone(restored.save()['anchor'])
+        self.assertFalse(restored.save()['pending'])
+        with self.assertRaises(RuntimeError):
+            self.engine.restore_session(dict(saved, schema=1))
+
+    def test_confirmed_prefix_survives_restart(self):
+        s = self.start()
+        s.issue(1, BUY)
+        s.issue(2, dict(BUY, slot=1))
+        s.observe(1, {}, confirm_through=1)
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.observe(2, {}, missed=2)['rolledBack'], [2])
+        self.assertEqual(s.view()['stats']['buys'], 1)
+        self.assertEqual(s.view()['state']['self']['funds'], 8)
+        self.assertEqual(s.issue(3, dict(BUY, slot=1))['patch']['hand'][8]['uid'], 3)
+
     def test_checkpoint_miss_and_retry(self):
         s = self.start()
         self.assertEqual(s.issue(1, BUY)['status'], 'exact')

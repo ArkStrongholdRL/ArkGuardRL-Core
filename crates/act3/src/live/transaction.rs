@@ -1,4 +1,5 @@
-//! Project one observed target on an isolated seat. Never publish a sampled inventory.
+//! One action path for the standalone API and live Game. Screen observations
+//! enter at import. The compatibility patch is output only.
 use super::*;
 
 pub(super) const VERSION: &str = "act3autochess@V3_1_2";
@@ -111,22 +112,7 @@ fn restore_ids(g: &mut Game, own: &Value, shop_action: bool) -> Res<()> {
     Ok(())
 }
 
-fn restore_counters(g: &mut Game, stats: &Value, op: &str, target: &Value) -> Res<Option<Value>> {
-    if let Some(extra) = stats["extra"].as_object() {
-        for (key, value) in extra {
-            let n = value
-                .as_f64()
-                .filter(|n| *n >= 0.)
-                .ok_or("invalid round counter")?;
-            g.rc.extra.retain(|(k, _)| k != key);
-            g.rc.extra.push((key.clone(), n));
-        }
-    }
-    if let Some(counters) = stats["counters"].as_object() {
-        for (key, value) in counters {
-            g.set_counter(key, value.as_f64().ok_or("invalid counter")?);
-        }
-    }
+fn check_counters(g: &Game, stats: &Value, op: &str, target: &Value) -> Res<Option<Value>> {
     // A zero counter must be supplied explicitly by a caller starting a
     // fresh round/game. Missing history is not evidence of a first purchase.
     let buffs = g
@@ -210,6 +196,7 @@ fn describe(
     op: &str,
     slot: usize,
     shop_changed: bool,
+    merges: (i64, i64),
 ) -> Res<Value> {
     let mut patch = holdings(g);
     patch
@@ -234,10 +221,8 @@ fn describe(
     if g.live.unwrap().unknown_items == 0 {
         patch["uidBase"] = json!(g.uid_seq);
     }
-    patch["merges"] = json!({"chess":g.stats.merges,"item":g.stats.item_merges});
-    let extra: std::collections::BTreeMap<_, _> = g.rc.extra.iter().cloned().collect();
-    patch["stats"] = json!({"buys":g.rc.buys,"sells":g.rc.sells,"spent":g.rc.spent as i64,
-        "gainedChess":g.rc.gained_chess,"refreshes":g.rc.refreshes,"arts":g.rc.arts,"extra":extra,"counters":g.counters});
+    patch["merges"] = json!({"chess":g.stats.merges-merges.0,"item":g.stats.item_merges-merges.1});
+    patch["stats"] = counters(g);
     for key in ["extra", "counters"] {
         if !stats[key].is_object() {
             patch["stats"].as_object_mut().unwrap().remove(key);
@@ -266,7 +251,7 @@ fn describe(
         }
     }
     let mut result = json!({});
-    if g.stats.merges > 0 {
+    if g.stats.merges > merges.0 {
         // Different clients can keep different tiles. Never expose a guessed
         // destination, including a guessed facing or owner for a summon.
         let tiles: Vec<_> = list(&before, "board")
@@ -340,12 +325,199 @@ fn describe(
     Ok(result)
 }
 
-fn project(sh: &Shared, req: &Value) -> Res<Value> {
-    simulate(sh, req, false)
+fn tactics(g: &Game) -> Value {
+    let mut result = json!({});
+    for (kind, key) in TACTICS {
+        if let Some(n) = g
+            .effects
+            .iter()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(key))
+            .and_then(|e| e.get("counter")?.as_f64())
+        {
+            result[kind] = json!(n as i64);
+        }
+    }
+    result
 }
 
-pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
+fn bonds(g: &Game) -> Value {
+    let bonds: Vec<_> = g
+        .bonds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let v = b.as_ref()?;
+            Some(
+                json!({"bondId":g.d.bond(i as u8).id,"count":v.count,"layers":v.layers,
+                    "tier":v.tier,"active":v.active}),
+            )
+        })
+        .collect();
+    json!(bonds)
+}
+
+fn shelf(g: &Game) -> Vec<Value> {
+    g.shop
+        .slots
+        .iter()
+        .map(|s| {
+            let Some(x) = s.as_ref() else {
+                return Value::Null;
+            };
+            let id = if x.kind == Kind::Chess {
+                &g.d.ch(x.id).id
+            } else {
+                &g.d.it(x.id).id
+            };
+            json!({"kind":x.kind.as_str(),"id":id,"price":x.base_price as i64,
+                        "sold":x.sold,"frozen":x.frozen})
+        })
+        .collect()
+}
+
+/// Render the engine into the device schema. Unread fields stay absent.
+/// Do not export synthetic attachment IDs or results of hidden draws.
+pub(super) fn export(g: &Game, state: &mut Value, stats: &mut Value, op: &str) {
+    let own = &mut state["self"];
+    own["funds"] = json!(g.funds as i64);
+    if own["uidBase"].is_u64() {
+        own["uidBase"] = json!(g.uid_seq);
+    }
+    let rows = holdings(g);
+    for key in ["hand", "board", "temp"] {
+        if list(own, key)
+            .iter()
+            .all(|p| list(p, "items").len() == list(p, "itemUids").len())
+        {
+            own[key] = rows[key].clone();
+        }
+    }
+    own["bonds"] = bonds(g);
+    if own["tacticUpgrades"].is_object() {
+        own["tacticUpgrades"] = tactics(g);
+    }
+    if let Some(effect) = g
+        .command
+        .as_ref()
+        .and_then(|c| c.current_effect_id.as_deref())
+    {
+        if text(&own["command"], "effectId") != Some(effect) {
+            own["command"] = json!({"effectId":effect});
+        }
+    }
+    let shop = &mut own["shop"];
+    shop["level"] = json!(g.shop.level);
+    if shop["frozen"].is_boolean() || op == "refresh" {
+        shop["frozen"] = json!(g.shop.frozen);
+    }
+    if shop["upgradePrice"].is_number() || op == "upgrade" {
+        shop["upgradePrice"] = json!(g.shop.upgrade_price as i64);
+    }
+    shop["freeRefreshes"] = json!(g.shop.free_refreshes);
+    shop["refreshPrice"] = json!(if g.shop.free_refreshes > 0 {
+        0
+    } else {
+        g.d.refresh_price() as i64
+    });
+    if shop["slots"].is_array() {
+        shop["slots"] = Value::Array(shelf(g));
+    }
+    let mut offers = g.offers.iter().peekable();
+    if op == "reward" {
+        if let Some(live) = offers.next_if(|o| o.source == "live") {
+            let offer = &mut shop["rewardOffer"];
+            offer["taken"] = json!(live.taken);
+            for (i, slot) in live.slots.iter().enumerate() {
+                if slot.sold && offer["slots"][i].is_object() {
+                    offer["slots"][i]["sold"] = json!(true);
+                }
+            }
+        } else {
+            shop["rewardOffer"] = Value::Null;
+            if let Some(q) = shop["rewardQueue"].as_array_mut().filter(|v| !v.is_empty()) {
+                q.remove(0);
+            }
+        }
+    }
+    for offer in offers {
+        if !shop["rewardQueue"].is_array() {
+            shop["rewardQueue"] = json!([]);
+        }
+        shop["rewardQueue"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":offer.source,"tier":offer.tier,"picks":offer.picks}));
+    }
+    let mut values = counters(g);
+    values["gold"] = json!(g.stats.gold as i64);
+    for (key, value) in stats.as_object_mut().unwrap() {
+        if !value.is_null() && values.get(key).is_some() {
+            *value = values[key].clone();
+        }
+    }
+    if op != "gain" {
+        if let Some(step) = int(stats, "steps") {
+            stats["steps"] = json!(step + 1);
+        }
+    }
+}
+
+fn counters(g: &Game) -> Value {
+    let extra: std::collections::BTreeMap<_, _> = g.rc.extra.iter().cloned().collect();
+    json!({"buys":g.rc.buys,"sells":g.rc.sells,"spent":g.rc.spent as i64,
+        "gainedChess":g.rc.gained_chess,"refreshes":g.rc.refreshes,"arts":g.rc.arts,"extra":extra,"counters":g.counters})
+}
+
+fn restore_counters(g: &mut Game, stats: &Value) -> Res<()> {
+    if let Some(extra) = stats["extra"].as_object() {
+        for (key, value) in extra {
+            let n = value
+                .as_f64()
+                .filter(|n| *n >= 0.)
+                .ok_or("invalid round counter")?;
+            g.rc.extra.retain(|(k, _)| k != key);
+            g.rc.extra.push((key.clone(), n));
+        }
+    }
+    if let Some(counters) = stats["counters"].as_object() {
+        for (key, value) in counters {
+            g.set_counter(key, value.as_f64().ok_or("invalid counter")?);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn import<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> {
+    let (mut game, _) = seat(sh, req)?;
+    let g = &mut game;
+    let own = &req["state"]["self"];
+    let stats = &req["stats"];
+    restore_ids(g, own, true)?;
+    restore_counters(g, stats)?;
+    g.stats.gold = num(stats, "gold").unwrap_or(0.);
+    for (kind, key) in TACTICS {
+        if let Some(n) = int(&own["tacticUpgrades"], kind).filter(|n| *n > 0) {
+            let effect = json!({"id":key,"key":key,"battle":false,"counter":n});
+            g.add_effect(effect.as_object().unwrap().clone());
+        }
+    }
+    Ok(game)
+}
+
+fn project(sh: &Shared, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
+    run(sh, req, None).map(|(receipt, _)| receipt)
+}
+
+/// The caller owns the candidate and publishes it only after successful
+/// validation. A rejection or an unobservable draw cannot mutate the seat.
+pub(super) fn run<'d>(
+    sh: &'d Shared,
+    req: &Value,
+    candidate: Option<&mut Game<'d>>,
+) -> Res<(Value, bool)> {
+    let unavailable = |receipt| Ok((receipt, false));
+    let session = candidate.is_some();
     let state = &req["state"];
     let own = &state["self"];
     let shop = &own["shop"];
@@ -380,7 +552,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         || list(own, "temp").len() < TEMP_SIZE
         || !own["board"].is_array()
     {
-        return Ok(uncertain(
+        return unavailable(uncertain(
             "incomplete seat",
             &["hand", "temp", "board", "shop", "funds"],
         ));
@@ -432,24 +604,41 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
                     || (!shop_action && list(p, "items").len() != list(p, "itemUids").len()))
         })
     {
-        return Ok(uncertain(
+        return unavailable(uncertain(
             "missing piece or equipment identity",
             &["hand", "temp", "board"],
         ));
     }
     // seat validates the mode-legal identity and restores the current command.
     // Full-chain compatibility is required only for opening a simulation.
-    let (mut g, _) = seat(sh, req)?;
+    let mut standalone;
+    let g = if let Some(game) = candidate {
+        if let Some(st) = game.diy.as_deref() {
+            crate::diy::restore_view(st);
+        }
+        game
+    } else {
+        standalone = seat(sh, req)?.0;
+        restore_ids(&mut standalone, own, false)?;
+        restore_counters(&mut standalone, &req["stats"])?;
+        &mut standalone
+    };
     if let Err(reason) = g.validate_trade_buffs() {
-        return Ok(uncertain(
+        return unavailable(uncertain(
             &reason,
             &["hand", "temp", "board", "shop", "funds"],
         ));
     }
-    g.live.as_mut().unwrap().projecting = true;
-    restore_ids(&mut g, own, shop_action)?;
+    let live = g.live.unwrap();
+    g.live = Some(LiveView {
+        projecting: true,
+        right_half: live.right_half,
+        enemy_scale: live.enemy_scale,
+        enemy_attack: live.enemy_attack,
+        ..Default::default()
+    });
     if g.bond_choice.as_ref().is_some_and(|v| v.1.is_none()) {
-        return Ok(uncertain("bond choice unresolved", &["bonds"]));
+        return unavailable(uncertain("bond choice unresolved", &["bonds"]));
     }
     let stats = &req["stats"];
     if session
@@ -458,23 +647,18 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         && num(stats, "gold").is_none()
         && matches!(op, "buy" | "upgrade" | "refresh")
     {
-        return Ok(uncertain("missing cumulative spend", &["stats.gold"]));
+        return unavailable(uncertain("missing cumulative spend", &["stats.gold"]));
     }
-    if let Some(partial) = restore_counters(&mut g, stats, op, target)? {
-        return Ok(partial);
+    if let Some(partial) = check_counters(g, stats, op, target)? {
+        return unavailable(partial);
     }
-    if session {
-        g.stats.gold = num(stats, "gold").unwrap_or(0.);
-        for (kind, key) in TACTICS {
-            if let Some(n) = int(&own["tacticUpgrades"], kind).filter(|n| *n > 0) {
-                let effect = json!({"id":key,"key":key,"battle":false,"counter":n});
-                g.add_effect(effect.as_object().unwrap().clone());
-            }
-        }
-    }
-    let before = holdings(&g);
+    // The dialog is external. It supplies the next offer, including
+    // remaining picks. Only newly generated offers belong in this receipt.
+    g.offers.clear();
+    let merges = (g.stats.merges, g.stats.item_merges);
+    let before = holdings(g);
     let funds = g.funds;
-    let rng = streams(&g);
+    let rng = streams(g);
     // soldSlot already describes the ordinary purchase. Detect every other
     // change, including a forced swap that needs no random draw.
     let old_layout = g.shop.layout;
@@ -605,10 +789,13 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     }
     // A trade can unlock a different command.
     if let Err(reason) = g.validate_trade_buffs() {
-        return Ok(uncertain(
+        return unavailable(uncertain(
             &reason,
             &["hand", "temp", "board", "shop", "funds"],
         ));
+    }
+    if gain {
+        g.funds = funds;
     }
     if g.live.unwrap().unknown_chess {
         let mut result = uncertain(
@@ -632,11 +819,11 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         } else {
             json!({"frozen":false,"refreshCost": if int(shop,"freeRefreshes").unwrap_or(0)>0 {0} else {g.d.refresh_price() as i64}})
         };
-        return Ok(result);
+        return unavailable(result);
     }
-    if streams(&g) != rng {
+    if streams(g) != rng {
         if gain {
-            return Ok(uncertain(
+            return unavailable(uncertain(
                 "unresolved grant effects",
                 &["hand", "temp", "board"],
             ));
@@ -674,23 +861,23 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         if op == "reward" {
             result["patch"]["takenSlot"] = json!(slot);
         }
-        return Ok(result);
+        return unavailable(result);
     }
     if shop_action
-        && before != holdings(&g)
+        && before != holdings(g)
         && ["hand", "board", "temp"]
             .iter()
             .flat_map(|k| list(own, k))
             .any(|p| list(p, "items").len() != list(p, "itemUids").len())
     {
-        return Ok(uncertain(
+        return unavailable(uncertain(
             "equipment identity needed by shop effect",
             &["hand", "board", "temp"],
         ));
     }
     let allocated = g.uid_seq;
     let mut result = describe(
-        &g,
+        g,
         before,
         funds,
         stats,
@@ -701,6 +888,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
         } else {
             g.shop.slots != expected_shop || g.shop.upgrade_price != upgrade_price
         },
+        merges,
     )?;
     if session {
         // Harness numbers chess first and equipment last. Expansion keeps
@@ -736,28 +924,11 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
             patch["level"] = json!(g.shop.level);
             patch["frozen"] = json!(g.shop.frozen);
             if observe_slots.is_none() {
-                let mut slots: Vec<_> = g
-                    .shop
-                    .slots
-                    .iter()
-                    .map(|s| {
-                        let x = s.as_ref()?;
-                        let id = if x.kind == Kind::Chess {
-                            &g.d.ch(x.id).id
-                        } else {
-                            &g.d.it(x.id).id
-                        };
-                        Some(
-                            json!({"kind":x.kind.as_str(),"id":id,"price":x.base_price as i64,
-                        "sold":x.sold,"frozen":x.frozen}),
-                        )
-                    })
-                    .collect();
                 if mapped {
-                    // [item, chess..., empty] in device action numbering.
-                    slots.rotate_right(1);
+                    // The live seat and subsequent requests use device order.
+                    g.shop.slots.rotate_right(1);
                 }
-                patch["slots"] = json!(slots);
+                patch["slots"] = Value::Array(shelf(g));
             }
         }
         if patch.get("stats").is_some() {
@@ -771,36 +942,14 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
                 }
             }
             if own["tacticUpgrades"].is_object() {
-                patch["tacticUpgrades"] = json!({});
-                for (kind, key) in TACTICS {
-                    if let Some(n) = g
-                        .effects
-                        .iter()
-                        .find(|e| e.get("id").and_then(Value::as_str) == Some(key))
-                        .and_then(|e| e.get("counter")?.as_f64())
-                    {
-                        patch["tacticUpgrades"][kind] = json!(n as i64);
-                    }
-                }
+                patch["tacticUpgrades"] = tactics(g);
             }
             patch["stats"]["gold"] = json!(g.stats.gold as i64);
             patch["stats"]
                 .as_object_mut()
                 .unwrap()
                 .retain(|k, _| stats.get(k).is_some_and(|v| !v.is_null()));
-            let bonds: Vec<_> = g
-                .bonds
-                .iter()
-                .enumerate()
-                .filter_map(|(i, b)| {
-                    let v = b.as_ref()?;
-                    Some(
-                        json!({"bondId":g.d.bond(i as u8).id,"count":v.count,"layers":v.layers,
-                    "tier":v.tier,"active":v.active}),
-                    )
-                })
-                .collect();
-            patch["bonds"] = json!(bonds);
+            patch["bonds"] = bonds(g);
         }
         if let Some(reason) = observe_slots {
             result["observe"]
@@ -816,7 +965,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
             ));
         }
     }
-    Ok(result)
+    Ok((result, true))
 }
 
 pub fn transaction(sh: &Shared, req: &Value) -> Res<Value> {
