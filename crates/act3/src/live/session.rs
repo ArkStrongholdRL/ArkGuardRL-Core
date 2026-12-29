@@ -1,6 +1,4 @@
-//! Live preparation. Game advances inputs; View is the device wire format.
-//! A batch has one trusted starting point. Pending inputs have no snapshots.
-mod batch;
+//! Apply engine actions and overwrite only the fields supplied by the reader.
 mod checkpoint;
 mod slots;
 use super::*;
@@ -17,25 +15,9 @@ struct View {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Pending {
-    seq: u64,
-    action: Value,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Anchor<'d> {
-    #[serde(skip)]
-    game: Option<Game<'d>>,
-    before: View,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    layout_needs: BTreeSet<String>,
-}
-
-#[derive(Serialize, Deserialize)]
 pub struct Session<'d> {
     #[serde(skip)]
     game: Option<Game<'d>>,
-    anchor: Option<Anchor<'d>>,
     schema: u32,
     version: String,
     mode: String,
@@ -43,11 +25,6 @@ pub struct Session<'d> {
     frame: u64,
     high_water: u64,
     current: View,
-    pending: Vec<Pending>,
-    // A failed projection reserves no sequence. Its action is needed if
-    // the caller later settles that input from a measured frame.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unprojected: Option<Value>,
 }
 
 const AREAS: [&str; 3] = ["hand", "temp", "board"];
@@ -60,17 +37,6 @@ const ROUND_STATS: [&str; 7] = [
     "gainedChess",
     "arts",
 ];
-
-fn reward_sources(action: Option<&Value>) -> impl Iterator<Item = u64> + '_ {
-    action
-        .filter(|a| text(a, "op") == Some("reward"))
-        .into_iter()
-        .flat_map(|a| {
-            ["sourceItemUid", "consumeUid"]
-                .into_iter()
-                .filter_map(move |key| a[key].as_u64())
-        })
-}
 
 fn path(key: &str) -> String {
     match key {
@@ -107,12 +73,6 @@ fn complete_row(area: &str, row: &Value) -> bool {
 }
 
 impl View {
-    fn invalidate_layout(&mut self, areas: &BTreeSet<String>) {
-        for area in areas {
-            self.invalidate(area, "observe layout after discarded prediction");
-        }
-    }
-
     fn carry_identity(&self, piece: &mut Value) {
         let Some(old) = AREAS
             .iter()
@@ -346,9 +306,8 @@ impl<'d> Session<'d> {
                 state["self"]["uidBase"] = json!(0);
             }
             Self {
-                schema: 2,
+                schema: 3,
                 game: None,
-                anchor: None,
                 version: text(req, "version").unwrap_or("").into(),
                 mode: sh.d.mode_id.clone(),
                 seq: 0,
@@ -360,12 +319,9 @@ impl<'d> Session<'d> {
                     needs: Default::default(),
                     slot_hints: Default::default(),
                 },
-                pending: vec![],
-                unprojected: None,
             }
         };
-        if s.schema != 2
-            || s.anchor.is_some() != !s.pending.is_empty()
+        if s.schema != 3
             || s.mode != sh.d.mode_id
             || s.version != transaction::VERSION
             || text(&sh.d.config["version"], "id") != Some(&s.version)
@@ -375,24 +331,11 @@ impl<'d> Session<'d> {
         if s.high_water > 1_000_000_000 || s.seq == u64::MAX {
             return Err("invalid checkpoint bounds".into());
         }
-        let mut last = 0;
-        for p in &mut s.pending {
-            if p.seq <= last || p.seq > s.seq {
-                return Err("invalid pending sequence".into());
-            }
-            last = p.seq;
-        }
-        if let Some(anchor) = &mut s.anchor {
-            anchor.before.normalize(&mut s.high_water)?;
-        }
         s.current.normalize(&mut s.high_water)?;
         s.validate(sh, &s.current)?;
         if let Some(save) = req.get("save") {
             let _guard = ViewGuard::new();
             s.game = checkpoint::load(sh, &s.current, &save["engine"])?;
-            if let Some(anchor) = &mut s.anchor {
-                anchor.game = checkpoint::load(sh, &anchor.before, &save["anchor"]["engine"])?;
-            }
         }
         Ok(s)
     }
@@ -413,26 +356,12 @@ impl<'d> Session<'d> {
                 if let Some(game) = &self.game {
                     save["engine"] = checkpoint::save(game);
                 }
-                if let Some(game) = self.anchor.as_ref().and_then(|a| a.game.as_ref()) {
-                    save["anchor"]["engine"] = checkpoint::save(game);
-                }
                 Ok(save)
             }
-            Some("view") => {
-                let areas: Vec<_> = AREAS
-                    .into_iter()
-                    .filter(|k| {
-                        self.anchor.as_ref().is_some_and(|p| {
-                            p.layout_needs.contains(*k)
-                                || p.before.state["self"][*k] != self.current.state["self"][*k]
-                        })
-                    })
-                    .collect();
-                Ok(
-                    json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
-                "seq":self.seq,"frame":self.frame,"pendingAreas":areas,"highWater":self.high_water,"pending":self.pending.iter().map(|p|p.seq).collect::<Vec<_>>()}),
-                )
-            }
+            Some("view") => Ok(
+                json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
+                "seq":self.seq,"frame":self.frame,"highWater":self.high_water}),
+            ),
             Some("invest_repeat") => {
                 let layers = req["layers"].as_u64().ok_or("invalid investor layers")?;
                 let id = sh.d.bid("investShip").ok_or("missing investor bond")?;
@@ -441,15 +370,7 @@ impl<'d> Session<'d> {
                     layers as f64
                 )))
             }
-            Some("issue") => {
-                let result = self.issue(sh, req)?;
-                if text(&result, "status") != Some("duplicate") {
-                    self.unprojected = (!flag(&result, "applied")
-                        && text(&req["action"], "op") != Some("gain"))
-                    .then(|| req["action"].clone());
-                }
-                Ok(result)
-            }
+            Some("issue") => self.issue(sh, req),
             Some("observe") => self.observe(sh, req),
             _ => Err("unknown session request".into()),
         }
@@ -473,13 +394,6 @@ impl<'d> Session<'d> {
             "buy" | "sell" | "reward" | "refresh" | "upgrade" | "freeze" | "gain"
         ) {
             return Err("unsupported action".into());
-        }
-        // A measured grant cannot belong to a speculative rollback suffix.
-        // Leave seq available for retry after the device inputs settle.
-        if op == "gain" && !self.pending.is_empty() {
-            return Ok(
-                json!({"status":"partial","applied":false,"observe":["pending"],"reason":"pending inputs before grant"}),
-            );
         }
         let missing = self.current.missing(op);
         if !missing.is_empty() {
@@ -517,21 +431,8 @@ impl<'d> Session<'d> {
         }
         next.normalize(&mut high)?;
         self.high_water = high;
-        let original = std::mem::replace(&mut self.game, candidate);
-        let previous = std::mem::replace(&mut self.current, next);
-        if op != "gain" {
-            if self.anchor.is_none() {
-                self.anchor = Some(Anchor {
-                    before: previous,
-                    game: original,
-                    layout_needs: BTreeSet::new(),
-                });
-            }
-            self.pending.push(Pending {
-                seq,
-                action: a.clone(),
-            });
-        }
+        self.game = candidate;
+        self.current = next;
         self.seq = seq;
         result["applied"] = json!(true);
         result["seq"] = json!(seq);
@@ -572,33 +473,14 @@ impl<'d> Session<'d> {
         if frame <= self.frame {
             return Ok(json!({"status":"duplicate"}));
         }
-        let mut observation = req["state"].clone();
-        if !observation.is_object() {
+        let mut observed_state = req["state"].clone();
+        if !observed_state.is_object() {
             return Err("invalid observation".into());
         }
         let mut reads = slots::parse(req)?;
-        // A receipt with no applied projection may be closed from an observed
-        // result. Never simulate the action again or advance unknown counters.
-        let settled = req["settled_seq"].as_u64();
-        if let Some(seq) = settled {
-            if seq <= self.seq {
-                return Ok(json!({"status":"duplicate"}));
-            }
-            if self.seq.checked_add(1) != Some(seq)
-                || !self.pending.is_empty()
-                || flag(req, "layout")
-            {
-                return Err("settlement requires the next sequence and measured holdings".into());
-            }
-        }
-        let through = req["confirm_through"].as_u64().unwrap_or(0);
-        if through > self.seq || (through > 0 && flag(req, "confirm")) {
-            return Err("invalid confirmation prefix".into());
-        }
-        let confirmed = self.pending.partition_point(|p| p.seq <= through);
         // While a reward covers the paid shop, its empty row and unchecked
         // freeze button are UI placeholders. They say nothing about that shop.
-        if let Some(shop) = observation
+        if let Some(shop) = observed_state
             .pointer_mut("/self/shop")
             .and_then(Value::as_object_mut)
         {
@@ -610,61 +492,16 @@ impl<'d> Session<'d> {
                 shop.remove("slots");
                 shop.remove("frozen");
             }
-            if let Some(row) = shop.get_mut("slots").and_then(Value::as_array_mut) {
-                for card in row {
-                    if card["frozen"].is_null() {
-                        if let Some(fields) = card.as_object_mut() {
-                            fields.remove("frozen");
-                        }
-                    }
-                    if flag(card, "sold") && text(card, "id").is_none() {
-                        *card = Value::Null;
-                    }
-                }
+            if shop.get("freeRefreshes").is_some_and(Value::is_null) {
+                shop.remove("freeRefreshes");
             }
         }
-        let delta = &observation;
         let old_round = int(&self.current.state["match"], "round").unwrap();
-        let round = int(&delta["match"], "round").unwrap_or(old_round);
+        let round = int(&observed_state["match"], "round").unwrap_or(old_round);
         if round < old_round {
             return Err("stale round".into());
         }
-        // A new round supplies no receipt for the previous shop. Retain
-        // only confirmed spending and report the unresolved batch separately.
-        let unknown = round > old_round && !flag(req, "confirm") && !self.pending.is_empty();
-        let missed = req["missed"].as_u64();
-        let mut conflict = None;
-        if let Some(seq) = missed {
-            let i = self
-                .pending
-                .iter()
-                .position(|p| p.seq == seq)
-                .ok_or("action is not pending")?;
-            if i < confirmed {
-                return Err("missed input already confirmed".into());
-            }
-            conflict = Some((
-                i,
-                json!({"seq":seq,"field":"action","action":self.pending[i].action}),
-            ));
-        } else if round == old_round {
-            conflict = self.divergence(sh, confirmed, delta, &reads, flag(req, "layout"));
-        }
-        // A known miss identifies the rejected suffix, not a receipt for
-        // earlier inputs. At a round boundary also discard the unknown prefix.
-        let rejected_from = conflict.as_ref().map_or(self.pending.len(), |(i, _)| *i);
-        let rollback_from = if unknown { confirmed } else { rejected_from };
-        let unconfirmed: Vec<_> = self.pending[rollback_from..rejected_from]
-            .iter()
-            .map(|p| p.seq)
-            .collect();
-        let mut next = if rollback_from < self.pending.len() {
-            let mut v = self.replay(sh, rollback_from);
-            v.invalidate_layout(&self.anchor.as_ref().unwrap().layout_needs);
-            v
-        } else {
-            self.current.clone()
-        };
+        let mut next = self.current.clone();
         if round > old_round {
             next.stats
                 .as_object_mut()
@@ -692,15 +529,6 @@ impl<'d> Session<'d> {
         }
         // A screen often omits identities of attached items and per-piece
         // counters. Only carry them over for the same observed entity.
-        let mut observed_state = delta.clone();
-        if let Some(shop) = observed_state
-            .pointer_mut("/self/shop")
-            .and_then(Value::as_object_mut)
-        {
-            if shop.get("freeRefreshes").is_some_and(Value::is_null) {
-                shop.remove("freeRefreshes");
-            }
-        }
         if let Some(own) = observed_state
             .get_mut("self")
             .and_then(Value::as_object_mut)
@@ -730,34 +558,8 @@ impl<'d> Session<'d> {
                 }
             }
         }
-        // Resolve all identities against the same rollback baseline, before
-        // any row replacement or source-slot removal can erase a moved piece.
-        reads.retain(|r| !next.needs.contains_key(&path(r.area)));
-        let action = settled.and(self.unprojected.as_ref());
         let mut high = self.high_water;
-        slots::resolve_frame(&next, &mut observed_state, &mut reads, action, &mut high)?;
-        if settled.is_some() {
-            let accepted = AREAS
-                .iter()
-                .any(|&a| complete_row(a, &observed_state["self"][a]))
-                || reads.iter().any(|r| text(&r.value, "id").is_some());
-            if !accepted {
-                return Ok(json!({"status":"unapplied","applied":false,
-                    "reason":"settlement requires measured holdings","needs":self.current.needs}));
-            }
-            // The unprojected input may have spent money or consumed a card.
-            // Only this frame can supply their post-input values.
-            if action.is_none_or(|a| text(a, "op") == Some("buy"))
-                && next.state["self"]["tacticUpgrades"]
-                    .as_object()
-                    .is_some_and(|m| !m.is_empty())
-            {
-                next.invalidate("tacticUpgrades", "purchase may have consumed upgrade");
-            }
-            for key in ["funds", "slots", "rewardOffer", "rewardQueue", "stats"] {
-                next.invalidate(key, "unprojected receipt");
-            }
-        }
+        slots::resolve_frame(&next, &mut observed_state, &mut reads, &mut high)?;
         let overflow = list(&next.state["self"], "temp")
             .get(TEMP_SIZE..)
             .unwrap_or_default()
@@ -823,23 +625,6 @@ impl<'d> Session<'d> {
         if !flag(req, "layout") {
             next.reconcile_overflow(&overflow);
         }
-        // Seeing the reward alone cannot prove that its source was
-        // removed. Reject the entire frame before committing any counters,
-        // allocation, or sequence. A later read can settle the same input.
-        for uid in reward_sources(action) {
-            let still_held = AREAS
-                .iter()
-                .flat_map(|a| list(&next.state["self"], a))
-                .chain(next.slot_hints.values())
-                .any(|p| {
-                    p["uid"].as_u64() == Some(uid)
-                        || list(p, "itemUids").iter().any(|v| v.as_u64() == Some(uid))
-                });
-            if still_held {
-                return Ok(json!({"status":"unapplied","applied":false,
-                    "reason":"reward source still held","sourceUid":uid,"needs":self.current.needs}));
-            }
-        }
         next.normalize(&mut high)?;
         // A full identified roster closes a random grant. The session owns
         // the allocator, including IDs of pieces that have since disappeared.
@@ -861,18 +646,12 @@ impl<'d> Session<'d> {
             if flag(req, "layout") {
                 return true;
             }
-            if let Some(area) = p.strip_prefix("/self/").filter(|a| AREAS.contains(a)) {
-                return !complete_row(area, &observed_state["self"][area]);
-            }
-            if let Some((area, _)) = p
+            if let Some(area) = p
                 .strip_prefix("/self/")
-                .and_then(|s| s.split_once('/'))
-                .filter(|(a, _)| AREAS.contains(a))
+                .and_then(|s| s.split('/').next())
+                .filter(|a| AREAS.contains(a))
             {
                 return !complete_row(area, &observed_state["self"][area]);
-            }
-            if p == "/self/tacticUpgrades" {
-                return !observed_state["self"]["tacticUpgrades"].is_object();
             }
             if p == "/stats" {
                 req.get("stats").is_none()
@@ -882,97 +661,39 @@ impl<'d> Session<'d> {
         });
         next.slot_hints
             .retain(|key, _| next.needs.contains_key(key));
-        let removed: Vec<_> = self.pending[rejected_from..]
-            .iter()
-            .map(|p| p.seq)
-            .collect();
-        let keep = !flag(req, "confirm") && round == old_round && confirmed < rollback_from;
-        let prefix = if keep && confirmed > 0 {
-            Some(self.replay(sh, confirmed))
-        } else {
-            None
-        };
-        if keep {
-            self.pending.truncate(rollback_from);
-            self.pending.drain(..confirmed);
-            let anchor = self.anchor.as_mut().unwrap();
-            if let Some(v) = prefix {
-                anchor.game = None;
-                anchor.before = v;
-            }
-            if flag(req, "layout") {
-                anchor.game = None;
-                let changed: Vec<_> = AREAS
-                    .into_iter()
-                    .filter(|a| self.current.state["self"][*a] != next.state["self"][*a])
-                    .collect();
-                if changed.iter().all(|a| {
-                    anchor.before.state["self"][*a] == self.current.state["self"][*a]
-                        && !anchor.layout_needs.contains(*a)
-                }) {
-                    for area in changed {
-                        anchor.before.state["self"][area] = next.state["self"][area].clone();
-                    }
-                } else {
-                    anchor
-                        .layout_needs
-                        .extend(changed.into_iter().map(str::to_owned));
+        // Simple screen updates keep the engine's hidden state. Rebind a
+        // changed roster or round from the corrected input on the next step.
+        if let Some(g) = &mut self.game {
+            let mut previous = self.current.state.clone();
+            for key in ["funds", "lp", "shop"] {
+                if let Some(value) = next.state["self"].get(key) {
+                    previous["self"][key] = value.clone();
                 }
-            } else {
-                anchor.retain_observations(&self.current, &next, &reads, &observed_state);
             }
-        } else {
-            self.pending.clear();
-            self.anchor = None;
-        }
-        if self.current.state != next.state
-            || self.current.stats != next.stats
-            || conflict.is_some()
-        {
-            self.game = None;
-        }
-        if let Some(seq) = settled {
-            self.seq = seq;
-            self.unprojected = None;
+            if let Some(unread) = next.state.get("unread") {
+                previous["unread"] = unread.clone();
+            }
+            if previous != next.state || self.current.stats != next.stats {
+                self.game = None;
+            } else {
+                let own = &next.state["self"];
+                if own["shop"] != self.current.state["self"]["shop"] {
+                    let mut updated = g.clone();
+                    restore_shop(&mut updated, &own["shop"])?;
+                    *g = updated;
+                }
+                g.funds = num(own, "funds").unwrap_or(g.funds);
+                g.lp = num(own, "lp").unwrap_or(g.lp);
+            }
         }
         self.current = next;
         self.high_water = high;
         self.frame = frame;
-        Ok(
-            json!({"status":if conflict.is_some(){"conflict"}else{"observed"},"divergence":conflict.map(|(_,v)|v),"rolledBack":removed,"unconfirmed":unconfirmed,"needs":self.current.needs}),
-        )
-    }
-}
-
-// Recognition can omit attributes such as boughtRound or the facing.
-fn compatible(pred: &Value, actual: &Value) -> bool {
-    match (pred, actual) {
-        (Value::Object(p), Value::Object(a)) => a
-            .iter()
-            .all(|(k, v)| p.get(k).is_none_or(|x| compatible(x, v))),
-        (Value::Array(p), Value::Array(a)) => {
-            p.len() == a.len() && p.iter().zip(a).all(|(x, y)| compatible(x, y))
-        }
-        _ if actual.is_null() && flag(pred, "sold") => true,
-        _ => pred == actual,
+        Ok(json!({"status":"observed","needs":self.current.needs}))
     }
 }
 
 fn is_shelf_path(p: &Value) -> bool {
     p.as_str()
         .is_some_and(|s| s.starts_with("self.shop.slots["))
-}
-
-fn slots_match(state: &Value, expected: &Value, actual: &Value) -> bool {
-    let (Some(pred), Some(seen)) = (expected.as_array(), actual.as_array()) else {
-        return false;
-    };
-    pred.len() == seen.len()
-        && pred.iter().zip(seen).enumerate().all(|(i, (a, b))| {
-            compatible(a, b)
-                || (a.is_null()
-                    && list(state, "unread")
-                        .iter()
-                        .any(|p| p == &format!("self.shop.slots[{i}]")))
-        })
 }

@@ -311,13 +311,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.lp = num(own, "lp").unwrap_or(0.0);
     g.funds = num(own, "funds").unwrap_or(0.0);
 
-    restore_shop_level(&mut g, shop);
-    g.shop.frozen = flag(shop, "frozen");
-    g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);
-    g.shop.upgrade_price = num(shop, "upgradePrice").or_else(|| d.upgrade_base(g.shop.level)).unwrap_or(0.0);
-    // the price on screen has every discount in it: Game::price_of takes it as it is
-    g.shop.slots = list(shop, "slots").iter().map(|s| if s.is_null() { Ok(None) } else {
-        kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: num(s, "price").filter(|p| *p >= 0.0).unwrap_or(f64::NAN), frozen: flag(s, "frozen"), sold: flag(s, "sold") })) }).collect::<Res<Vec<_>>>()?;
+    restore_shop(&mut g, shop)?;
     g.deploy_cap_bonus = int(own, "deployCap").map(|c| c - d.deploy_cap()).unwrap_or(0);
     g.deploy_cap_min = 0;
     for b in list(own, "bonds") {
@@ -400,6 +394,18 @@ pub(crate) fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
             r.ready_round = round + 1;
         }
     }
+    Ok(())
+}
+
+fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
+    let d = g.d;
+    restore_shop_level(g, shop);
+    g.shop.frozen = flag(shop, "frozen");
+    g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);
+    g.shop.upgrade_price = num(shop, "upgradePrice").or_else(|| d.upgrade_base(g.shop.level)).unwrap_or(0.0);
+    // the price on screen has every discount in it: Game::price_of takes it as it is
+    g.shop.slots = list(shop, "slots").iter().map(|s| if s.is_null() { Ok(None) } else {
+        kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: num(s, "price").filter(|p| *p >= 0.0).unwrap_or(f64::NAN), frozen: flag(s, "frozen"), sold: flag(s, "sold") })) }).collect::<Res<Vec<_>>>()?;
     Ok(())
 }
 

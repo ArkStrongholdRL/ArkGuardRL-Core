@@ -113,7 +113,6 @@ pub(super) fn resolve_frame(
     view: &View,
     delta: &mut Value,
     reads: &mut [Read],
-    action: Option<&Value>,
     high: &mut u64,
 ) -> Res<()> {
     let own = &delta["self"];
@@ -154,12 +153,6 @@ pub(super) fn resolve_frame(
     if list(own, "temp").len() <= TEMP_SIZE {
         displaced.extend(list(&view.state["self"], "temp").iter().skip(TEMP_SIZE));
     }
-    // A consumed copy cannot be the newly recruited piece, even
-    // when the two cards have the same ID.
-    displaced.retain(|p| !reward_sources(action).any(|uid| p["uid"].as_u64() == Some(uid)));
-    // Allocate the input's reward before unrelated new sightings, regardless
-    // of the order in which the reader serialized the physical cells.
-    let acquired = action.and_then(|a| text(a, "id"));
     let mut unresolved: Vec<_> = reads
         .iter_mut()
         .chain(
@@ -168,12 +161,7 @@ pub(super) fn resolve_frame(
                 .filter(|r| text(&r.value, "id").is_some() && r.value.get("uid").is_none()),
         )
         .collect();
-    unresolved.sort_by(|a, b| {
-        let priority = |r: &Read| text(&r.value, "id") != acquired;
-        priority(a)
-            .cmp(&priority(b))
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    unresolved.sort_by(|a, b| a.path.cmp(&b.path));
     for read in unresolved {
         let ambiguous = text(&read.value, "id")
             .and_then(|id| incoming.get(id))
@@ -216,7 +204,6 @@ impl Read {
         if self.value.is_null() || text(&self.value, "id").is_none() {
             return Ok(());
         }
-        // A complete read can be rebuilding a row invalidated by rollback.
         let old = self.get(&view.state).unwrap_or(&Value::Null);
         let value = &mut self.value;
         let mut previous = view.slot_hints.get(&self.path).unwrap_or(old);
@@ -306,58 +293,6 @@ impl Read {
 }
 
 impl View {
-    pub(super) fn matches_observation(&self, key: &str, expected: &Value, actual: &Value) -> bool {
-        if compatible(expected, actual) {
-            return true;
-        }
-        if key == "slots" {
-            return slots_match(&self.state, expected, actual);
-        }
-        let (Some(pred), Some(seen)) = (expected.as_array(), actual.as_array()) else {
-            return false;
-        };
-        match key {
-            "temp" if seen.len() == TEMP_SIZE && pred.len() >= TEMP_SIZE => {
-                pred.iter().zip(seen).enumerate().all(|(i, (a, b))| {
-                    self.needs.contains_key(&format!("/self/temp/{i}")) || compatible(a, b)
-                })
-            }
-            // Array order is not board identity. Unresolved merge tiles are
-            // supplied by this observation and have no predicted occupant.
-            "board" => {
-                let known = seen.iter().filter(|p| {
-                    !self
-                        .needs
-                        .contains_key(&format!("/self/board/{},{}", p["row"], p["col"]))
-                });
-                pred.len() == known.count()
-                    && pred
-                        .iter()
-                        .all(|p| seen.iter().any(|v| tile(v) == tile(p) && compatible(p, v)))
-            }
-            _ => false,
-        }
-    }
-
-    fn contains_piece(&self, uid: &Value) -> bool {
-        AREAS.iter().any(|a| {
-            list(&self.state["self"], a)
-                .iter()
-                .any(|p| p["uid"] == *uid)
-        })
-    }
-
-    pub(super) fn observed_field<'a>(
-        &'a self,
-        field: &str,
-        cell: Option<&Read>,
-    ) -> Option<&'a Value> {
-        match cell {
-            Some(read) => read.get(&self.state),
-            None => self.state.pointer(field),
-        }
-    }
-
     // A five-cell rack is only the visible prefix. A UID observed in a visible
     // destination has left the queue, even when the rack was not observed.
     pub(super) fn reconcile_overflow(&mut self, previous: &[Value]) {
@@ -385,95 +320,6 @@ impl View {
                         .filter(|p| !p["uid"].as_u64().is_some_and(|u| visible.contains(&u))),
                 );
             }
-        }
-    }
-}
-
-// Rebase only observations independent of the speculative suffix. Do not
-// copy a predicted card from a different slot into an earlier snapshot.
-impl Anchor<'_> {
-    pub(super) fn retain_observations(
-        &mut self,
-        current: &View,
-        next: &View,
-        reads: &[Read],
-        delta: &Value,
-    ) {
-        let mut saved = self.before.clone();
-        let mut layout_needs = self.layout_needs.clone();
-        for key in ["self", "match", "config"] {
-            let Some(fields) = delta[key].as_object() else {
-                continue;
-            };
-            for name in fields.keys() {
-                if key == "self" && name == "shop" {
-                    if let Some(shop) = fields[name].as_object() {
-                        for k in shop.keys() {
-                            if saved.state[key][name][k] == current.state[key][name][k]
-                                && next.state[key][name].get(k).is_some()
-                            {
-                                saved.state[key][name][k] = next.state[key][name][k].clone();
-                                let field = format!("/self/shop/{k}");
-                                if !next.needs.contains_key(&field) {
-                                    saved.needs.remove(&field);
-                                }
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if saved.state[key][name] == current.state[key][name]
-                    && next.state[key].get(name).is_some()
-                {
-                    saved.state[key][name] = next.state[key][name].clone();
-                    // Copy the observed field together with its validity.
-                    let field = format!("/{key}/{name}");
-                    if !next.needs.contains_key(&field) {
-                        saved.needs.remove(&field);
-                    }
-                    if key == "self"
-                        && AREAS.contains(&name.as_str())
-                        && complete_row(name, &delta[key][name])
-                    {
-                        let prefix = format!("/self/{name}");
-                        saved
-                            .needs
-                            .retain(|p, _| p != &prefix && !p.starts_with(&format!("{prefix}/")));
-                        saved
-                            .slot_hints
-                            .retain(|p, _| !p.starts_with(&format!("{prefix}/")));
-                        layout_needs.remove(name);
-                    }
-                }
-            }
-        }
-        let mut high = 0;
-        for read in reads {
-            if read.get(&saved.state) != read.get(&current.state) {
-                continue;
-            }
-            let Some(value) = read.get(&next.state) else {
-                continue;
-            };
-            if value["uid"].is_u64()
-                && current.contains_piece(&value["uid"])
-                && !self.before.contains_piece(&value["uid"])
-            {
-                continue;
-            }
-            let mut actual = read.clone();
-            actual.value = value.clone();
-            if actual.apply(&mut saved).is_err() {
-                return;
-            }
-        }
-        saved.reconcile_overflow(&[]);
-        if saved.normalize(&mut high).is_ok() {
-            if saved.state != self.before.state || saved.stats != self.before.stats {
-                self.game = None;
-            }
-            self.before = saved;
-            self.layout_needs = layout_needs;
         }
     }
 }

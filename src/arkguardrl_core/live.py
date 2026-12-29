@@ -153,7 +153,7 @@ class LiveSession:
         return json.loads(self._session.request(json.dumps(dict(method=method, **kwargs))))
 
     def issue(self, seq, action):
-        """Record a device input once. An applied result is provisional."""
+        """Advance Game once for this sequence number."""
         return self._request('issue', seq=seq, action=action)
 
     def invest_repeat(self, layers):
@@ -161,26 +161,26 @@ class LiveSession:
         return self._request('invest_repeat', layers=layers)
 
     def sync_layout(self, frame, *, hand, temp, board, uidBase):
-        """Project deliberate moves without treating them as device receipts."""
+        """Replace the layout supplied by Harness."""
         seat = dict(hand=hand, temp=temp, board=board, uidBase=uidBase)
         return self._request('observe', frame=frame, state={'self': seat}, layout=True)
 
-    def observe(self, frame, state, *, stats=None, confirm=False, missed=None, round_start=False,
-                rack=None, hand=None, board=None, confirm_through=None, settled_seq=None):
-        """Merge a normal frame. Confirm the pending batch only when its effects are known."""
+    def observe(self, frame, state, *, stats=None, round_start=False, rack=None, hand=None, board=None,
+                confirm=None):
+        """Correct the supplied fields directly. Legacy confirm has no effect."""
         options = {} if stats is None else dict(stats=stats)
         if board is not None:
             board = {f'{k[0]},{k[1]}' if isinstance(k, tuple) else k: v for k, v in board.items()}
-        options.update(hand=hand, board=board, confirm_through=confirm_through, settled_seq=settled_seq)
-        return self._request('observe', frame=frame, state=state, confirm=confirm,
-                             missed=missed, round_start=round_start, rack=rack, **options)
+        return self._request('observe', frame=frame, state=state, round_start=round_start,
+                             rack=rack, hand=hand, board=board, **options)
 
     def view(self):
-        """Return detached state, stats, pending sequences and unknown fields."""
-        return self._request('view')
+        """Return detached state, stats and unknown fields."""
+        # Older Harness readers index these keys before submitting observations.
+        return dict(self._request('view'), pending=[], pendingAreas=[])
 
     def save(self):
-        """Return a JSON-compatible checkpoint including unconfirmed actions."""
+        """Return a JSON-compatible checkpoint of the current engine."""
         return self._request('save')
 
     def inputs(self, phase, **options):

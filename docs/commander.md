@@ -120,55 +120,23 @@ AFTER=/path/to/candidate/bin/python
 
 ## 实局连续推演
 
-每局通过同一个 `LiveEngine` 创建独立 Rust 会话。连续动作由同一个 Game 推进，资金、合成、持仓和计数由引擎计算。ScreenState 供设备观测和模型读取。实测值改变状态或出现不可预测的抽取时，会话丢弃失效的预测，下一次推演从校准后的视图构造 Game。模型和布阵继续使用这台引擎，无需加载训练环境。设备输入和识别仍由 Harness 负责。
+Harness 识别画面并发送操作。Core 用 Game 执行动作，按 Harness 传入的观测纠正当前状态。会话不判定点击成败，不保存操作历史，也不从余额差异反推失败动作。
 
 ```python
 session = engine.session(screen, version="act3autochess@V3_1_2", opening=True)
-# Harness 已发出刷新。seq 是这笔输入的持久序号，重试传同一个值。
 result = session.issue(1, {"op": "refresh", "price": 1})
-if result.get("applied"):
-    checkpoint = session.save()  # 随 Harness 断点一起原子保存
-    session = engine.restore_session(checkpoint)
-    # 从正常流程的下一帧读取，示例假设已看到刷新生效
-    report = session.observe(1, {"self": {"shop": {"slots": visible_slots}}}, confirm=True)
-    view = session.view()
-    if not report["divergence"] and not view["needs"]:
-        arrays, actions = session.inputs("econ")
-        placement_input = engine.placement(view["state"])
+# 下一帧只读到了余额和货架，其他字段保持原值。
+session.observe(1, {"self": {"funds": funds, "shop": {"slots": visible_slots}}})
+view = session.view()
+checkpoint = session.save()
+session = engine.restore_session(checkpoint)
 ```
 
-- 仅开局第一笔输入前设置 `opening=True`，初始化 UID 分配进度和计数。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。缺失的历史不会写成零，`stats.gold` 为累计花费。正刷新价可确定免费次数为零，零价不能确定剩余次数。
-- `buy`、`sell`、`reward` 沿用单笔格式。装备触发的领奖传 `sourceItemUid`。「信标」还会销毁目标干员，需同时传入该干员的 `consumeUid`。已识别的赠送用 `op="gain"` 和 `grants=[{"kind":"item","id":item_id,"slot":4}]` 应用一次，合成由 Core 处理，不计设备动作。另有 `refresh`、`freeze`（切换）、`upgrade`，刷新和升级可传整数报价。序号从 1 递增，只有 `applied=True` 消耗序号。重复序号返回 `duplicate`。未应用时先看 `reason` 和 `observe`，若设备已经执行，用后续实测状态重建，不得重发输入或把旧状态当成已校准。
-- `partial` 可能已应用。只读取 `view()` 的当前值，禁止再叠加 patch。`needs` 用 JSON Pointer 标明不可依赖的字段或槽位。刷新后新商品待观察。单装备商店扩一格时按原卡屏幕坐标映射动作索引，保留未读格标记，`rewardQueue` 记录已推演出的奖励，`rewardOffer` 由实际展示补入。出现单格赠装时可用 `session.observe(frame, {"self": {"uidBase": high}}, rack={4: item})` 只补装备格和分配进度。推理前检查所需字段，未知区域不能按空格解释。
-- 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。动作前可补入点击帧实际读到的字段，不能把缓存的模型输入整份写回。若看到冲突，会话从批次起点用引擎查找符合读数的动作前缀，丢弃后续预测，再合入实测值。若没有符合读数的前缀，只保留明确确认的部分。奖励弹窗遮挡的付费槽位和冻结状态不参与校准。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
-- 进入下一回合前需结清待确认动作。传 `{"match": {"round": n}, "self": ...}`，明确处于紧邻回合开始时加 `round_start=True` 重置回合计数。跨回合保留已确认的持仓、累计花费和技能计数。未传确认时，指定漏点及其后续动作列入 `rolledBack`，此前仍待确认的动作列入 `unconfirmed`，两组预测均撤回。结算收入、商店与外部部署结果通过观察更新。
-- `sync_layout` 同步已执行的布阵，不确认待处理交易。回滚时保留与交易无关的移动。若移动涉及交易改变的区域，按 `needs` 重读相关区域。只有 `observe` 提交的实测整行才能解除该行的重读要求。回滚前已确认的装备 UID 仅在干员 UID、干员 ID 和装备列表均一致时沿用，不恢复原位置。
-- `save()` 返回可 JSON 序列化的 schema 2 存档，包含模式、数据版本、当前视图、引擎状态、序号、帧号和 UID 上界。每批只保留一个可信起点，待确认动作只保存序号和参数。加载不重发设备输入。仅恢复同模式、同版本的可信 schema 2 存档。旧存档需重新观测后接管。
-- Python 会话由创建它的线程使用。跨线程交接时，在原线程调用 `save()`，在目标线程调用 `restore_session()`。
+- 仅在第一回合首个动作前使用 `opening=True`。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。动作序号和观测帧号独立递增。只有 `applied=True` 才消耗动作序号。该标志只说明引擎接受了输入。
+- `buy`、`sell`、`reward` 沿用单笔格式。道具招募传 `sourceItemUid`，效果明确消耗目标时再传 `consumeUid`。支持 `refresh`、`freeze`、`upgrade` 和已观测的 `gain`。赠送传 `source`（prep 或 choice）和 `grants` 数组。
+- 以 `view()` 为准，不重复叠加 patch。随机结果和未读槽位见 `needs`。观察后传入实际读数，省略未读字段。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。空格传 None，已知 UID 和装备 UID 随实体传入。
+- 只修正余额会保留已推演的持仓和计数。需要一起纠正时在同一帧传入相应行及 `stats`。新回合传 `match.round`，确认处于紧邻回合开始时传 `round_start=True`。布阵通过 `sync_layout` 同步。
+- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 3 存档。旧版本需要从观测重新接管。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
+- 旧 Harness 读取的 `pending` 和 `pendingAreas` 始终为空，`confirm` 不再改变状态。已移除 `missed`、`confirm_through` 和 `settled_seq`。调用方直接提交观测，不再等待冲突或回滚报告。
 
-### 局部校准与回滚
-
-`session.observe(frame, state, ...)` 的可选参数如下。一次调用内所有变更一起生效，同一帧重放不重复入账。每个区域在一帧内只能选整行或局部读数之一。
-
-| 参数 | 坐标与含义 |
-|---|---|
-| `hand`、`rack` | 以从零开始的物理槽号为键。手牌 10 格，装备架 5 格。 |
-| `board` | 以 `(row, col)` 为键，按坐标更新棋盘。三连落点不确定时只补 `boardSlots` 中的格子。 |
-| `confirm_through` | 只确认截至该动作序号的前缀。更晚的动作继续等待证据。 |
-| `settled_seq` | 输入已执行但预测未应用时，先结清之前的待确认动作，再随实测持仓提交下一序号。只有实际采纳的完整行或有身份的单格可结清。未实读的资金、付费货架、计数和奖励状态标为未知。 |
-
-整行待重读时，该区域的单格读数会被跳过。若没有其他有效持仓证据，结清返回 `status="unapplied"`，不提交这帧，也不消耗序号。可保存恢复后用同一 `settled_seq` 和实读整行重试，无需重发设备输入。上一次未投影的设备动作随存档保留。若购买前有一次性升星权益，结清时未实读 `self.tacticUpgrades` 会暂停后续购买推演。实测已用完传入 `{}`。明确换过同款装备时，回滚后须补读装备 UID。
-
-招募使用 `sourceItemUid` 或 `consumeUid` 时，结清还需确认来源已经消耗。若来源仍在持仓或未认清的槽位中，返回 `unapplied` 和 `sourceUid`。把来源格的实读结果与招募结果一起提交，使用原结清序号，不要再次点击。
-
-省略格子表示没有读到，`None` 表示实测为空，`{"occupied": True}` 表示占用但身份未知。此时旧 UID 只作补认线索，不能用于出售。认清后传入含 `kind`、`id` 的实体，已知 UID 和穿戴信息应一并传入。只读五格装备架会保留隐藏队列。已知溢出实体进入手牌时，将其 UID 随目标格传入，同一次校准会移除队列中的该 UID。
-
-实测值会同步到未改动对应字段或格子的回滚快照。布阵缓存不能替代实测。回放按已执行的移动回执同步布局，跳过延迟意图。刷新、升级和冻结的 `after` 是预期值，不能确认点击。后续独立读数的确认数见 `confirmed_by_next_read`。
-
-已提交但未推演的购买和领奖按顺序等待同回合的手牌校准。旧 UID 换槽不能证明获得新牌。无 UID 时，实读同款数量须超过操作前全部持仓中的同款数量。整行和单格按同一套物理坐标匹配，只有唯一的搬动解释时才沿用原 UID。新分配的 UID 是会话内编号。回放跨帧记录用过的 UID 和同回合已确认的同款数量，重复校准不能再次结清。成功结清的行号、槽位和 UID 见 `settlements`。
-
-无法从手牌校准结清的输入单列在 `gaps`，计入 `unsettled`。后续读到完整的持仓、余额和付费货架时开启新回放段，序号在段内递增，保留 UID 上界，缺失的历史计数保持未知。重启次数见 `resumed_from_snapshot`。等待校准期间或中断后缺少完整快照时，单独推演的动作分别计入 `isolated_while_waiting` 和 `isolated_after_gap`，不延续推演结果。
-
-实战验证时将 `ACT3_LIVE_DATA` 指向 Harness 的 `assets/static`，单独运行 `python tests/test_live_session.py` 和 `python tools/live_replay.py "$ACT3_LIVE_DATA" game*/decisions.jsonl`。两者直接读取与 Harness 相同的 V3_1_2 游戏表和 AlphaArk 资源，也接受完整 Core 数据包。
-
-回放使用从首回合开始的完整决策日志。主统计只纳入声明相同 `gameData` 的日志，未标版本的历史轨迹单列在 `unversioned`，其他版本和混合日志列在 `skipped`。旧版 `*-trajectory.jsonl` 缺少部分装备回执。工具分别统计单笔快照、连续交易和商店动作，比较回执与预测字段，另列下一次快照校准冲突。快照可能含 Harness 自身维护的状态，不能作为独立实机准确率。
+设置 `ACT3_LIVE_DATA` 指向 Harness 的 `assets/static` 或 Core 数据包，单独运行 `python tests/test_live_session.py` 和 `python tools/live_replay.py "$ACT3_LIVE_DATA" game*/decisions.jsonl`。回放按日志中的状态纠正，未标版本的日志单列在 `unversioned`。历史快照可能含缓存值，不能用作独立实机准确率。
