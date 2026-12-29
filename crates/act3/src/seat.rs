@@ -81,6 +81,10 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
         if d.rec("bosses", x).is_none() { return Err(format!("start.boss: unknown {}", x)); }
         g.boss_id = Some(x.into()); g.setup.boss_id = Some(x.into());
     }
+    if let Some(x) = v.get("hidden").and_then(|x| x.as_str()) {
+        if !d.boss_weights(true).iter().any(|(id, _)| id == x) { return Err(format!("start.hidden: not a hidden core of this mode: {}", x)); }
+        g.setup.hidden_boss_id = Some(x.into());
+    }
     Ok(())
 }
 
@@ -89,15 +93,15 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
 ///    "diy": [{"id": charId, "tier", "skill"}] (fresh match only: the 自选 brought, instead of the policy's choice),
 ///    "pieces": [{"id" (a brought 自选 operator by its charId), "golden", "at": "hand" (default) | "field" | [row, col, facing], "items": [id, …]}]}
 /// Acquire triggers stay silent, and `layers` is set last. Returns the round to start at.
-/// A recorded match's setting (fresh match only): "disabled": [bond, …], "stage", "boss".
+/// A recorded match's setting (fresh match only): "disabled": [bond, …], "stage", "boss", "hidden" (the Hidden Core).
 /// "mid": true (fresh match only) restores a recorded moment inside round `round`'s prep: the round start runs first (no draft),
 /// then `apply_mid` replaces the player's side by the fields above and
 ///   "shop": {"slots": [{"id", "frozen", "sold"} | null, …], "upgradePrice", "freeRefreshes", "frozen"}, "offer": [id, …] (a pending
 ///   reward), "items": [id, …] (unequipped), "deploy": the deploy cap at least, "keep": true (no re-layout in this round), "command": {"effectId", "usable"}, "st": {"refreshes", "buys", "sells", "steps"}
 pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Result<i64, String> {
     let o = v.as_object().ok_or("start: not an object")?;
-    if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "diy", "pieces", "disabled", "stage", "boss", "mid", "shop", "offer", "items", "command", "st", "deploy", "keep"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
-    if let (false, Some(k)) = (fresh, ["diy", "disabled", "stage", "boss", "mid"].iter().find(|k| v.get(**k).is_some())) { return Err(format!("start.{}: only for a fresh match", k)); }
+    if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "diy", "pieces", "disabled", "stage", "boss", "hidden", "mid", "shop", "offer", "items", "command", "st", "deploy", "keep"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
+    if let (false, Some(k)) = (fresh, ["diy", "disabled", "stage", "boss", "hidden", "mid"].iter().find(|k| v.get(**k).is_some())) { return Err(format!("start.{}: only for a fresh match", k)); }
     if !mid(v) {
         for key in ["shop", "offer", "items", "command", "st", "deploy", "keep"] {
             if v.get(key).is_some() { return Err(format!("start.{key}: requires mid=true")); }
@@ -107,7 +111,8 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
     let mut r = r;
     if let Some(n) = v.get("round").and_then(|x| x.as_i64()) {
         if !fresh && n != r { return Err(format!("start.round: the saved state is at round {}", r)); }
-        if n < 1 || n > d.boss_round() { return Err(format!("start.round: 1–{}", d.boss_round())); }
+        let last = d.hidden_round().unwrap_or(d.boss_round()).max(d.boss_round());
+        if n < 1 || n > last { return Err(format!("start.round: 1–{last}")); }
         if fresh { r = n; g.preps_ended = n - 1; g.round = n - 1; }
     }
     // ps_start_round rolls the shop. Set its level first, even when importing mid-prep.

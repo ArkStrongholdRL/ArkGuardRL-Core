@@ -74,6 +74,12 @@ impl<'d> RoundState<'d> {
         if !hidden {
             self.g.hidden_layer_sum = active_layers(&self.g);
             self.team_lp = max(0.0, self.g.lp);
+        } else if self.report.share_fa.is_none() {
+            // The match started at the Hidden Core round: Final Assault counts as won with the LP and layers given.
+            self.g.hidden_layer_sum = active_layers(&self.g);
+            self.team_lp = max(0.0, self.g.lp);
+            self.report.fa_lp = Some(self.g.lp);
+            self.report.share_fa = Some((1.0, self.team_lp));
         }
         self.g.phase = if hidden {
             Phase::HiddenCore
@@ -108,6 +114,8 @@ impl<'d> RoundState<'d> {
 
         // Snapshot the field before finish_final rounds team LP and commits gains.
         let share = depleted_share(out.pool);
+        #[cfg(feature="legacy-tools")]
+        self.formation_return(&out.pp,Some((share,out.victory,out.elapsed_real)));
         if run.cfg.real {
             self.record_boss_result(&out, hidden, share, run.cfg.real_tb);
         }
@@ -180,6 +188,24 @@ impl<'d> RoundState<'d> {
         }
     }
 
+    /// Only a training pick has a record in the normally-null gain field.
+    /// Store the encounter that actually happened. No candidate can be re-run.
+    #[cfg(feature="legacy-tools")]
+    fn formation_return(&mut self,pp:&Value,leader:Option<(f64,bool,f64)>) {
+        let Some(pick)=self.report.picks.last_mut() else{return;};
+        if pick[0].as_i64()!=Some(self.r)||!pick[3].is_object()||!pick[6].is_null(){return;}
+        let sum=|name:&str|pp[name].as_object().into_iter().flat_map(|x|x.values()).filter_map(Value::as_f64).sum::<f64>();
+        let permanent=sum("layerGains");
+        let temp=sum("tempLayerGains");
+        pick[3]["return"]=if let Some((share,win,duration))=leader{
+            json!([share,u8::from(win),duration,permanent,temp])
+        }else{
+            let leaks=pp["leaked"].as_array().into_iter().flatten().filter(|l|l.is_object()&&l["counted"]!=false);
+            let lp=leaks.clone().map(|l|l["lpr"].as_f64().unwrap_or(1.)).sum::<f64>();
+            json!([lp.min(self.g.lp.max(0.)),leaks.count(),permanent,pp["killed"].as_f64().unwrap_or(0.),temp])
+        };
+    }
+
     fn normal_battle(&mut self, run: &Session<'d, '_, '_, '_>) -> Option<Outcome> {
         self.g.phase = Phase::Combat;
         let sim = run.sim.as_deref().unwrap();
@@ -188,6 +214,8 @@ impl<'d> RoundState<'d> {
         #[cfg(feature = "legacy-tools")]
         layercap::live_arm();
         let pp = teach::run_normal_live(&mut self.g, sim);
+        #[cfg(feature="legacy-tools")]
+        self.formation_return(&pp,None);
         #[cfg(feature = "legacy-tools")]
         tprof::stop(timer, tprof::FINAL);
 

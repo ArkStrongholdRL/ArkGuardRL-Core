@@ -45,13 +45,21 @@
 //! masked softmax), the GELU's erf is torch's vectorised Abramowitz–Stegun 7.1.26, exp is correctly rounded but for ~1e-7.
 //! Layouts still differ from torch's in near ties (float rounding of the logits): NOTES.md has the measured rate.
 use super::*;
+mod student;
+mod formation;
+mod snapshot;
+mod fastmath;
+mod projections;
+mod transfer;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod accelerate;
 
 // ---------------------------------------------------------------------------------------------------------------
 // weights
 
 /// a weight matrix W[k][o] (the transpose of torch's Linear weight) in panels of 16 columns: [np][k][16], then the last
 /// o mod 16 columns as [k][rem]
-pub struct Packed { pub k: usize, pub o: usize, np: usize, data: Vec<f32> }
+pub struct Packed { pub k: usize, pub o: usize, np: usize, data: Vec<f32>, #[cfg(all(target_arch = "aarch64", target_os = "macos"))] dense: Vec<f32> }
 impl Packed {
     /// from W[k][o] row-major
     pub fn from_kxo(w: &[f32], k: usize, o: usize) -> Packed {
@@ -60,7 +68,7 @@ impl Packed {
         let mut data = Vec::with_capacity(k * o);
         for p in 0..np { for kk in 0..k { data.extend_from_slice(&w[kk * o + p * 16..kk * o + p * 16 + 16]); } }
         for kk in 0..k { data.extend_from_slice(&w[kk * o + np * 16..kk * o + np * 16 + rem]); }
-        Packed { k, o, np, data }
+        Packed { k, o, np, data, #[cfg(all(target_arch = "aarch64", target_os = "macos"))] dense: Vec::new() }
     }
     /// from torch's Linear weight [o][k]
     fn from_oxk(w: &[f32], o: usize, k: usize) -> Packed {
@@ -141,7 +149,14 @@ struct Net {
     sumemb: Option<Vec<f32>>, gate: Option<Lin>,
 }
 
-pub struct GenRs { net: Net, tab: Tab, pub path: String, pub version: String, isa: IsaKind }
+pub struct GenRs {
+    leader: Option<Box<GenRs>>,
+    hidden: Option<Box<GenRs>>,
+    formation: Option<Box<formation::Model>>,
+    lean: bool,
+    student: Option<Box<student::Student>>,
+    net: Net, tab: Tab, pub path: String, pub version: String, isa: IsaKind,
+}
 
 impl GenRs {
     /// read an export_gen_rs.py bundle
@@ -149,8 +164,24 @@ impl GenRs {
         let bytes = std::fs::read(path).map_err(|e| format!("ECON_GEN_RS {}: {}", path, e))?;
         // SHGENRS2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it);
         // SHGENRS3: with the layer-potential input
-        if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2" && &bytes[..8] != b"SHGENRS3" && &bytes[..8] != b"SHGENRS4") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
+        if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2" && &bytes[..8] != b"SHGENRS3" && &bytes[..8] != b"SHGENRS4" && &bytes[..8] != b"SHFORM01" && &bytes[..8] != b"SHFAST01") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
         let (head, floats) = read_weights(&bytes, "ECON_GEN_RS", path)?;
+        Self::from_parts(path, head, floats, &bytes[..8])
+    }
+
+    fn from_parts(path:&str, head:Value, mut floats:Vec<f32>, magic:&[u8]) -> Result<GenRs,String> {
+        // Extract optional round-specific generators from the end, in reverse
+        // export order. Only one of them is run on any given request.
+        let mut take = |key: &str| -> Result<Option<Box<GenRs>>, String> {
+            let desc = &head[key];
+            if magic != b"SHFORM01" || !desc.is_object() { return Ok(None); }
+            let first = desc["offset"].as_u64().ok_or("missing proposal offset")? as usize;
+            if first == 0 || first >= floats.len() { return Err(format!("invalid {key} offset")); }
+            let h = json!({"cfg":desc["cfg"],"tensors":desc["tensors"],"tab":head["tab"]});
+            Ok(Some(Box::new(Self::from_parts(path, h, floats.split_off(first), b"SHFORM01")?)))
+        };
+        let hidden = take("hidden_proposal")?;
+        let leader = take("leader_proposal")?;
         let cfg = &head["cfg"];
         let u = |k: &str| cfg[k].as_u64().unwrap_or_else(|| panic!("ECON_GEN_RS: cfg.{}", k)) as usize;
         let (d, heads, dh, fs, fg, fe, nb, nl) = (u("d"), u("heads"), u("dh"), u("FS"), u("FG"), u("FE"), u("NB"), u("L"));
@@ -179,7 +210,40 @@ impl GenRs {
         if let Some(te) = &net.teremb { let n = te.len() / d; if tab.terrain.iter().any(|r| r.iter().any(|&x| x as usize >= n)) { return Err(format!("ECON_GEN_RS {}: terrain ids past the embedding", path)); } }
         if net.gate.is_some() && t.get("sumids").is_none() { return Err(format!("ECON_GEN_RS {}: the summon phase without tab.sumids", path)); }
         if net.fs != 8 + tab.nbond + tab.ngk || net.fg != 8 + 3 * tab.nbond || net.fe != tab.ne { return Err("ECON_GEN_RS: the tables do not match the weights".into()); }
-        Ok(GenRs { net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
+        let student = if magic == b"SHFAST01" {
+            Some(serde_json::from_value(head["student"].clone()).map_err(|e| format!("invalid placement student: {e}"))?)
+        } else { None };
+        let lean = magic == b"SHFORM01";
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let net = {
+            let mut net = net;
+            if lean {
+                for layer in &mut net.layers {
+                    for lin in [&mut layer.qkv, &mut layer.out, &mut layer.ff1, &mut layer.ff2] {
+                        lin.w.enable_dense();
+                    }
+                }
+                for lin in [&mut net.piece_in.0, &mut net.piece_in.1, &mut net.tile_in.0, &mut net.tile_in.1, &mut net.ph2, &mut net.tv] {
+                    lin.w.enable_dense();
+                }
+            }
+            net
+        };
+        let formation = if lean && head["formation"].is_object() {
+            Some(serde_json::from_value(head["formation"].clone()).map_err(|e| format!("invalid formation model: {e}"))?)
+        } else { None };
+        if leader.iter().chain(&hidden).any(|l| l.has_summon()!=net.sumemb.is_some()) {
+            return Err("leader and normal summon modes differ".into());
+        }
+        Ok(GenRs { leader, hidden, formation, lean, student, net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
+    }
+
+    fn proposal_model(&self, s: &Value) -> &Self {
+        if s["boss"] != true { return self; }
+        if s["round"] == 15 {
+            if let Some(m) = self.hidden.as_deref() { return m; }
+        }
+        self.leader.as_deref().unwrap_or(self)
     }
 }
 
@@ -191,6 +255,7 @@ impl GenRs {
     /// the bundle has the layer-potential input (lpg / lpp and its table)
     pub fn has_lp(&self) -> bool { self.net.lpg.is_some() }
     /// the bundle has the summon phase (sumemb / gate): a state with "summons" gets a layout that fields them
+    pub fn is_formation(&self) -> bool {self.formation.is_some()}
     pub fn has_summon(&self) -> bool { self.net.gate.is_some() }
 }
 
@@ -491,6 +556,8 @@ impl Isa for Neon {
     /// blocks of 4 rows, then 2, 1
     #[inline(always)]
     unsafe fn gemm(x: &[f32], rows: usize, w: &Packed, bias: Option<&[f32]>, y: &mut [f32]) {
+        #[cfg(target_os = "macos")]
+        if w.dense_mm(x, rows, bias, y) { return; }
         let (k, o) = (w.k, w.o);
         assert!(x.len() >= rows * k && y.len() >= rows * o);
         let (xp, yp) = (x.as_ptr(), y.as_mut_ptr());
@@ -587,7 +654,7 @@ unsafe fn log_norm<I: Isa>(xs: &[f32]) -> (f32, f32) {
 /// Both networks use the same pre-norm attention and ReLU blocks.
 /// Only the generator normalizes their final output.
 #[inline(always)]
-unsafe fn encode_layers<I: Isa>(x: &mut [f32], nn: usize, d: usize, nh: usize, layers: &[Layer]) {
+unsafe fn encode_layers<I: Isa>(x: &mut [f32], nn: usize, d: usize, nh: usize, layers: &[Layer], last_rows: usize, cache: Option<&projections::Cache>) {
     let hd = d / nh;
     let inv = (1.0f64 / (hd as f32).sqrt() as f64) as f32;
     let mut a = vec![0f32; nn * d];
@@ -596,10 +663,28 @@ unsafe fn encode_layers<I: Isa>(x: &mut [f32], nn: usize, d: usize, nh: usize, l
     let mut o = vec![0f32; nn * d];
     let mut ff = vec![0f32; nn * 4 * d];
     let (mut qh, mut kt, mut vh, mut sc, mut ch) = (vec![0f32; nn * hd], vec![0f32; hd * nn], vec![0f32; nn * hd], vec![0f32; nn * nn], vec![0f32; nn * hd]);
-    for l in layers {
-        layer_norm(x, nn, &l.ln1, &mut a);
-        I::gemm(&a, nn, &l.qkv.w, Some(&l.qkv.b), &mut qkv);
-        for h in 0..nh {
+    let lean = last_rows < nn;
+    let norm = if lean { fastmath::norm } else { layer_norm };
+    for (layer_id, l) in layers.iter().enumerate() {
+        // On the final layer tile keys and values are still needed, but only the
+        // global and piece outputs feed the generator. Its tile head reads ht0.
+        let nr = if layer_id + 1 == layers.len() { last_rows } else { nn };
+        if let Some(cache) = cache.filter(|_| layer_id == 0 && lean) {
+            cache.qkv.borrow_mut().project(nn, x, &mut qkv, |r, input, out| {
+                norm(input, r, &l.ln1, &mut a);
+                I::gemm(&a, r, &l.qkv.w, Some(&l.qkv.b), out);
+            });
+        } else {
+            norm(x, nn, &l.ln1, &mut a);
+            I::gemm(&a, nn, &l.qkv.w, Some(&l.qkv.b), &mut qkv);
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let direct = lean;
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let direct = false;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if direct { accelerate::attention(&qkv, &mut ctxv, &mut sc, d, hd, nn, nr, inv); }
+        for h in 0..if direct { 0 } else { nh } {
             for t in 0..nn {
                 for e in 0..hd {
                     qh[t * hd + e] = qkv[t * 3 * d + h * hd + e] * inv;
@@ -608,19 +693,21 @@ unsafe fn encode_layers<I: Isa>(x: &mut [f32], nn: usize, d: usize, nh: usize, l
                 }
             }
             let kp = Packed::from_kxo(&kt, hd, nn);
-            I::gemm(&qh, nn, &kp, None, &mut sc);
-            for t in 0..nn { softmax_row::<I>(&mut sc[t * nn..(t + 1) * nn]); }
+            I::gemm(&qh, nr, &kp, None, &mut sc);
+            for row in sc[..nr*nn].chunks_exact_mut(nn) {
+                if lean { fastmath::softmax(row); } else { softmax_row::<I>(row); }
+            }
             let vp = Packed::from_kxo(&vh, nn, hd);
-            I::gemm(&sc, nn, &vp, None, &mut ch);
-            for t in 0..nn { ctxv[t * d + h * hd..t * d + (h + 1) * hd].copy_from_slice(&ch[t * hd..(t + 1) * hd]); }
+            I::gemm(&sc, nr, &vp, None, &mut ch);
+            for t in 0..nr { ctxv[t * d + h * hd..t * d + (h + 1) * hd].copy_from_slice(&ch[t * hd..(t + 1) * hd]); }
         }
-        I::gemm(&ctxv, nn, &l.out.w, Some(&l.out.b), &mut o);
-        for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
-        layer_norm(x, nn, &l.ln2, &mut a);
-        I::gemm(&a, nn, &l.ff1.w, Some(&l.ff1.b), &mut ff);
-        for v in ff.iter_mut() { if *v < 0.0 { *v = 0.0; } }
-        I::gemm(&ff, nn, &l.ff2.w, Some(&l.ff2.b), &mut o);
-        for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
+        I::gemm(&ctxv, nr, &l.out.w, Some(&l.out.b), &mut o);
+        for (xv, ov) in x[..nr*d].iter_mut().zip(&o) { *xv = *ov + *xv; }
+        norm(x, nr, &l.ln2, &mut a);
+        I::gemm(&a, nr, &l.ff1.w, Some(&l.ff1.b), &mut ff);
+        for v in ff[..nr*4*d].iter_mut() { if *v < 0.0 { *v = 0.0; } }
+        I::gemm(&ff, nr, &l.ff2.w, Some(&l.ff2.b), &mut o);
+        for (xv, ov) in x[..nr*d].iter_mut().zip(&o) { *xv = *ov + *xv; }
     }
 }
 
@@ -629,6 +716,10 @@ unsafe fn encode_layers<I: Isa>(x: &mut [f32], nn: usize, d: usize, nh: usize, l
 
 /// per request: the features and what does not change while the pieces are placed
 struct Ctx<'a> {
+    // Immutable per request. Every greedy and sampled decode starts at
+    // precisely this distribution, irrespective of its later choices.
+    first: std::cell::OnceCell<StepOut>,
+    cache: projections::Cache,
     f: &'a Feats,
     /// fielded pieces' placement class, range-grid geometry [P][NT][4][7] (model.geometry)
     fpcls: Vec<u8>, geo: Vec<f32>,
@@ -662,12 +753,16 @@ impl GenRs {
         let mut lut = vec![nt; G + 1];
         for (j, &t) in f.tiles.iter().enumerate() { lut[t as usize] = j; }
         let ter: Vec<usize> = if self.net.teremb.is_some() { f.tiles.iter().map(|&t| self.tab.terrain.get(f.stage).map(|r| r[t as usize] as usize).unwrap_or(0)).collect() } else { vec![] };
-        Ctx { f, fpcls, geo, lut, ter }
+        Ctx { first: std::cell::OnceCell::new(), cache: projections::Cache::default(), f, fpcls, geo, lut, ter }
     }
 
     /// one decoding step at the placement (cur_t, cur_d) (deploy-tile index / facing per slot, −1 off the board)
     #[inline(always)]
-    unsafe fn step<I: Isa>(&self, c: &Ctx, cur_t: &[i32], cur_d: &[i32]) -> StepOut {
+    unsafe fn step<I: Isa>(&self, c: &Ctx, cur_t: &[i32], cur_d: &[i32], trace: Option<&mut Vec<u8>>) -> StepOut {
+        self.step_for::<I>(c,cur_t,cur_d,trace,None)
+    }
+    #[inline(always)]
+    unsafe fn step_for<I: Isa>(&self, c: &Ctx, cur_t: &[i32], cur_d: &[i32], trace: Option<&mut Vec<u8>>, sample_piece: Option<f32>) -> StepOut {
         let n = &self.net;
         let f = c.f;
         let (d, sn, nt, pn) = (n.d, f.sn, f.tiles.len(), f.fsl.len());
@@ -695,12 +790,7 @@ impl GenRs {
         }
         let nn = 1 + sn + nt;
         let mut x = vec![0f32; nn * d];
-        {
-            let mut h1 = vec![0f32; sn * d];
-            I::gemm(&px, sn, &n.piece_in.0.w, Some(&n.piece_in.0.b), &mut h1);
-            I::gelu(&mut h1);
-            I::gemm(&h1, sn, &n.piece_in.1.w, Some(&n.piece_in.1.b), &mut x[d..(1 + sn) * d]);
-        }
+        projections::token::<I>(sn, &px, &mut x[d..(1 + sn) * d], &n.piece_in.0, &n.piece_in.1, self.lean, &c.cache.piece);
         // the summon phase: hp = piece_in(px) + sumemb(the slot's summon kind) (row 0: not a summon, zeros)
         if let (true, Some(se)) = (f.sm_on, &n.sumemb) {
             for s in 0..sn { if f.smid[s] != 0 { for (v, w) in x[(1 + s) * d..(2 + s) * d].iter_mut().zip(&se[f.smid[s] * d..(f.smid[s] + 1) * d]) { *v = *v + *w; } } }
@@ -784,12 +874,7 @@ impl GenRs {
             row[32..40].copy_from_slice(&n.clsemb[f.tcls[j] as usize * 8..][..8]);
             row[40..46].copy_from_slice(&[rt[0] / 8.0, rt[1], rt[2] / 8.0, occ[j], into[j], back[j]]);
         }
-        {
-            let mut h1 = vec![0f32; nt * d];
-            I::gemm(&tx, nt, &n.tile_in.0.w, Some(&n.tile_in.0.b), &mut h1);
-            I::gelu(&mut h1);
-            I::gemm(&h1, nt, &n.tile_in.1.w, Some(&n.tile_in.1.b), &mut x[(1 + sn) * d..]);
-        }
+        projections::token::<I>(nt, &tx, &mut x[(1 + sn) * d..], &n.tile_in.0, &n.tile_in.1, self.lean, &c.cache.tile);
         // terrain: ht = tile_in(tx) + teremb(terrain of the tile), before the place head's copy and the token type
         if let Some(te) = &n.teremb {
             for j in 0..nt { for (v, w) in x[(1 + sn + j) * d..(2 + sn + j) * d].iter_mut().zip(&te[c.ter[j] * d..(c.ter[j] + 1) * d]) { *v += *w; } }
@@ -797,9 +882,9 @@ impl GenRs {
         // model.forward's place head reads the tile tokens before the encoder (`s.tv(ht)`, ht = tile_in(tx)), not h_t
         let ht0 = x[(1 + sn) * d..].to_vec();
         // global token
+        let mut gx = Vec::with_capacity(n.glob_in.0.i());
         {
             let npl = f.fsl.iter().filter(|&&s| placed(s)).count();
-            let mut gx = Vec::with_capacity(n.glob_in.0.i());
             gx.extend_from_slice(&f.gl);
             gx.extend_from_slice(&f.ecnt);
             gx.extend_from_slice(&n.semb[f.stage.min(15) * 16..][..16]);
@@ -808,16 +893,17 @@ impl GenRs {
             gx.push(npl as f32 / 10.0);
             let mut h1 = vec![0f32; d];
             I::gemm(&gx, 1, &n.glob_in.0.w, Some(&n.glob_in.0.b), &mut h1);
-            I::gelu(&mut h1);
+            if self.lean { fastmath::gelu(&mut h1); } else { I::gelu(&mut h1); }
             I::gemm(&h1, 1, &n.glob_in.1.w, Some(&n.glob_in.1.b), &mut x[..d]);
         }
         for t in 0..nn {
             let ty = if t == 0 { 0 } else if t <= sn { 1 } else { 2 };
             for (v, w) in x[t * d..(t + 1) * d].iter_mut().zip(&n.typ[ty * d..(ty + 1) * d]) { *v += *w; }
         }
-        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers);
+        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers, if self.lean { 1 + sn } else { nn }, Some(&c.cache));
         let mut h = vec![0f32; nn * d];
-        layer_norm(&x, nn, &n.norm, &mut h);
+        if self.lean { fastmath::norm(&x, 1+sn, &n.norm, &mut h); }
+        else { layer_norm(&x, nn, &n.norm, &mut h); }
         let hg = &h[..d];
         let hp = |s: usize| &h[(1 + s) * d..(2 + s) * d];
         // legality (model.forward + policy.step_dists): free deploy tile, class-compatible, piece not placed, the summon rule
@@ -862,7 +948,7 @@ impl GenRs {
             for (q, &p) in sp.iter().enumerate() { hin[q * 2 * d..q * 2 * d + d].copy_from_slice(hp(f.fsl[p])); hin[q * 2 * d + d..(q + 1) * 2 * d].copy_from_slice(hg); }
             let mut h1 = vec![0f32; sp.len() * d];
             I::gemm(&hin, sp.len(), &n.piece_head.0.w, Some(&n.piece_head.0.b), &mut h1);
-            I::gelu(&mut h1);
+            if self.lean { fastmath::gelu(&mut h1); } else { I::gelu(&mut h1); }
             let mut out = vec![0f32; sp.len()];
             I::gemm(&h1, sp.len(), &n.piece_head.1.w, Some(&n.piece_head.1.b), &mut out);
             for (q, &p) in sp.iter().enumerate() { plog[p] = out[q]; }
@@ -870,12 +956,27 @@ impl GenRs {
         let spl: Vec<f32> = sp.iter().map(|&p| plog[p]).collect();
         let (pm, pz) = log_norm::<I>(&spl);
         let lpp: Vec<f32> = (0..pn).map(|p| if sel[p] { (plog[p] - pm) - pz } else { NEG }).collect();
+        // In a stochastic decode the piece marginal is already known. Only
+        // its conditional tile/facing logits can affect the sampled action.
+        // Keep every row for joint greedy argmax and teacher trace export.
+        let sp = if let Some(u) = sample_piece {
+            let mut pw = vec![0f32; pn];
+            for &p in &sp { pw[p] = expf(lpp[p]); }
+            let i = inv_cdf(&pw, u);
+            if sel[i] { vec![i] } else { sp }
+        } else { sp };
         // place head on the legal (piece, tile, facing) entries of the selectable pieces
         let dh = n.dh;
         let mut pu = vec![0f32; sp.len() * dh];
         { let mut hin = vec![0f32; sp.len() * d]; for (q, &p) in sp.iter().enumerate() { hin[q * d..(q + 1) * d].copy_from_slice(hp(f.fsl[p])); } I::gemm(&hin, sp.len(), &n.pu.w, Some(&n.pu.b), &mut pu); }
         let mut tv = vec![0f32; nt * dh];
-        I::gemm(&ht0, nt, &n.tv.w, Some(&n.tv.b), &mut tv);
+        if self.lean {
+            c.cache.position.borrow_mut().project(nt, &ht0, &mut tv, |r, x, out| {
+                I::gemm(x,r,&n.tv.w,Some(&n.tv.b),out);
+            });
+        } else {
+            I::gemm(&ht0, nt, &n.tv.w, Some(&n.tv.b), &mut tv);
+        }
         let mut gc = vec![0f32; dh];
         I::gemm(hg, 1, &n.gc.w, Some(&n.gc.b), &mut gc);
         // fr / bh of each real slot (row sn: no slot, the bias); slot_at above
@@ -934,11 +1035,16 @@ impl GenRs {
         }
         let nr = ent.len();
         let mut zl = vec![0f32; nr * dh];
-        layer_norm(&z, nr, &n.ph_ln, &mut zl);
-        I::gelu(&mut zl);
+        if self.lean {
+            fastmath::norm(&z, nr, &n.ph_ln, &mut zl);
+            fastmath::gelu(&mut zl);
+        } else {
+            layer_norm(&z, nr, &n.ph_ln, &mut zl);
+            I::gelu(&mut zl);
+        }
         let mut z2 = vec![0f32; nr * dh];
         I::gemm(&zl, nr, &n.ph2.w, Some(&n.ph2.b), &mut z2);
-        I::gelu(&mut z2);
+        if self.lean { fastmath::gelu(&mut z2); } else { I::gelu(&mut z2); }
         let mut ll = vec![0f32; nr];
         I::gemm(&z2, nr, &n.ph4.w, Some(&n.ph4.b), &mut ll);
         let mut rows: Vec<Vec<(u32, f32)>> = vec![vec![]; pn];
@@ -972,6 +1078,9 @@ impl GenRs {
                 }
             }
         }
+        if let Some(buf) = trace {
+            transfer::capture(buf, c, &gx, &px, &tx, &fsv, &h, &sp, &ent, &nbs, &gf, &lf, &lpp, &rows, &glog);
+        }
         StepOut { sel, lpp, rows, plog, raw, lf, fs: fsv, lpgz, lppz, glog }
     }
 
@@ -984,7 +1093,7 @@ impl GenRs {
         let mut cur_t: Vec<i32> = (0..f.sn).map(|s| if f.kind[s] == K_TOKEN { f.tok[s] } else { -1 }).collect();
         let mut cur_d: Vec<i32> = (0..f.sn).map(|s| if f.kind[s] == K_TOKEN { f.tokd[s] } else { 0 }).collect();
         for (q, &sl) in f.fsl.iter().enumerate() { if (f.pinned[q] || q < k) && f.ys[sl] >= 0 { cur_t[sl] = f.ys[sl]; cur_d[sl] = f.ds[sl]; } }
-        let so = unsafe { self.step::<Scalar>(&c, &cur_t, &cur_d) };
+        let so = unsafe { self.step::<Scalar>(&c, &cur_t, &cur_d, None) };
         let mut out = json!({ "sid": f.sid, "sf": f.sf, "kind": f.kind, "pcls": f.pcls, "tiles": f.tiles, "tcls": f.tcls, "fsl": f.fsl, "gl": f.gl, "ecnt": f.ecnt, "stage": f.stage, "bossid": f.bossid,
             "tok": f.tok, "tokd": f.tokd, "prio": f.prio, "pinned": f.pinned, "xm": f.xm.is_some(), "route": f.route.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), "geo": c.geo,
             "step": k, "cur_t": cur_t, "cur_d": cur_d,
@@ -1017,7 +1126,18 @@ impl GenRs {
         let pn = f.fsl.len();
         let (mut cur_t, mut cur_d) = f.start();
         for k in 0..pn {
-            let so = self.step::<I>(c, &cur_t, &cur_d);
+            let staged;
+            let so = if k == 0 && self.lean && self.formation.is_some() {
+                if c.first.get().is_none() {
+                    let first = self.step::<I>(c, &cur_t, &cur_d, None);
+                    let _ = c.first.set(first);
+                }
+                c.first.get().unwrap()
+            } else {
+                let u_piece = if !greedy && self.lean { Some(u[k*2]) } else { None };
+                staged = self.step_for::<I>(c, &cur_t, &cur_d, None, u_piece);
+                &staged
+            };
             if !so.sel.iter().any(|x| *x) { break; }
             let (i, td) = if greedy {
                 let (mut best, mut bi, mut bt) = (f32::NEG_INFINITY, 0usize, 0u32);
@@ -1146,7 +1266,13 @@ impl GenRs {
                 "fallback": fb, "illegal": nill, "ms": ((t0.elapsed().as_secs_f64() * 1e4).round() / 10.0), "plans": plans })
         };
         let f = match self.tab.feats(s, self.has_summon()) { Ok(f) => f, Err(why) => return Ok(reply(&start, "start", json!(format!("feats: {}", why)), 0, Value::Null)) };
-        let c = self.ctx(&f);
+        let active = self.proposal_model(s);
+        let c = active.ctx(&f);
+        if mode == "b" && !plans_wanted {
+            if let Some(plan) = self.student.as_ref().and_then(|m| m.propose(self, s, &c)) {
+                return Ok(reply(&plan, "student", Value::Null, 0, Value::Null));
+            }
+        }
         let pn = f.fsl.len();
         let mut rows: Vec<(bool, Vec<f32>)> = vec![(true, vec![0.5; pn * 2])];
         if k > 0 {
@@ -1155,7 +1281,7 @@ impl GenRs {
             let all: Vec<f32> = (0..(1 + k) * pn * 2).map(|_| rng.next_f64() as f32).collect();
             for q in 1..=k { rows.push((false, all[q * pn * 2..(q + 1) * pn * 2].to_vec())); }
         }
-        let dec = self.decode_rows(&c, &rows);
+        let dec = active.decode_rows(&c, &rows);
         // proposals: (plan or None, why)
         let props: Vec<(Option<Vec<Value>>, Option<String>)> = dec.iter().map(|(ct, cd)| match self.tab.plan_of(s, &f, ct, cd) {
             None => (None, Some("unplaced".to_string())),
@@ -1163,6 +1289,14 @@ impl GenRs {
         }).collect();
         let nill = props.iter().filter(|x| x.0.is_none()).count();
         if mode == "b" {
+            if let (Some(form), (Some(base), _)) = (&self.formation, &props[0]) {
+                let sample=if cfg!(feature="legacy-tools"){req.get("formation_sample").and_then(Value::as_u64)}else{None};
+                if let Some((source, plan, trace)) = form.choose(self, s, &c, base, sample) {
+                    let mut out=reply(&plan, source, Value::Null, 0, Value::Null);
+                    if let Some(record)=trace {out["experience"]=record;}
+                    return Ok(out);
+                }
+            }
             return Ok(match &props[0] {
                 (Some(p), _) => reply(p, "greedy", Value::Null, nill, Value::Null),
                 (None, why) => reply(&start, "start", json!(format!("greedy {}", why.as_deref().unwrap_or(""))), nill, Value::Null),
@@ -1338,7 +1472,7 @@ impl ScorerRs {
             I::gemm(&g1, 1, &n.glob.1.w, Some(&n.glob.1.b), &mut x[..d]);
         }
         // Padding slots are omitted (their keys are masked in torch).
-        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers);
+        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers, nn, None);
         // pooled: the global token and the mean over the slots on the board
         let mut pooled = vec![0f32; 2 * d];
         pooled[..d].copy_from_slice(&x[..d]);

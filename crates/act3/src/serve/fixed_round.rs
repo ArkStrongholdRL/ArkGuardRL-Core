@@ -1,0 +1,179 @@
+//! Paired, single-use roster benchmarks. Only model paths and snapshot IDs
+//! are accepted. Each policy commits a single layout before the ordinary game
+//! code advances its copy through preparation, combat and settlement.
+use super::{SendGame, Server};
+use crate::game::{Game, Phase};
+use crate::teach::{self, GenCfg, Generator};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+fn layers(g: &Game) -> f64 {
+    g.layers.iter().map(|(_, n)| *n).sum()
+}
+
+fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Result<Value, String> {
+    let mut g = game.0;
+    if normal20
+        && (g.d.mode_id != "mode_single_20"
+            || g.d.mode["enemyScale"]["14"]["hp"].as_f64() != Some(3.583181))
+    {
+        return Err("normal20 needs the unmodified Single20 V3_1_1 round table".into());
+    }
+    let _view = crate::diy::ViewGuard::new();
+    if let Some(st) = g.diy.as_ref() {
+        crate::diy::restore_view(st);
+    }
+    let cfg = GenCfg {
+        ports: vec![],
+        all: true,
+        mode: Some("b".into()),
+        k: None,
+    };
+    let mut provider = Generator::native(&cfg, &model, None);
+    let before = layers(&g);
+    let lp = g.lp;
+    let start = std::time::Instant::now();
+    let record = crate::placement::decide(&mut g, &mut provider)?.ok_or("no deployable roster")?;
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    if !record[6].is_null() {
+        return Err(format!(
+            "R{} {} fallback {}",
+            g.round, model.path, record[6]
+        ));
+    }
+    let signature = teach::sig_of(&teach::board_plan(&g));
+    let kind = crate::placement::round_kind(&g).ok_or("missing live wave")?;
+    g.set_ready(true).map_err(|e| format!("ready: {e:?}"))?;
+    g.resolve_stash();
+    g.finish_prep(false);
+    let sim = crate::env::sim_ctx();
+    let (mut metrics, pp) = if kind {
+        let hidden = g.round != g.d.boss_round();
+        g.hidden_layer_sum = g
+            .bonds
+            .iter()
+            .flatten()
+            .filter(|b| b.active)
+            .map(|b| b.layers)
+            .sum();
+        let mut team_lp = g.lp.max(0.);
+        g.phase = if hidden {
+            Phase::HiddenCore
+        } else {
+            Phase::FinalAssault
+        };
+        let out = teach::run_final_profile(&mut g, &sim, hidden, &mut team_lp, None, normal20);
+        let (hp, max_hp) = out.pool;
+        let share = if max_hp > 0. {
+            (1. - hp / max_hp).clamp(0., 1.)
+        } else {
+            0.
+        };
+        teach::finish_final(&mut g, &sim, hidden, &out, team_lp);
+        (
+            [
+                share,
+                u8::from(out.victory) as f64,
+                out.elapsed_real,
+                layers(&g) - before,
+                0.,
+            ],
+            out.pp,
+        )
+    } else {
+        g.phase = Phase::Combat;
+        let pp = teach::run_normal_live(&mut g, &sim);
+        g.phase = Phase::Settle;
+        let leaks = pp["leaked"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| x.is_object() && x["counted"] != false)
+            .count();
+        let kills = pp["killed"].as_f64().unwrap_or(0.);
+        teach::settle_normal(&mut g, &pp);
+        (
+            [lp - g.lp, leaks as f64, layers(&g) - before, kills, 0.],
+            pp,
+        )
+    };
+    metrics[4] = pp["tempLayerGains"]
+        .as_object()
+        .into_iter()
+        .flat_map(|x| x.values())
+        .filter_map(Value::as_f64)
+        .sum();
+    let mut result =
+        json!({"sig":signature,"source":record[5],"mode":record[4],"ms":ms,"result":metrics});
+    if record[3].is_object() {
+        // Sampling is gated by ECON_FORMATION_SAMPLE in the training binary.
+        // Only the chosen action has a target. The committed layer difference
+        // already includes the end-of-prep effects.
+        let mut experience = record[3].clone();
+        experience["position"] = json!(0);
+        experience["return"] = json!(metrics);
+        result["experience"] = experience;
+    }
+    Ok(result)
+}
+
+impl Server {
+    pub(super) fn fixed_round(&mut self, req: &Value) -> Result<Value, String> {
+        let normal20 = match req["difficulty"].as_str() {
+            Some("normal20") => true,
+            None | Some("cookbook") => false,
+            Some(_) => return Err("unknown difficulty profile".into()),
+        };
+        if normal20
+            && (std::env::var_os("SH_ENEMY_BUFFS").is_some()
+                || std::env::var_os("SH_ENEMY_BLEND").is_some())
+        {
+            return Err("normal20 cannot use extra enemy buffs".into());
+        }
+        let ids = req["ids"].as_array().ok_or("missing ids")?;
+        let paths = req["models"].as_array().ok_or("missing models")?;
+        if paths.is_empty() || req.get("plans").is_some() || req.get("seeds").is_some() {
+            return Err("expected fixed models and game IDs".into());
+        }
+        if paths.len() != 1 && std::env::var_os("ECON_FORMATION_SAMPLE").is_some() {
+            return Err("training rollouts require a single policy".into());
+        }
+        let mut models = vec![];
+        let mut names = HashSet::new();
+        for value in paths {
+            let path = value.as_str().ok_or("invalid path")?;
+            if !names.insert(path) {
+                return Err("repeated model".into());
+            }
+            if !self.players.contains_key(path) {
+                let m = crate::gen::GenRs::load_current(path)?;
+                self.players.insert(path.to_owned(), Arc::new(m));
+            }
+            models.push(Arc::clone(&self.players[path]));
+        }
+        let mut jobs: Vec<Box<dyn FnOnce() -> Result<Value, String> + Send>> = vec![];
+        for id in ids {
+            let id = id.as_u64().ok_or("invalid id")?;
+            let b = self
+                .states
+                .remove(&id)
+                .ok_or("unknown or already settled snapshot")?;
+            if b.co.is_some() {
+                return Err("solo rosters only".into());
+            }
+            for model in &models {
+                let game = SendGame::of(&b.g.0);
+                let policy = Arc::clone(model);
+                jobs.push(Box::new(move || settle(game, policy, normal20)));
+            }
+        }
+        let mut rows = vec![];
+        for job in self.pool.map(jobs) {
+            rows.push(job??);
+        }
+        Ok(
+            json!({"op":"fixed_round","ids":ids,"difficulty":if normal20 {"normal20"}else{"cookbook"},"rows":rows.chunks(models.len()).collect::<Vec<_>>()}),
+        )
+    }
+}

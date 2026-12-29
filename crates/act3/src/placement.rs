@@ -72,6 +72,9 @@ impl Proposal {
 }
 
 pub trait PlacementProvider {
+    /// Keep teacher battles and hidden-stage probes out of this provider's turns.
+    fn direct_only(&self, _boss: bool) -> bool { false }
+
     /// Log the initial layout directly when this round needs no inference.
     fn keep_current(&self, _boss: bool) -> bool { false }
 
@@ -143,16 +146,9 @@ fn apply(g: &mut Game, plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Option<Value>, String> {
-    let Some(boss) = round_kind(g) else { return Ok(None) };
-    if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) {
-        return Ok(None);
-    }
-    let start = teach::board_plan(g);
-    if provider.keep_current(boss) {
-        provider.applied(g.round, &start, &Value::Null);
-        return Ok(None);
-    }
+pub(crate) fn propose(
+    g: &mut Game, provider: &mut dyn PlacementProvider, start: &Plan, boss: bool,
+) -> Result<Proposal, String> {
     let wave = if boss {
         teach::selected_boss_wave(g)
     } else {
@@ -163,9 +159,22 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
     let request = Request {
         round: g.round, boss, seed, game_seed: g.seed,
         state: teach::state_of(g, &wave, boss), summons: teach::summon_info(g),
-        current: &start, positional: &|plan| teach::prep_positional(g, plan),
+        current: start, positional: &|plan| teach::prep_positional(g, plan),
     };
-    let mut answer = match provider.propose(request) {
+    provider.propose(request)
+}
+
+pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Option<Value>, String> {
+    let Some(boss) = round_kind(g) else { return Ok(None) };
+    if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) {
+        return Ok(None);
+    }
+    let start = teach::board_plan(g);
+    if provider.keep_current(boss) {
+        provider.applied(g.round, &start, &Value::Null);
+        return Ok(None);
+    }
+    let mut answer = match propose(g, provider, &start, boss) {
         Ok(answer) => answer,
         Err(reason) => {
             provider.applied(g.round, &start, &json!(reason));

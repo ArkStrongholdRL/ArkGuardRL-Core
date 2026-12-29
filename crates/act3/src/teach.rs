@@ -1148,9 +1148,18 @@ fn with_diy_rec(d: &crate::data::Data, c: CId, mut v: Value) -> Value {
     let r = &d.ch(c).raw;
     if r.get("diyFor").map(|x| x.is_string()).unwrap_or(false) {
         v.as_object_mut().unwrap().insert("rec".into(), json!({ "bonds": r.get("bonds").filter(|x| x.is_array()).cloned().unwrap_or(json!([])),
-            "position": r.get("position").cloned().unwrap_or(Value::Null), "canHitFly": jsv::truthy(r.get("canHitFly")), "rangeGrid": r.get("rangeGrid").cloned().unwrap_or(Value::Null) }));
+            "stats": r.get("stats"), "skill": r.get("skill"), "attackKind": r.get("attackKind"), "dmgType": r.get("dmgType"),
+            "subProfessionId": r.get("subProfessionId"), "position": r.get("position").cloned().unwrap_or(Value::Null), "canHitFly": jsv::truthy(r.get("canHitFly")), "rangeGrid": r.get("rangeGrid").cloned().unwrap_or(Value::Null) }));
     }
     v
+}
+
+/// Public preparation schedule only. Per row: enemy, route, start, count, interval, kind.
+/// No combat RNG, action scores, future states or simulator calls.
+pub fn formation_groups(wave: &WaveJs) -> Value {
+    Value::Array(wave.spawns.iter().map(|sp| {
+        json!([sp["enemyKey"], sp["routeIndex"], sp["time"], sp["count"], sp["interval"], sp["tag"]])
+    }).collect())
 }
 
 /// stateOf(m, ps, boss)
@@ -1177,7 +1186,7 @@ pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
     let dm: Vec<Value> = g.deploy_map_now().iter().map(|(k, m)| json!([key_str(*k), if *m { "melee" } else { "ranged" }])).collect();
     let mut state = json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
         "lvl": g.shop.level, "cap": g.deploy_cap(), "band": g.band_id, "P": null, "pieces": pieces, "bonds": bonds, "layers": layers, "deployMap": dm,
-        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes } });
+        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes, "groups": formation_groups(wave) } });
     if let (true, Some((side, offset))) = (boss, g.coop_boss_side) {
         state["side"] = json!(side);
         state["colOffset"] = json!(offset);
@@ -1273,12 +1282,21 @@ pub trait FinalObserver {
     fn attach(&mut self, battle: &mut crate::sim::Battle);
     fn frame(&mut self, battle: &crate::sim::Battle, team_lp: f64);
 }
-pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, mut observer: Option<&mut dyn FinalObserver>) -> FinalOut {
+pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, observer: Option<&mut dyn FinalObserver>) -> FinalOut {
+    run_final_profile(g, sim, hidden, team_lp, observer, false)
+}
+
+/// The lower-policy benchmark can also use the original, unpressured L20
+/// round table and native countdown. Regular game callers always pass false.
+pub(crate) fn run_final_profile(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, mut observer: Option<&mut dyn FinalObserver>, normal20: bool) -> FinalOut {
     let kind = if hidden { "hidden" } else { "boss" };
     let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
     let br = sim.data.raw["game"]["bossRules"].clone();
     let max_hp = crate::jsmath::max(1.0, br["poolHp"][&bid].as_f64().unwrap());
-    let max_hp = crate::realfix::pool_extra(max_hp, 1).unwrap_or(max_hp);
+    let max_hp = if normal20 {
+        // The training multiplier applies to the final assault alone.
+        if hidden { max_hp } else { (max_hp * 1.75).round() }
+    } else { crate::realfix::pool_extra(max_hp, 1).unwrap_or(max_hp) };
     let wave = boss_wave(g.d, &g.setup, g.round, &bid);
     let spawns = boss_field_spawns(g.d, g.round, &wave, &g.bounties, "ai_0");
     g.deploy_map_now();
@@ -1293,10 +1311,13 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     let seed = crate::rng::derive_seed(g.seed, &format!("b1:{}", g.round));
+    let field_scale = if normal20 {
+        Value::Object(enemy_scale(g.d, g.round))
+    } else { boss_flag_scale(g.d, &br, g.round) };
     let spec = json!({
         "fieldId": "b1", "kind": kind, "seed": seed, "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
         "timeLimit": null, "players": [input], "spawns": sanitize_spawns(g.d, spawns, None), "routes": wave.routes,
-        "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": boss_flag_scale(g.d, &br, g.round) },
+        "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": field_scale },
         "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid, "boss": { "poolHp": jn(max_hp), "poolMax": jn(max_hp) },
     });
     if let Some(p) = std::env::var("SH_DUMP_BATTLES").ok().filter(|s| !s.is_empty()) {
@@ -1314,7 +1335,8 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
     { let l = loss.clone(); b.on("lpLoss", Rc::new(move |_bt: &mut crate::sim::Battle, c: &mut crate::sim::hooks::Ctx| l(c.amount)), -1000.0, crate::sim::hooks::Owner::Tag("match".into()), false); }
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan());
     let start_real = lt.unwrap_or(br["overtimeAfterReal"].as_f64().unwrap());
-    let (scale, drain) = (boss_time_scale(&br, g.d.is_solo()), br["overtimeDrainReal"].as_f64().unwrap());
+    let scale = if normal20 { br["timeScale"].as_f64().unwrap_or(2.0) } else { boss_time_scale(&br, g.d.is_solo()) };
+    let drain = br["overtimeDrainReal"].as_f64().unwrap();
     let cap = (3700.0 / b.dt).ceil() as usize;
     let (mut ticks, mut steps, mut applied) = (0usize, 0usize, 0.0f64);
     let pool_hp = |b: &crate::sim::Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
@@ -1347,6 +1369,11 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
             }
         }
         let over = ticks as f64 * b.dt / scale - start_real;
+        if normal20 && over >= -1e-8 {
+            // Count the frame at the deadline, then stop without LP overtime.
+            if !b.finished { b.force_end("timeout"); }
+            break;
+        }
         let due = if over >= 1.0 { over.floor() * drain } else { 0.0 };
         if due > applied { let d = due - applied; applied = due; loss(d); }
         if let Some(obs) = observer.as_mut() { obs.frame(&b, team.get()); }
@@ -1620,6 +1647,14 @@ fn gen_model(g: &Game) -> Option<&'static crate::gen::GenRs> {
 fn legacy_model(boss: bool) -> Option<&'static crate::gen::GenRs> {
     if boss { crate::gen::rs() } else { crate::gen::rs_normal().or_else(crate::gen::rs) }
 }
+/// Applies to the CLI generator. Explicit pool jobs inspect their own weights.
+pub fn direct_formation(_boss: bool) -> bool {
+    #[cfg(feature = "native-placement")]
+    { legacy_model(_boss).is_some_and(|m| m.is_formation()) }
+    #[cfg(not(feature = "native-placement"))]
+    { false }
+}
+
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     #[cfg(feature = "native-placement")]
     return post_generator(gen_model(g), g.seed, gc, body);
@@ -1714,14 +1749,15 @@ impl<'a> Generator<'a> {
 
     #[cfg(feature = "native-placement")]
     pub fn legacy(cfg: &'a GenCfg, boss: bool) -> Self {
-        let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
         let model = legacy_model(boss);
+        let scorer = if model.is_some_and(|m|m.is_formation()) || (boss && !scorer_leader()) { None } else { crate::gen::scorer() };
         let scoring_model = scorer.and_then(|_| crate::gen::rs_normal().or_else(crate::gen::rs));
         Self { cfg, backend: NativeGenerator { model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() } }
     }
 
     #[cfg(feature = "native-placement")]
     pub fn native(cfg: &'a GenCfg, model: &'a crate::gen::GenRs, scorer: Option<&'a crate::gen::ScorerRs>) -> Self {
+        let scorer = if model.is_formation() { None } else { scorer };
         Self { cfg, backend: NativeGenerator { model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 } }
     }
 }
@@ -1742,10 +1778,20 @@ impl crate::placement::PlacementProvider for Generator<'_> {
         #[cfg(feature = "native-placement")]
         let (status, out, r) = {
             let scorer = self.backend.scorer;
+            if self.backend.model.is_some_and(|m| m.is_formation()) {
+                body["mode"] = json!("b");
+            }
             if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(self.backend.samples); body["plans"] = json!(true); }
             // the summon phase (2026-12-18): a generator that has it gets the seat's summons with the state and answers with a layout that
             // fields them (not with the scorer's candidate pick: the scorer has no summon input)
             if scorer.is_none() && self.backend.model.map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = request.summons; }
+            #[cfg(feature="legacy-tools")]
+            if self.backend.model.is_some_and(|m| m.is_formation()) {
+                static SAMPLE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+                if let Some(salt)=SAMPLE.get_or_init(||std::env::var("ECON_FORMATION_SAMPLE").ok()?.parse().ok()){
+                    body["formation_sample"]=json!(request.seed ^ *salt);
+                }
+            }
             post_generator(self.backend.model, request.game_seed, gc, &body)?
         };
         #[cfg(not(feature = "native-placement"))]
@@ -1774,9 +1820,15 @@ impl crate::placement::PlacementProvider for Generator<'_> {
         let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
         let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
         let src = match &picked { Some((_, s)) => json!(s), None => truthy(r.get("src")).unwrap_or(Value::Null) };
+        let plan=crate::placement::parse_plan(&Value::Array(plan))?;
+        #[cfg(all(feature="legacy-tools",feature="native-placement"))]
+        let gain=if let Some(exp)=r.get("experience").filter(|_|body.get("formation_sample").is_some()){
+            let mut row=exp.clone();
+            row["position"]=jn((request.positional)(&plan));
+            row
+        }else{gain};
         Ok(crate::placement::Proposal {
-            plan: crate::placement::parse_plan(&Value::Array(plan))?,
-            gain, mode, source: src, fallback: truthy(r.get("fallback")).unwrap_or(Value::Null),
+            plan, gain, mode, source: src, fallback: truthy(r.get("fallback")).unwrap_or(Value::Null),
         })
     }
 }
@@ -2019,6 +2071,8 @@ fn gen_search_normal(g: &mut Game, gc: &GenCfg, k: usize, m: usize) -> Result<Op
     Ok(Some(json!([g.round, if changed { 1 } else { 0 }, if ok { 1 } else { 0 }, jn(crate::jsmath::fixed_num(bv - v0, 3)), "nsearch", json!(format!("{}/{}", best, cands.len())), Value::Null])))
 }
 pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
+    #[cfg(feature="native-placement")]
+    if gen_model(g).is_some_and(|m| m.is_formation()) { return gen_pick(g,gc); }
     if let Some((k, m)) = gen_search_normal_cfg() {
         let normal = crate::placement::round_kind(g) == Some(false);
         if normal && !g.board.v.is_empty() && g.board.v.iter().any(|x| x.1.kind == Kind::Chess) && !g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) {

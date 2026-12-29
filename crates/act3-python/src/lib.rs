@@ -464,6 +464,8 @@ fn _act3(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Act3State>()?;
     m.add_class::<Act3Live>()?;
     m.add_class::<Act3Placement>()?;
+    #[cfg(feature = "native-placement")]
+    m.add_class::<placement::Act3Formation>()?;
     m.add("HAS_NATIVE_PLACEMENT", cfg!(feature = "native-placement"))?;
     m.add("BONDS", BONDS.to_vec())?;
     m.add("BANDS", PORTED_BANDS.to_vec())?;

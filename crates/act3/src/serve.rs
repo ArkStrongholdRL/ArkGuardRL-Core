@@ -49,6 +49,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::{mpsc, Arc, Mutex};
 
+#[cfg(feature = "native-placement")]
+mod fixed_round;
+
 /// a Game clone that may cross threads: its only non-Send field, the bot's field-model cache (an Rc), is emptied
 pub struct SendGame(pub Game<'static>);
 // SAFETY: `fm_cache` (RefCell<Option<(…, Rc<Model>)>>) is the only Rc in a Game; SendGame::of empties it in the thread
@@ -119,7 +122,10 @@ struct CoopCaptured { post: Vec<SendGame>, holder: usize, results: Vec<Option<Va
 // SAFETY: as SendGame — owned data only (the Games' Rc caches emptied by cap_clone / SendGame::of)
 unsafe impl Send for CoopCaptured {}
 
-struct Server { pool: Pool, shared: HashMap<String, &'static Shared>, states: HashMap<u64, Entry>, next_id: u64, cap: usize, teach: TeachCfg }
+struct Server {
+    #[cfg(feature = "native-placement")]
+    players: HashMap<String, Arc<crate::gen::GenRs>>,
+    pool: Pool, shared: HashMap<String, &'static Shared>, states: HashMap<u64, Entry>, next_id: u64, cap: usize, teach: TeachCfg }
 
 fn err(op: &str, msg: String) -> Value { json!({ "op": op, "error": msg }) }
 fn hard_ban_of(seed: u32, p: f64) -> bool { p > 0.0 && ((seed ^ 0x5bd1_e995).wrapping_mul(2654435761) as f64 / 4294967296.0) < p }
@@ -134,9 +140,75 @@ impl Server {
         if let Some(s) = self.shared.get(net) { return s; }
         // the process's mode (ECON_MODE: a co-op server plays coop_states)
         let mode = std::env::var("ECON_MODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "mode_single_20".into());
-        let s: &'static Shared = Box::leak(Box::new(Shared::load_mode(Some(net), &mode)));
+        // Offline rosters only need game tables. Never construct an economy
+        // policy or open an inference connection to restore a fixed board.
+        let weights = (!net.is_empty()).then_some(net);
+        let s: &'static Shared = Box::leak(Box::new(Shared::load_mode(weights, &mode)));
         self.shared.insert(net.to_string(), s);
         s
+    }
+
+    /// Apply the same proposal path used by live solo play to frozen
+    /// preparation snapshots. Neither the field nor the match RNG is advanced.
+    #[cfg(feature = "native-placement")]
+    fn place(&mut self, req: &Value) -> Result<Value, String> {
+        use crate::placement;
+        use crate::teach::{GenCfg, Generator};
+        let path = req["model"].as_str().ok_or("missing bundle")?;
+        if !self.players.contains_key(path) {
+            let m = crate::gen::GenRs::load_current(path)?;
+            self.players.insert(path.to_owned(), Arc::new(m));
+        }
+        let ids = req["ids"].as_array().ok_or("expected ids")?;
+        let mut jobs: Vec<Box<dyn FnOnce() -> Result<Value, String> + Send>> = Vec::new();
+        for k in ids {
+            let id = k.as_u64().ok_or("invalid snapshot id")?;
+            let b = self.states.get(&id).ok_or("unknown snapshot")?;
+            if b.co.is_some() { return Err("solo snapshots only".into()); }
+            let game = SendGame::of(&b.g.0);
+            let model = Arc::clone(&self.players[path]);
+            let boss = b.kind.is_some();
+            jobs.push(Box::new(move || {
+                let mut g = game;
+                let _view = crate::diy::ViewGuard::new();
+                if let Some(st) = g.0.diy.as_ref() { crate::diy::restore_view(st); }
+                let cfg = GenCfg { ports: vec![], all: true, mode: Some("b".into()), k: None };
+                let mut provider = Generator::native(&cfg, &model, None);
+                let t = std::time::Instant::now();
+                let start = teach::board_plan(&g.0);
+                let p = placement::propose(&mut g.0, &mut provider, &start, boss)?;
+                let ms = t.elapsed().as_secs_f64()*1000.;
+                Ok(json!({"id":id,"plan":teach::plan_out(&p.plan),"source":p.source,
+                          "mode":p.mode,"fallback":p.fallback,"ms":ms}))
+            }));
+        }
+        let mut replies = Vec::with_capacity(jobs.len());
+        for r in self.pool.map(jobs) { replies.push(r??); }
+        Ok(json!({"op":"place","rows":replies}))
+    }
+
+    /// A recorded mid-prep import for paired evaluation. Never feed its target tiles to the policy.
+    fn roster(&mut self, req: &Value) -> Result<Value, String> {
+        if self.states.len() >= self.cap { return Err("state pool full".into()); }
+        let seed = req["seed"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("missing seed")?;
+        let sh = self.shared("");
+        if !sh.d.is_solo() { return Err("only solo rosters supported".into()); }
+        let _view = crate::diy::ViewGuard::new();
+        let mut g = crate::env::RoundState::placement_roster(
+            sh, seed, req["band"].as_str().ok_or("missing band")?, &req["start"], req["core"].as_str(),
+        )?;
+        let kind = g.boss_wave.as_ref().map(|_| g.round != g.d.boss_round());
+        let wave = if kind.is_some() { teach::selected_boss_wave(&g) }
+                   else { teach::normal_wave(g.d, &g.setup, g.round) };
+        if wave.spawns.is_empty() { return Err("missing wave".into()); }
+        let mut st = teach::state_of(&mut g, &wave, kind.is_some());
+        st["start"] = teach::plan_out(&g.board.v.iter().map(|(k,p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect());
+        st["match"] = json!({"seed":seed,"factions":g.setup.factions});
+        st["summons"] = teach::summon_info(&g);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.states.insert(id, Entry { g: SendGame::of(&g), wave, kind, co: None });
+        Ok(json!({"op":"roster", "id":id, "state":st}))
     }
 
     fn states(&mut self, req: &Value, out: &mut impl Write) -> Value {
@@ -158,7 +230,7 @@ impl Server {
         } else { None };
         let diy = req["diy"].as_bool().unwrap_or(false);
         let cfg = Arc::new(Cfg { greedy: req["greedy"].as_bool().unwrap_or(false), phi: req["phi"].as_f64().unwrap_or(0.5), no_hunt: true, hard_ban,
-            salt: req["salt"].as_f64().unwrap_or(0.0), trace: false, teach: Some(tc), teach_battles: false, real, real_scale: 10.0, real_tb: false, pick: None, gen, l14: false, diy, band: crate::env::DEFAULT_BAND.to_string(), core: None });
+            salt: req["salt"].as_f64().unwrap_or(0.0), trace: false, teach: Some(tc), teach_battles: false, real, real_scale: 10.0, real_tb: false, pick: None, gen, l14: false, diy, band: req["band"].as_str().unwrap_or(crate::env::DEFAULT_BAND).to_string(), core: None });
         let sh = self.shared(&net);
         if diy && sh.diy.is_none() { return err("states", "diy: start the server with ECON_DIY=1 (and its 自选 data)".into()); }
         let mut got: Vec<Captured> = vec![];
@@ -556,7 +628,10 @@ fn piece_name(g: &Game, p: &Piece) -> String {
 
 /// the server loop (sh_env serve [threads] [cap]; SH_SERVE_THREADS / SH_SERVE_CAP)
 pub fn serve(threads: usize, cap: usize) {
-    let mut s = Server { pool: Pool::new(threads.max(1)), shared: HashMap::new(), states: HashMap::new(), next_id: 1, cap, teach: TeachCfg::from_env() };
+    let mut s = Server {
+        #[cfg(feature = "native-placement")]
+        players: HashMap::new(),
+        pool: Pool::new(threads.max(1)), shared: HashMap::new(), states: HashMap::new(), next_id: 1, cap, teach: TeachCfg::from_env() };
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     let _ = writeln!(out, "{}", json!({ "op": "ready", "threads": s.pool.n, "cap": cap, "version": crate::version::version() }));
@@ -599,6 +674,15 @@ pub fn serve(threads: usize, cap: usize) {
         while let Some((_, f)) = pend.pop_front() { let _ = writeln!(out, "{}", f()); }
         inflight = 0;
         let reply = match op.as_str() {
+            #[cfg(feature = "native-placement")]
+            "place" => s.place(&req).unwrap_or_else(|e| err("place", e)),
+            #[cfg(feature = "native-placement")]
+            "fixed_round" => s.fixed_round(&req).unwrap_or_else(|e| err("fixed_round", e)),
+            "roster" => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.roster(&req))) {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => err("roster",e),
+                Err(_) => err("roster","failed to import recorded prep".into()),
+            },
             "states" => s.states(&req, &mut out),
             "coop_states" => s.coop_states(&req, &mut out),
             "edit" => s.edit(&req),

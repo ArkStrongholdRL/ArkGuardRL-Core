@@ -14,6 +14,38 @@ use stronghold_rs::teach::{self, plan_out, Generator, Plan};
 #[cfg(feature = "native-placement")]
 use stronghold_rs::teach::GenCfg;
 
+/// A resident, immutable lower policy. No game pool, data directory or
+/// economy policy is needed. Concurrent calls release the GIL.
+#[cfg(feature = "native-placement")]
+#[pyclass(frozen)]
+pub(super) struct Act3Formation {
+    model: GenRs,
+}
+
+#[cfg(feature = "native-placement")]
+#[pymethods]
+impl Act3Formation {
+    #[new]
+    fn new(py: Python<'_>, path: &str) -> PyResult<Self> {
+        let model = py.detach(|| GenRs::load(path)).map_err(bad)?;
+        if !model.is_formation() {
+            return Err(bad("expected a direct formation bundle"));
+        }
+        Ok(Self { model })
+    }
+
+    #[getter]
+    fn version(&self) -> &str { &self.model.version }
+
+    /// Takes one public preparation snapshot as JSON and returns a deployment as JSON.
+    fn place(&self, py: Python<'_>, snapshot: &str) -> PyResult<String> {
+        py.detach(|| -> Result<String, String> {
+            let mut state = serde_json::from_str(snapshot).map_err(|e| e.to_string())?;
+            self.model.place_snapshot(&mut state).map(|decision| decision.to_string())
+        }).map_err(bad)
+    }
+}
+
 #[cfg(feature = "native-placement")]
 pub(super) struct Models {
     leader: Arc<GenRs>,
@@ -75,6 +107,18 @@ impl Policy {
 }
 
 impl PlacementProvider for Driver<'_> {
+    fn direct_only(&self, boss: bool) -> bool {
+        match &self.job.policy {
+            #[cfg(feature = "native-placement")]
+            Policy::Native(models) => {
+                if boss { models.leader.is_formation() } else { models.normal.is_formation() }
+            }
+            Policy::Legacy(cfg) => cfg.gen.as_ref().is_some_and(|gc| gc.all || boss)
+                && teach::direct_formation(boss),
+            _ => false,
+        }
+    }
+
     fn keep_current(&self, boss: bool) -> bool {
         match &self.job.policy {
             Policy::Builtin => true,

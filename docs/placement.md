@@ -41,6 +41,22 @@ while obs is not None:
 
 训练时可直接读取 `result["placement_fallbacks"]`。每个有回退原因的回合计一次，包含读档前完成的回合。旧版战斗搜索没有完整记录时返回 `None`。要区分非法布阵和模型自身回退，检查对应回合的 `fallback`。
 
+### 直接布阵权重
+
+`register_placement` 也接受直接布阵权重（bundle 内带 `formation` 段），用法与其他原生权重相同。这类权重自己给出最终阵型，引擎不再对该回合运行旧版教师搜索和战斗预演。没有该段的权重行为不变，默认布阵也不变。
+
+只需要布阵、不推进对局时，可用 `Act3Formation` 常驻加载同一份权重。它不需要数据目录，推理时释放 GIL，可跨线程共用。
+
+```python
+import json
+from arkguardrl_core._act3 import Act3Formation
+
+policy = Act3Formation("formation.genrs")
+plan = json.loads(policy.place(json.dumps(snapshot)))["plan"]
+```
+
+`snapshot` 是公开的备战盘面，字段与布阵请求的 `state` 相同，另可带 `summons`。返回的 `plan` 格式同上。`policy.version` 是权重对应的数据版本，独立调用时，仅当盘面带 `version` 才检查两者是否一致。目前只支持单人规程的 1–15 回合，14、15 回合须为 `boss=true`。权重不随仓库分发。
+
 ### 多人布阵（Rust）
 
 启用 `legacy-tools` 后，`coop::run_coop_with_placement` 按座位接受四个 `CoopPlacement`。每席可以沿用旧配置（`Legacy`）、保留初始布阵（`Builtin`）、传入实现 `PlacementProvider` 的原生或外部策略（`Provider`），或用 `CoopPlacement::recorded` 导入该席的布阵记录。经济决策仍由多人策略提供。

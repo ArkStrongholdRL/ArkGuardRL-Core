@@ -61,6 +61,52 @@ impl Details {
 }
 
 impl<'d> RoundState<'d> {
+    /// Import a single roster for the placement trainer. No economy decisions or battles.
+    /// The hidden round is allowed here only, never as a new start for an economy rollout.
+    #[cfg(feature = "legacy-tools")]
+    pub(crate) fn placement_roster(
+        sh: &'d super::Shared, seed: u32, band: &str, start: &Value, core: Option<&str>,
+    ) -> Result<Game<'d>, String> {
+        let d = &sh.d;
+        let round = start["round"].as_i64().ok_or("missing round")?;
+        if !crate::seat::mid(start) || !(1..=d.boss_round()).contains(&round)
+            && Some(round) != d.hidden_round()
+        {
+            return Err("expected a mid-prep round on the solo field".into());
+        }
+        d.validate_band(band).map_err(|why| format!("band: {why}"))?;
+        let mut cfg = super::Cfg::for_seat();
+        cfg.band = band.into();
+        // Some fixed archives record the chosen starting group by its core.
+        // Replay the same legal group, retaining the original draw and bans.
+        cfg.core = core.map(str::to_owned);
+        cfg.real = true;
+        cfg.diy = false;
+        let mut state = Self::new(sh, &cfg, seed, Some(start));
+        if let Some(given) = start.get("diy").filter(|x| x.as_array().is_some_and(|v| !v.is_empty())) {
+            let mut bring = crate::diy::BringSt {
+                tier: 5, picks: vec![], used_owned: vec![], off: state.g.diy_off(),
+                tab: sh.diy.ok_or("need ECON_DIY=1")?,
+            };
+            state.g.diy_given(&sh.tabs, &mut bring, given)?;
+            state.g.diy_apply(&bring);
+        }
+        let mut setup = start.clone();
+        setup["round"] = serde_json::json!(round.min(d.boss_round()));
+        crate::seat::apply_start(&mut state.g, d, 1, true, &setup)?;
+        state.r = round;
+        state.g.preps_ended = round - 1;
+        state.g.round = round - 1;
+        let run = Session::new(sh, &cfg, seed, None, None, None, &state);
+        state.start_round(&run);
+        state.g.enter_prep();
+        crate::seat::apply_mid(&mut state.g, d, start)?;
+        if !state.g.command_drafts.is_empty() {
+            return Err("recorded prep missing commander draft choice".into());
+        }
+        Ok(state.g)
+    }
+
     /// Return true when the episode should advance to another round.
     pub(super) fn play_round(
         &mut self,
