@@ -53,7 +53,7 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           repository: ArkStrongholdRL/ArkHarness-static
-          ref: 3df21c22862bfacb69387cdf3afd05f95f6d4f89
+          ref: 5e6c4a15be4e58bfa8d8a4e9dc8467634e8a2faa
           path: static
           sparse-checkout: |
             alpha-ark
@@ -76,18 +76,7 @@ jobs:
           cp -r $source/data/. bundle/data/
           cp -r static/data/act3autochess-v3_1_2 bundle/data/stronghold-protocol/
           cp $source/training/econ/versions/v3_1_2/loadout.json bundle/data/loadout_v3_1_2.json
-          cp $source/engine/tables_v3_1_2.json bundle/engine/
-          python - <<'EOF'
-          # Training matches read the small self-pick pool. It is the published table cut down to diy_pool.json, in its order.
-          import json
-          pool = json.load(open('bundle/data/pool/diy_pool.json'))['pool']
-          table = json.load(open('static/alpha-ark/engine/diy_v3_1_2_all.json'))
-          for tier in table['tiers'].values():
-              cands = {(c['charId'], c['skillIndex']): c for c in tier['cands']}
-              tier['cands'] = [cands[p['charId'], p['skill'] - 1] for p in pool]
-          table.update(pool='diy_pool.json', tokens={})
-          json.dump(table, open('bundle/engine/diy_v3_1_2.json', 'w'), ensure_ascii=False)
-          EOF
+          cp $source/engine/{tables,diy}_v3_1_2.json bundle/engine/
           cp formation-v2.genrs bundle/models/
       # Live and training matches configure the engine differently, so each file gets its own process.
       - name: Test the placement
