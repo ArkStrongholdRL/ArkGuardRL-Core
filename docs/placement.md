@@ -6,7 +6,7 @@
 
 ## 每局选择布阵方式
 
-先按 [使用示例](../README.md#使用) 创建 `env`，再在 `reset` 传入 `placement`。省略时沿用旧版环境变量配置。显式选择时，同一池里的各局可以用不同策略。
+先按 [使用示例](../README.md#使用) 创建 `env`，再在 `reset` 传入 `placement`。省略时使用数据目录中的 `models/formation-v2.genrs`。显式选择时，同一池里的各局可以用不同策略。
 
 | `placement` | 行为 |
 | --- | --- |
@@ -40,6 +40,31 @@ while obs is not None:
 `result["placements"]` 按回合记录实际采用的 `plan` 和 `fallback`。存档的 `state.layouts` 是已完成回合的 JSON 字符串，也能直接传给 `env.reset(..., layouts=...)`。重放需要相同开局和经济动作。仅续打请用 `env.load(state)`。旧版战斗搜索无法提供完整记录时，两者均为 `None`。
 
 训练时可直接读取 `result["placement_fallbacks"]`。每个有回退原因的回合计一次，包含读档前完成的回合。旧版战斗搜索没有完整记录时返回 `None`。要区分非法布阵和模型自身回退，检查对应回合的 `fallback`。
+
+### 直接布阵权重
+
+`register_placement` 也接受直接布阵权重（bundle 内带 `formation` 段），用法与其他原生权重相同。这类权重自己给出最终阵型，引擎不再对该回合运行旧版教师搜索和战斗预演。没有该段的权重行为不变。默认布阵 `models/formation-v2.genrs` 属于这一类。
+
+权重由 ModelScope 的 [HarcoChen/ark-field](https://modelscope.cn/models/HarcoChen/ark-field) 单独分发。按数据目录中 `reference.json` 的版本下载，核对 [SHA256SUMS](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/SHA256SUMS) 后保存为 `models/formation-v2.genrs`。两个版本的文件同名，不能混用。
+
+| 游戏数据 | V2 权重 | SHA-256 |
+| --- | --- | --- |
+| `act3autochess@V3_1_2` | [下载 V3.1.2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs) | `5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33` |
+| `act3autochess@V3_1_1` | [下载 V3.1.1](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_1/formation-v2.genrs) | `124c6c1ed4545a34b6d7747c9938fe6dab3cc5d79eae59c9d8493918a84b2161` |
+
+验证布阵时，将 `ACT3_TEST_DATA` 指向数据目录，运行 `python -m unittest discover -s tests -p test_placement.py -v`。设置 `ACT3_SH_ENV` 为启用 `legacy-tools` 构建的 `sh_env` 可执行文件路径，还会验证单回合结算失败后能否重试。缺少权重时依赖 V2 的测试会跳过。
+
+只需要布阵、不推进对局时，可用 `Act3Formation` 常驻加载同一份权重。它不需要数据目录，推理时释放 GIL，可跨线程共用。
+
+```python
+import json
+from arkguardrl_core._act3 import Act3Formation
+
+policy = Act3Formation("formation.genrs")
+plan = json.loads(policy.place(json.dumps(snapshot)))["plan"]
+```
+
+`snapshot` 可以直接传入 `external` 返回的 `obs["placement"]`，也可以传入带 `summons` 的备战盘面。两处都提供召唤物时，优先使用 `state.summons`。返回的 `plan` 格式同上。`policy.version` 是权重对应的数据版本，独立调用时，仅当盘面带 `version` 才检查两者是否一致。目前只支持单人规程的 1–15 回合，14、15 回合须为 `boss=true`。权重不随仓库分发。
 
 ### 多人布阵（Rust）
 

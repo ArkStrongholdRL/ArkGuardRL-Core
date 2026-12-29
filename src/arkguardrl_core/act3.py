@@ -65,7 +65,7 @@ def load(data):
         'ECON_DIY': '1', 'ECON_DIY_POOL': f'{root}/data/pool/diy_pool.json',
         'ECON_DIY_TIERS': '5',
         'SH_ENEMY_BUFFS': f'{root}/training/econ/full/enemy_buffs_single20.json',
-        'ECON_GEN_RS': f'{root}/models/placement-v0.2.0.genrs', 'ECON_GEN_MODE': 'b', 'ECON_REAL_PICK': 'all',
+        'ECON_GEN_RS': f'{root}/models/formation-v2.genrs', 'ECON_GEN_MODE': 'b', 'ECON_REAL_PICK': 'all',
         'ECON_REAL': '1', 'ECON_REAL_TB_MODE': 'linear', 'ECON_PHI': '0', 'ECON_NOHUNT': '1',
         'ECON_MORPHFEAT': '1', 'ECON_POTENTIAL': '1', 'ECON_CULTIVATE': '6=3,*=0',
         'ECON_NO_ITEM_SELL': '1', 'ECON_OFFER_WAIT': '1', 'ECON_ITEM_DESTROY': '0', 'ECON_OFFER_FEAT': '1', 'ECON_MERGE_FEAT': '1',
@@ -100,7 +100,7 @@ class Act3Env:
                                      str(scorer) if scorer else None)
 
     def reset(self, seed, band='band_bonus', core=None, start=None, *, placement=None, layouts=None):
-        """Choose builtin, external, recorded, a registered name, or the legacy default."""
+        """Choose builtin, external, recorded, a registered name, or the default V2 model."""
         self.pool.reset(0, seed, band, core, None if start is None else json.dumps(start),
                         placement, layouts if layouts is None or isinstance(layouts, str) else json.dumps(layouts))
         return self._next()

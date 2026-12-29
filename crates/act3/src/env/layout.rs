@@ -21,12 +21,16 @@ impl<'d> RoundState<'d> {
             &mut run.tr,
         );
         self.finish_inventory(run);
-        self.place(run, keep);
+        let direct = self.place(run, keep);
         if crate::bot::summon_place_on() {
             self.g.place_summons();
         }
-        self.sample_teacher(run);
-        self.score_layout(run);
+        // The direct bundle owns its final action. Snapshot capture is safe,
+        // but no legacy teacher or combat probe may evaluate or replace it.
+        if !direct || run.capture.is_some() {
+            self.sample_teacher(run);
+        }
+        self.score_layout(run, direct);
     }
 
     fn finish_inventory(&mut self, run: &Session<'d, '_, '_, '_>) {
@@ -46,7 +50,7 @@ impl<'d> RoundState<'d> {
         record_deploy(g, &mut report.lp_real);
     }
 
-    fn place(&mut self, run: &mut Session<'d, '_, '_, '_>, keep: bool) {
+    fn place(&mut self, run: &mut Session<'d, '_, '_, '_>, keep: bool) -> bool {
         let cfg = run.cfg;
         if cfg.real && !keep {
             if let Some(pc) = cfg
@@ -72,20 +76,24 @@ impl<'d> RoundState<'d> {
             stake.gain = crate::stake::optimise(&mut self.g, &mut stake.tally);
         }
         if !cfg.real {
-            return;
+            return false;
         }
+        let mut direct = false;
         if let Some(boss) = placement::round_kind(&self.g).filter(|_| !keep && !skip) {
             let start = Instant::now();
             let result =
                 if let Some(provider) = run.seat.as_deref_mut().and_then(|s| s.placement(boss)) {
+                    direct = provider.direct_only(boss);
                     placement::decide(&mut self.g, provider)
                 } else if let Some(gc) = cfg.gen.as_ref().filter(|gc| gc.all || boss) {
+                    direct = teach::direct_formation(boss);
                     teach::gen_pick_or_search(&mut self.g, gc)
                 } else {
                     Ok(None)
                 };
             self.record_pick(start, result);
         }
+        if direct { return true; }
         // Measurements and labels also include retained and skipped layouts.
         if let Some(gc) = cfg.gen.as_ref() {
             if teach::gen_measure_on() {
@@ -95,6 +103,7 @@ impl<'d> RoundState<'d> {
                 teach::gen_label(&mut self.g, gc);
             }
         }
+        false
     }
 
     fn record_pick(&mut self, start: Instant, result: Result<Option<Value>, String>) {
@@ -161,13 +170,13 @@ impl<'d> RoundState<'d> {
         }
     }
 
-    fn score_layout(&mut self, run: &mut Session<'d, '_, '_, '_>) {
+    fn score_layout(&mut self, run: &mut Session<'d, '_, '_, '_>, direct: bool) {
         let (g, r, report) = (&mut self.g, self.r, &mut self.report);
         let (sh, cfg) = (run.sh, run.cfg);
         let sc = g.score_lineup(&sh.tabs, &sh.score, enemies_now(g));
         self.scores.push((r, sc.total, sc.dmg, sc.surv, sc.pen));
         self.phi = cfg.phi * sc.total;
-        if cfg.real {
+        if cfg.real && !direct {
             // Rehearsals must not touch the game's caches or per-round state.
             if let Some((w, m)) = teach::probe_cfg() {
                 let start = Instant::now();

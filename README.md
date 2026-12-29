@@ -12,7 +12,7 @@ cd ArkGuardRL-Core
 python -m pip install .
 ```
 
-按[数据准备](docs/commander.md#准备训练数据)从固定参考服和 AlphaArk v0.3.2 生成数据目录。默认布阵还需要 `models/placement-v0.2.0.genrs`。使用内置规则、外部布阵或回放时无需权重。
+按[数据准备](docs/commander.md#准备训练数据)从固定参考服和 AlphaArk v0.3.2 生成数据目录。默认布阵使用 V2，请[下载与游戏数据版本一致的权重](docs/placement.md#直接布阵权重)，放到数据目录的 `models/formation-v2.genrs`。要沿用旧布阵，用 `register_placement` 注册 `placement-v0.2.0.genrs` 并在 `reset` 指定。使用内置规则、外部布阵或回放时无需权重。
 
 [布阵与回放](docs/placement.md) · [规则维护与对拍](docs/commander.md)
 
@@ -60,7 +60,9 @@ obs, result = env.reset(1, core="ursusShip", start={
 })
 ```
 
-`keep=True` 跳过本轮的自动重排，仍可主动上下阵。给定的格子不可部署时会报错。可用 `disabled`、`stage`、`boss` 指定新对局的禁用盟约、地图和首领。传入 `disabled` 时，卡池和核心盟约观测都按录入列表生成。省略 `shop.slots` 时，商店按录入等级抽取。
+`round` 可设为隐藏核心所在回合（单人规程为 15）。此时视为已通过最终攻坚，按录入的生命和层数进入隐藏核心。`hidden` 不属于当前模式时会报错。
+
+`keep=True` 跳过本轮的自动重排，仍可主动上下阵。给定的格子不可部署时会报错。可用 `disabled`、`stage`、`boss`、`hidden` 指定新对局的禁用盟约、地图、首领和隐藏核心。传入 `disabled` 时，卡池和核心盟约观测都按录入列表生成。省略 `shop.slots` 时，商店按录入等级抽取。
 
 `env.load(state)` 恢复保存时的决策点。传入覆写参数时，普通回合回到回合开始，导入当回合回到录入的准备阶段，丢弃此后的操作。例如 `env.load(state, {"seed": 7})` 保留录入时的棋盘和商店，之后的刷新使用新种子。改动等级时，干员和装备分区各自保留原顺序，新增格留空，超出容量的格子移除。
 

@@ -74,6 +74,12 @@ impl<'d> RoundState<'d> {
         if !hidden {
             self.g.hidden_layer_sum = active_layers(&self.g);
             self.team_lp = max(0.0, self.g.lp);
+        } else if self.report.share_fa.is_none() {
+            // The match started at the Hidden Core round: Final Assault counts as won with the LP and layers given.
+            self.g.hidden_layer_sum = active_layers(&self.g);
+            self.team_lp = max(0.0, self.g.lp);
+            self.report.fa_lp = Some(self.g.lp);
+            self.report.share_fa = Some((1.0, self.team_lp));
         }
         self.g.phase = if hidden {
             Phase::HiddenCore
@@ -108,6 +114,16 @@ impl<'d> RoundState<'d> {
 
         // Snapshot the field before finish_final rounds team LP and commits gains.
         let share = depleted_share(out.pool);
+        #[cfg(feature = "legacy-tools")]
+        self.formation_return(&out.pp, |permanent, temp| {
+            json!([
+                share,
+                u8::from(out.victory),
+                out.elapsed_real,
+                permanent,
+                temp
+            ])
+        });
         if run.cfg.real {
             self.record_boss_result(&out, hidden, share, run.cfg.real_tb);
         }
@@ -180,6 +196,42 @@ impl<'d> RoundState<'d> {
         }
     }
 
+    /// Only a training pick has a record in the normally-null gain field.
+    #[cfg(feature = "legacy-tools")]
+    fn formation_return(&mut self, pp: &Value, metrics: impl FnOnce(f64, f64) -> Value) {
+        let Some(pick) = self.report.picks.last_mut() else {
+            return;
+        };
+        if pick[0].as_i64() != Some(self.r) || !pick[3].is_object() || !pick[6].is_null() {
+            return;
+        }
+        pick[3]["return"] = metrics(
+            teach::sum_obj(pp.get("layerGains")),
+            teach::sum_obj(pp.get("tempLayerGains")),
+        );
+    }
+
+    fn settle_normal(&mut self, pp: &Value) {
+        #[cfg(feature = "legacy-tools")]
+        let (lp_before, leaks_before) = (self.g.lp, self.g.stats.leaks);
+        teach::settle_normal(&mut self.g, pp);
+        #[cfg(feature = "legacy-tools")]
+        {
+            // Settlement applies the round cap and clamps remaining LP at zero.
+            let loss = lp_before - self.g.lp;
+            let leaks = (self.g.stats.leaks - leaks_before) as usize;
+            self.formation_return(pp, |permanent, temp| {
+                json!([
+                    loss,
+                    leaks,
+                    permanent,
+                    pp["killed"].as_f64().unwrap_or(0.),
+                    temp
+                ])
+            });
+        }
+    }
+
     fn normal_battle(&mut self, run: &Session<'d, '_, '_, '_>) -> Option<Outcome> {
         self.g.phase = Phase::Combat;
         let sim = run.sim.as_deref().unwrap();
@@ -194,7 +246,7 @@ impl<'d> RoundState<'d> {
         self.g.phase = Phase::Settle;
         #[cfg(feature = "legacy-tools")]
         let before = layercap::live_on().then(|| layercap::layers_of(&self.g));
-        teach::settle_normal(&mut self.g, &pp);
+        self.settle_normal(&pp);
         if detail_on() {
             if let Some(detail) = current_detail(&mut self.report.det, self.r) {
                 record_settlement(detail, &self.g);
@@ -321,4 +373,29 @@ fn fastboss_cfg() -> &'static Option<(String, f64)> {
             .unwrap_or(3.0);
         Some((path, limit))
     })
+}
+
+#[cfg(all(test, feature = "legacy-tools"))]
+#[test]
+fn training_loss_matches_settlement() {
+    use crate::env::{Cfg, Shared};
+    let sh = Shared::load_mode(None, "mode_single_20");
+    let cap = sh.d.lp_cap_per_round();
+    let mut leaked = vec![json!({"lpr": 2}); cap as usize + 3];
+    leaked.push(json!({"counted": false}));
+    let pp = json!({"leaked": leaked, "killed": 2});
+    for (lp, expected) in [(cap + 5, cap), (3, 3)] {
+        let mut state = RoundState::new(&sh, &Cfg::for_seat(), 1, None);
+        state.g.phase = Phase::Settle;
+        state.g.lp = lp as f64;
+        state
+            .report
+            .picks
+            .push(json!([state.r, 0, 0, {}, null, null, null]));
+        state.settle_normal(&pp);
+        let label = &state.report.picks[0][3]["return"];
+        assert_eq!(label[0].as_f64(), Some(expected as f64));
+        assert_eq!(label[1].as_f64(), Some((cap + 3) as f64));
+        assert_eq!(state.g.lp, (lp - expected) as f64);
+    }
 }
