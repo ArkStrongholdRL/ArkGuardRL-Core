@@ -21,36 +21,29 @@ pub(super) fn real_override(d: &Data, r: i64, key: &str, is_boss: bool, mods: &m
     }
 }
 
-/// a leader field's flags.enemyScale (bossRules, the round's scale for mid-fight summons) under SH_ENEMY_BUFFS
-pub fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
-    let mut base = br["enemyScale"][r.to_string()].clone();
-    let table = base.get("speedMul").and_then(Value::as_f64).unwrap_or(1.0);
-    let speed = training_speed(d, r, table);
-    match real_mul(d, r, "") {
-        Some((hp, atk)) => {
-            let speed = recorded_speed(&d.mode_id, has_march(r), speed);
-            let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": speed });
-            if let Some(mo) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, "") { set_motion(v.as_object_mut().unwrap(), mo); }
-            // SH_REAL_FIXES=summonexcl: `byKey` = the multipliers of every key some listed effect excludes (real_mul with that key),
-            // so a mid-fight summon takes its own (bosses.rs summon_mods): the official buffs spare 刺胄之弹 / 余音 from 补给线 /
-            // 攻坚装备XXXVII / LIX's HP as they spare them on the wave spawns (real_override). Off = the round's list with no exclusion.
-            if crate::realfix::on(crate::realfix::SUMMONEXCL) {
-                let mut by = Map::new();
-                for k in real_excluded_keys(d, r) { if let Some((h, a)) = real_mul(d, r, &k) {
-                    let mut o = json!({ "hpMul": h, "atkMul": a });
-                    if let Some((s, x)) = real_motion(d.raw.get("effects").unwrap(), &d.mode_id, r, &k) { o["aspdAdd"] = jn(x); if let Some(s) = s { o["speedMul"] = jn(s); } }
-                    by.insert(k, o);
-                } }
-                v.as_object_mut().unwrap().insert("byKey".into(), Value::Object(by));
+/// Summons share the wave's mode and round. The exported boss rules may
+/// describe a different mode (the Static bundle always contains solo 20).
+pub fn boss_flag_scale(d: &Data, r: i64) -> Value {
+    let mut scale = enemy_scale(d, r);
+    // A recorded schedule can exempt individual summons from some effects.
+    // Keep their overrides separate until summon_mods knows the enemy key.
+    if crate::realfix::on(crate::realfix::SUMMONEXCL) && real_effect_list(r).is_some() {
+        let mut by_key = Map::new();
+        for key in real_excluded_keys(d, r) {
+            let mut mods = Map::new();
+            real_override(d, r, &key, false, &mut mods);
+            // summon_mods overlays these fields on the base scale. An exempt
+            // unit must explicitly clear a round-wide attack speed bonus.
+            if scale.contains_key("aspdAdd") && !mods.contains_key("aspdAdd") {
+                mods.insert("aspdAdd".into(), json!(0));
             }
-            v
+            by_key.insert(key, Value::Object(mods));
         }
-        None => {
-            if speed != table && base.is_object() { base["speedMul"] = jn(speed); }
-            base
-        }
+        scale.insert("byKey".into(), Value::Object(by_key));
     }
+    Value::Object(scale)
 }
+
 /// the keys some effect of round r's SH_ENEMY_BUFFS list excludes (bbStr.enemy_exclude of its enemy_attribute_mul buffs), in
 /// first-seen order
 fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
@@ -112,9 +105,8 @@ fn solo_wave_and_leader_summons_share_training_speed() {
     let training = std::env::var("SH_SOLO_MOVE").as_deref() == Ok("training");
     for r in [14, 15] {
         d.mode["enemyScale"][r.to_string()]["speed"] = json!(1.0);
-        let rules = json!({"enemyScale": { (r.to_string()): {"speedMul": 1.0} }});
         let wave = enemy_scale(&d, r)["speedMul"].as_f64().unwrap();
-        let summon = boss_flag_scale(&d, &rules, r)["speedMul"].as_f64().unwrap();
+        let summon = boss_flag_scale(&d, r)["speedMul"].as_f64().unwrap();
         assert_eq!(wave, summon);
         if training { assert_eq!(wave, 1.3); }
     }

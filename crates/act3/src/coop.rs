@@ -787,7 +787,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         let spec = json!({
             "fieldId": fid, "kind": kind, "seed": seed, "matchSeed": c.seats[0].seed, "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
             "timeLimit": null, "players": inputs, "spawns": crate::battle::spec::sanitize_spawns(d, spawns, None), "routes": wave.routes,
-            "flags": dp_flags(d, &[("layerGainsEnabled", json!(d.boss_layer_gains_enabled())), ("enemyScale", crate::waves::field::boss_flag_scale(d, &br, round))]),
+            "flags": dp_flags(d, &[("layerGainsEnabled", json!(d.boss_layer_gains_enabled())), ("enemyScale", crate::waves::field::boss_flag_scale(d, round))]),
             "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid, "boss": { "poolHp": jn(max_hp), "poolMax": jn(max_hp) },
         });
         let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, seed, &fid, Some(crate::sim::boss::BossPool::shared(max_hp)));

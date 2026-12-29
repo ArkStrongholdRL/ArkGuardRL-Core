@@ -8,7 +8,7 @@
 
 ## 准备训练数据
 
-单人开发与 CI 共用 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/c63472362f0f92e5508cec3524237ac5636afb52) 和 [ModelScope V2 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs)。以下命令在新目录组装训练包，校验游戏表、配装摘要、单人首领血池和权重。工具保留全池实机表，另按 `diy_pool.json` 的顺序从全池选择对应技能。倍率表直接来自 Static 的 `alpha-ark/training/econ/full/enemy_buffs_single20.json`。
+单人开发与 CI 共用 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/611521ed0aef1ada6a957d8d21f822ac51b541c7) 和 [ModelScope V2 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs)。以下命令在新目录组装训练包，校验游戏表、配装摘要、单人首领血池和权重。工具保留全池实机表，另按 `diy_pool.json` 的顺序从全池选择对应技能。倍率表直接来自 Static 的 `alpha-ark/training/econ/full/enemy_buffs_single20.json`。
 
 ```sh
 export DATA=/path/to/act3-solo

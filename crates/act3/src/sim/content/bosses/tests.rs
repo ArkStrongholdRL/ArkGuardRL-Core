@@ -84,3 +84,42 @@ fn eel_breaks_shield_immediately_and_boosts_only_the_next_attack() {
         assert_eq!(b.error_count, 0, "{:?}", b.errors);
     }
 }
+
+#[test]
+fn pipe_summons_match_initial_echo_at_each_difficulty() {
+    use crate::battle::{spec::boss_candidate_opts, SeatTables, SimCtx};
+    use crate::data::{version_dir, Data};
+    use crate::game::{Game, Phase};
+    use crate::waves::field::boss_wave;
+
+    let data = test_data();
+    let sim = SimCtx { seat: SeatTables::from_simdata(&data.raw), data };
+    for (level, hp, atk) in [(15, 3.899902, 1.855489), (20, 8.885169, 2.143589)] {
+        let d = Data::load(&version_dir(), &format!("mode_single_{level}"));
+        let mut g = Game::new(&d, 137);
+        g.round = 14;
+        g.phase = Phase::Prep;
+        g.stage_id = Some("act3autochess_m02".into());
+        g.boss_id = Some("boss_3".into());
+        let wave = boss_wave(&d, &g.setup, g.round, "boss_3");
+        let spec = boss_candidate_opts(&mut g, &sim, &wave, &vec![], false);
+        let mut b = Battle::new(sim.data.clone(), &spec, 137, "test");
+        b.start();
+        // The wave places an echo at 0 s and the pipe at 1 s. Advance only
+        // the ability timer so the next scheduled echo cannot mask a missing summon.
+        b.time = 1.0;
+        b.process_spawns();
+        let initial = b.enemies.iter().copied().find(|&u| b.units[u].def_id == "enemy_9023_acdums").unwrap();
+        let before = b.units.len();
+        b.emit("tick", &mut Ctx { dt: 40.0, ..Default::default() });
+        let summoned = b.units[before..].iter().find(|u| u.def_id == "enemy_9023_acdums").unwrap();
+        if crate::sim::enemy_schedule::real_effect_list(g.round).is_none() {
+            assert_eq!(summoned.mods["hpMul"], hp);
+            assert_eq!(summoned.mods["atkMul"], atk);
+        }
+        for key in ["hpMul", "atkMul", "speedMul", "supplyHpMul", "roundEnemyExcludeEffect", "aspdAdd"] {
+            assert_eq!(summoned.mods.get(key), b.units[initial].mods.get(key), "L{level} {key}");
+        }
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
+    }
+}

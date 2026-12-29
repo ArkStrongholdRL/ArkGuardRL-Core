@@ -163,7 +163,6 @@ thread_local! {
 
 /// the real hidden-core field's spec (battle::run_final's, without a pool), for the leader's stats and the dummy's field
 fn field_spec(g: &mut Game, sim: &SimCtx, bid: Option<&str>, wave: &crate::waves::field::WaveJs, spawns: Vec<Value>, overrides: Value, seed: u32) -> Value {
-    let br = sim.data.raw["game"]["bossRules"].clone();
     let board = g.board.clone(); let bonds = g.bonds.clone();
     let mut input = battle_input(g, &sim.seat, &board, &bonds);
     input.as_object_mut().unwrap().insert("lpForBoss".into(), jn(g.lp));
@@ -173,7 +172,7 @@ fn field_spec(g: &mut Game, sim: &SimCtx, bid: Option<&str>, wave: &crate::waves
     let mut v = json!({
         "fieldId": "b1", "kind": "hidden", "seed": seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
         "timeLimit": null, "players": [input], "spawns": spawns, "routes": wave.routes,
-        "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": boss_flag_scale(g.d, &br, g.round) },
+        "flags": { "layerGainsEnabled": true, "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": boss_flag_scale(g.d, g.round) },
         "enemyOverrides": overrides, "waveId": wave.template_id,
     });
     if let Some(b) = bid { v.as_object_mut().unwrap().insert("bossId".into(), json!(b)); }

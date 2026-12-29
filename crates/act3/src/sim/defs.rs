@@ -41,7 +41,7 @@ pub fn shared_doc(path: &str) -> Json {
     docs.entry(path.to_string()).or_insert_with(|| {
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {}", path, e))).unwrap();
         // SH_BOSSRULES=<file> (联合模拟): the mode's boss rules (tools/gen_simdata.mjs --mode <modeId>: game.bossRules — the pool
-        // per player count, the co-op hidden-core gate, the mode's boss-round enemyScale) over the simdata's own; the defs are
+        // per player count, the co-op hidden-core gate) over the simdata's own; the defs are
         // the same in every mode, so one simdata serves both
         if let Some(p) = std::env::var("SH_BOSSRULES").ok().filter(|s| !s.is_empty()) {
             if v.get("game").map(|g| g.is_object()).unwrap_or(false) {
