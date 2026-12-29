@@ -48,6 +48,49 @@ jobs:
       - run: python -m pip install dist/*.whl
       - name: Import the extension
         run: cd / && python -c "from arkguardrl_core import _act3; print(len(_act3.BANDS), 'commanders')"
+      # The Python tests run on the public V3_1_2 data and the published V2 weights, both pinned.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          repository: ArkStrongholdRL/ArkHarness-static
+          ref: 3df21c22862bfacb69387cdf3afd05f95f6d4f89
+          path: static
+          sparse-checkout: |
+            alpha-ark
+            data
+      - uses: actions/cache@v4
+        if: github.event_name == 'pull_request'
+        with:
+          path: formation-v2.genrs
+          key: formation-v2-5c8475d20d13caad
+      - name: Assemble the test data
+        if: github.event_name == 'pull_request'
+        run: |
+          url=https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs
+          test -f formation-v2.genrs || curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o formation-v2.genrs "$url"
+          echo "5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33  formation-v2.genrs" | sha256sum -c
+          source=static/alpha-ark
+          mkdir -p bundle/data/stronghold-protocol bundle/engine bundle/models
+          echo '{"version": "act3autochess@V3_1_2"}' > bundle/reference.json
+          cp -r $source/training bundle/
+          cp -r $source/data/. bundle/data/
+          cp -r static/data/act3autochess-v3_1_2 bundle/data/stronghold-protocol/
+          cp $source/training/econ/versions/v3_1_2/loadout.json bundle/data/loadout_v3_1_2.json
+          cp $source/engine/tables_v3_1_2.json bundle/engine/
+          cp $source/engine/diy_v3_1_2_all.json bundle/engine/diy_v3_1_2.json
+          cp formation-v2.genrs bundle/models/
+      # Live and training matches configure the engine differently, so each file gets its own process.
+      - name: Test the placement
+        if: github.event_name == 'pull_request'
+        env:
+          ACT3_TEST_DATA: ${{ github.workspace }}/bundle
+        run: python -m unittest -v tests/test_placement.py
+      - name: Test the live interface
+        if: github.event_name == 'pull_request'
+        env:
+          ACT3_LIVE_DATA: ${{ github.workspace }}/static
+          ACT3_FORMATION: ${{ github.workspace }}/formation-v2.genrs
+        run: python -m unittest -v tests/test_live_session.py
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
