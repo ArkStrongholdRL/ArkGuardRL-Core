@@ -11,13 +11,11 @@ macro_rules! economy {
             let mut out = json!({});
             $(out[stringify!($field)] = json!(g.$field);)+
             if let Some(diy) = &g.diy { out["stock"] = json!(diy.stock); }
-            out["bond_refresh"] = json!(g.shop.bond_refresh);
             out
         }
 
         pub(super) fn load(g: &mut Game, data: &Value) -> Res<()> {
             $(g.$field = read(data, stringify!($field))?;)+
-            g.shop.bond_refresh = read(data, "bond_refresh")?;
             if let Some(diy) = &mut g.diy { diy.stock = read(data, "stock")?; }
             if g.pool.entries.len() != g.d.chess.len() || g.bonds.len() != g.d.bonds.len() {
                 return Err("checkpoint table mismatch".into());
@@ -34,6 +32,9 @@ fn read<T: serde::de::DeserializeOwned>(data: &Value, key: &str) -> Res<T> {
 
 economy!(
     live,
+    shop,
+    funds,
+    lp,
     hand,
     temp,
     board,

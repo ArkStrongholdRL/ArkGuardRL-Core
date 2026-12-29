@@ -7,6 +7,7 @@ mod input;
 mod output;
 mod receipt;
 
+pub(super) use action::resolve;
 pub(super) use input::{import, restore_ids, restore_observed};
 pub(super) use output::{command, export};
 use receipt::uncertain;
@@ -50,15 +51,11 @@ pub(super) fn run<'d>(
     let op = text(a, "op").ok_or("missing op")?;
     let shop_action = session && matches!(op, "refresh" | "freeze" | "upgrade");
     let gain = session && op == "gain";
-    let direct = session && matches!(op, "move" | "equip" | "destroy" | "command" | "prep");
-    let (id, price, slot) = if shop_action || gain || direct {
-        ("", 0, 0)
-    } else {
-        let id = text(a, "id").ok_or("missing target id")?;
-        let price = int(a, "price").filter(|x| *x >= 0).ok_or("invalid price")?;
-        let slot = a["slot"].as_u64().ok_or("missing slot")? as usize;
-        (id, price, slot)
-    };
+    let direct = session
+        && matches!(
+            op,
+            "move" | "equip" | "destroy" | "command" | "prep" | "choice"
+        );
     let mode = sh.d.mode_id.as_str();
     if !sh.d.config["modes"][mode].is_object()
         || text(&state["config"], "modeId").is_some_and(|s| s != mode)
@@ -89,11 +86,16 @@ pub(super) fn run<'d>(
     if (shop_action || op == "command") && (reward.is_object() || flag(shop, "rewardPending")) {
         return Err("outstanding reward".into());
     }
-    let target = if gain {
-        list(a, "grants").first().ok_or("empty observed grant")?
+    let price = int(a, "price").filter(|n| *n >= 0);
+    let (target, slot) = if gain {
+        (list(a, "grants").first().ok_or("empty observed grant")?, 0)
     } else if shop_action || direct {
-        &Value::Null
+        (&Value::Null, 0)
     } else {
+        let slot = a["slot"].as_u64().ok_or("missing slot")? as usize;
+        if price.is_none() && (!session || a.get("price").is_some()) {
+            return Err("invalid price".into());
+        }
         let row = if op == "sell" {
             let area = text(a, "area").ok_or("missing sale area")?;
             if !matches!(area, "board" | "hand") {
@@ -106,20 +108,22 @@ pub(super) fn run<'d>(
             list(shop, "slots")
         };
         let target = row.get(slot).ok_or("slot out of range")?;
-        if text(target, "id") != Some(id)
+        let id = text(target, "id").ok_or("missing target id")?;
+        if (!session || a.get("id").is_some()) && text(a, "id") != Some(id)
             || flag(target, "sold")
             || !matches!(text(target, "kind"), Some("chess" | "item"))
         {
             return Err("stale or unavailable target".into());
         }
         if op == "buy"
-            && (int(target, "price") != Some(price)
+            && (!int(target, "price")
+                .is_some_and(|n| n >= 0 && price.is_none_or(|quote| quote == n))
                 || reward.is_object()
                 || flag(shop, "rewardPending"))
         {
             return Err("stale price or outstanding reward".into());
         }
-        target
+        (target, slot)
     };
     if !session
         && ["hand", "temp", "board"]

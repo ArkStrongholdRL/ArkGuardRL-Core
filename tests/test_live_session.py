@@ -364,14 +364,18 @@ class SessionTest(unittest.TestCase):
         self.assertEqual([p and p['uid'] for p in r['patch']['temp']], [None]*4+[3])
 
     def test_tactic_is_consumed_once(self):
-        st = state()
-        st['self']['tacticUpgrades'] = {'chess': 1}
-        s = self.start(st)
-        r = s.issue(1, BUY)
+        s = self.start()
+        for seq, card in enumerate(('allybuff_select_4', 'allybuff_select_6'), 1):
+            self.assertTrue(s.issue(seq, dict(op='choice', card=dict(kind='tactic', id=card)))['applied'])
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.view()['state']['self']['tacticUpgrades'], {'chess': 1})
+        self.assertEqual(s.view()['state']['self']['shop']['freeRefreshes'], 2)
+        r = s.issue(3, dict(op='buy', slot=0))
         self.assertNotEqual(r['patch']['hand'][9]['id'], CARD['id'])
         self.assertEqual(s.view()['state']['self']['tacticUpgrades'], {})
         s = self.engine.restore_session(s.save())
-        self.assertEqual(s.issue(2, dict(BUY, slot=1))['patch']['hand'][8]['id'], CARD['id'])
+        self.assertEqual(s.issue(4, dict(op='buy', slot=1))['patch']['hand'][8]['id'], CARD['id'])
+        self.assertEqual(s.issue(5, dict(op='refresh'))['patch']['freeRefreshes'], 1)
 
     def test_expanded_shop_maps_device_order(self):
         st = state()
@@ -578,19 +582,21 @@ class SessionTest(unittest.TestCase):
     def test_move_rotate_equip_and_destroy(self):
         st = state()
         own = st['self']
-        own['hand'][0] = dict(CARD, uid=1)
-        own['temp'][4] = dict(kind='item', id=ITEM, uid=2)
-        own['temp'][3] = dict(kind='item', id='chess_item_1_02_e_a', uid=3)
+        own['hand'][0] = CARD
+        own['temp'][4] = dict(kind='item', id=ITEM)
+        own['temp'][3] = dict(kind='item', id='chess_item_1_02_e_a')
         s = self.start(st)
-        self.assertTrue(s.issue(1, dict(op='equip', itemUid=2, targetUid=1))['applied'])
+        hand = dict(area='hand', idx=0)
+        self.assertTrue(s.issue(1, {'op':'equip', 'from':dict(area='temp', idx=4), 'target':hand})['applied'])
         tile = dict(area='board', row=9, col=3)
         for seq, direction in enumerate(('RIGHT', 'LEFT'), 2):
-            r = s.issue(seq, dict(op='move', uid=1, to=tile, dir=direction))
+            s = self.engine.restore_session(s.save())
+            r = s.issue(seq, {'op':'move', 'from':hand if seq == 2 else tile, 'to':tile, 'dir':direction})
             self.assertTrue(r['applied'], r)
             self.assertEqual(r['patch']['board'][0]['dir'], direction)
-        self.assertFalse(s.issue(4, dict(op='move', uid=1, to=dict(area='hand', idx=20)))['applied'])
-        self.assertEqual(s.view()['state']['self']['board'][0]['itemUids'], [2])
-        self.assertTrue(s.issue(4, dict(op='destroy', uid=3))['applied'])
+        self.assertFalse(s.issue(4, {'op':'move', 'from':tile, 'to':dict(area='hand', idx=20)})['applied'])
+        self.assertEqual(s.view()['state']['self']['board'][0]['items'], [ITEM])
+        self.assertTrue(s.issue(4, {'op':'destroy', 'from':dict(area='temp', idx=3)})['applied'])
         self.assertFalse(any(s.view()['state']['self']['temp']))
 
     def test_withdraw_then_hand_only_next_round(self):

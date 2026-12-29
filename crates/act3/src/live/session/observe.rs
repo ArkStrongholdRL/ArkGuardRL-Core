@@ -6,7 +6,11 @@ fn merge(dst: &mut Value, src: &Value) -> Res<()> {
         return Err("invalid observation target".into());
     }
     for (k, v) in src.as_object().ok_or("expected object")? {
-        if matches!(k.as_str(), "match" | "self" | "shop" | "config") && v.is_object() {
+        if matches!(
+            k.as_str(),
+            "match" | "self" | "shop" | "config" | "bondChoice"
+        ) && v.is_object()
+        {
             merge(&mut dst[k], v)?;
         } else {
             dst[k] = v.clone();
@@ -54,13 +58,17 @@ impl<'d> Session<'d> {
         if round < old_round {
             return Err("stale round".into());
         }
-        let mut next = self.current.clone();
+        let mut next = self.screen.view(&game);
         let mut high = u64::from(game.uid_seq);
         let mut prep = Value::Null;
         let mut prep_due = self.prep_due;
         let mut resolved = false;
         if round > old_round {
             game.round = round;
+            let scale = wave::enemy_scale(&game.d.mode_id, round);
+            let live = game.live.as_mut().unwrap();
+            live.enemy_scale = scale.map(|v| (v[0], v[1]));
+            live.enemy_attack = scale.map(|v| (v[2], v[3]));
             game.rc = Default::default();
             prep_due = round == old_round + 1 && flag(req, "round_start");
             next.stats
@@ -86,6 +94,7 @@ impl<'d> Session<'d> {
             let action = json!({"op":"prep"});
             let missing = next.missing(&action);
             if !missing.is_empty() {
+                let before = next.clone();
                 // Only fill missing inputs here. The full frame is applied below
                 // after the hooks so an observed outcome always wins.
                 slots::resolve_frame(&next, &mut observed_state, &mut reads, &mut high)?;
@@ -109,14 +118,14 @@ impl<'d> Session<'d> {
                     next.state["self"]["shop"]["level"] = observed["shop"]["level"].clone();
                 }
                 next.normalize(&mut high)?;
-                next.correct_rows(&mut game, &self.current, high)?;
+                next.correct_rows(&mut game, &before, high)?;
                 if let Some(level) = int(&next.state["self"]["shop"], "level") {
                     game.shop.level = level;
                 }
             }
             let missing = next.missing(&action);
             if missing.is_empty() {
-                (prep, next) = Self::advance(sh, &next, &mut game, &action)?;
+                (prep, next) = Self::advance(sh, next, &mut game, &action)?;
                 high = high.max(prep["allocatedThrough"].as_u64().unwrap_or(0));
                 if let Some(patch) = prep["patch"].as_object_mut() {
                     patch.retain(|k, _| {
@@ -139,6 +148,12 @@ impl<'d> Session<'d> {
                 "refreshPrice",
                 "rewardOffer",
             ] {
+                if matches!(k, "freeRefreshes" | "refreshPrice")
+                    && round == old_round + 1
+                    && flag(req, "round_start")
+                {
+                    continue;
+                }
                 next.invalidate(k, "new round");
             }
             let rewards = list(&prep["patch"]["rewards"], "added");
@@ -303,6 +318,9 @@ impl<'d> Session<'d> {
             .retain(|key, _| next.needs.contains_key(key));
         next.correct_rows(&mut game, &before, high)?;
         let own = &observed_state["self"];
+        if observed_state["match"].get("bondChoice").is_some() {
+            super::super::import::restore_choice(&mut game, &next.state["match"]);
+        }
         if own["shop"].is_object() || round > old_round {
             restore_shop(&mut game, &next.state["self"]["shop"])?;
         }
@@ -317,9 +335,9 @@ impl<'d> Session<'d> {
         }
         self.game = game;
         self.prep_due = prep_due;
-        self.current = next;
+        self.screen = next.into_screen();
         self.frame = frame;
-        let mut response = json!({"status":"observed","needs":self.current.needs});
+        let mut response = json!({"status":"observed","needs":self.screen.needs});
         if !prep.is_null() {
             response["prep"] = prep;
         }

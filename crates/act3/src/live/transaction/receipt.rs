@@ -192,17 +192,7 @@ pub(super) fn describe(
             }
         }
     }
-    let unread_offer = g.has_item_merge_offer()
-        && (live.unknown_rack.is_some()
-            || unknown > 1
-            || unknown > 0
-                && (g.item_cards().iter().any(|p| g.completes_item_merge(p.id))
-                    || g.all_chess()
-                        .into_iter()
-                        .filter_map(|uid| g.piece(uid))
-                        .flat_map(|p| &p.items)
-                        .any(|it| g.completes_item_merge(it.id))));
-    if !added.is_empty() || (op == "reward" && !retained) || unread_offer {
+    if !added.is_empty() || (op == "reward" && !retained) || g.unread_item_offer() {
         observe.push("rewardOffer");
         reasons.push("observe next offer");
     }

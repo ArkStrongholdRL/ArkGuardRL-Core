@@ -147,15 +147,18 @@ session = engine.restore_session(checkpoint)
 - 只修正余额会保留计数。已知计数用 `stats` 覆盖，无法确认的用 `stats={"buys": None, "spent": None, "gold": None}` 等显式置为未知。Core 不根据余额差推断历史。
 - `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 4 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
 
+从存档恢复后，直接读 `view()["seq"]` 和 `view()["frame"]` 续接编号。当前指令费用见 `view()["command"]["currentCost"]`。单人规程 20 的敌人倍率由 Core 按回合提供，见 `view()["enemyScale"]`。预演和决策默认使用同一张表。
+
 布阵计划本身不改变实局。调用方按实际执行顺序逐步 `issue`，中断后只保留已提交的步骤。
 
 | `op` | 动作参数 |
 | --- | --- |
-| `buy`、`sell`、`reward` | 沿用单笔格式，奖励使用物理槽位。换组经实际观测确认再传入新的 `rewardOffer`。道具尚未消耗时可传 `sourceItemUid`，明确消耗目标时传 `consumeUid`。 |
+| `buy`、`sell`、`reward` | 购买和领奖只需物理槽位 `slot`，出售传 `from`。奖励道具和消耗对象可用 `sourceItem` 和 `consume` 指定位置。 |
+| `choice` | 传已选战术 `card={"kind":"tactic","id":...}`。引擎执行战术，剩余升级次数和免费刷新次数见 `self.tacticUpgrades` 与 `self.shop.freeRefreshes`。 |
 | `refresh`、`freeze`、`upgrade` | 刷新、冻结和升级由引擎处理。 |
 | `gain` | 只在看到整批原始赠品时提交一次，数量不齐时保留原状态和序号。只看到部分最终格子时用 `observe` 逐格校准。传 `source`（prep 或 choice）和 `grants`。 |
-| `move` | `uid` 和 `to={"area":"board","row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","idx":4}`。 |
-| `equip`、`destroy` | 穿戴和使用消耗品传 `itemUid` 与 `targetUid`。满装时用 `replaceSlot`（从 0 开始）或 `replaceUid`（也接受 `replace`）指定替换对象。省略时替换最早穿戴的装备，指定对象不匹配时拒绝操作。销毁传 `uid`。 |
+| `move` | `from={"area":"hand","idx":0}` 和 `to={"area":"board","row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","idx":4}`。 |
+| `equip`、`destroy` | 装备来源传 `from={"area":"temp","idx":4}`，穿戴目标用 `target` 指定手牌格或棋盘坐标。满装时用 `replaceSlot`（从 0 开始）或 `replaceUid`（也接受 `replace`）指定替换对象。省略时替换最早穿戴的装备，指定对象不匹配时拒绝操作。销毁只传 `from`。原 UID 参数仍可用。 |
 | `command` | 从 `view()["command"]` 读取 `currentCost`、`usable`、`reason` 和 `targets`。传选中的 `target`，可带 `effectId` 和 `price`。 |
 
 - 旧 Harness 读取的 `pending` 和 `pendingAreas` 始终为空，`confirm` 不再改变状态。已移除 `missed`、`confirm_through` 和 `settled_seq`。调用方直接提交观测，不再等待冲突或回滚报告。

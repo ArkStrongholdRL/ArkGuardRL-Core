@@ -465,10 +465,16 @@ impl<'d> Game<'d> {
         round_count(self, "command:equip") + 1.0 <= p.num("n", 0.0)
     }
 
-    pub(crate) fn has_item_merge_offer(&self) -> bool {
-        self.band_meta_row().into_iter().flat_map(buffs).any(|b| {
+    pub(crate) fn unread_item_offer(&self) -> bool {
+        let Some(draw) = self.live else { return false };
+        if draw.unknown_items == 0 && draw.unknown_rack.is_none() { return false; }
+        let eligible = self.band_meta_row().into_iter().flat_map(buffs).any(|b| {
             passive(b) == Some(Passive::MergeItems) && self.item_offer_available(Params(b))
-        })
+        });
+        eligible && (draw.unknown_rack.is_some() || draw.unknown_items > 1
+            || self.item_cards().iter().any(|p| self.completes_item_merge(p.id))
+            || self.all_chess().into_iter().filter_map(|u| self.piece(u))
+                .flat_map(|p| &p.items).any(|it| self.completes_item_merge(it.id)))
     }
 
     fn offer_after_item_merge(&mut self, p: Params<'_>) {

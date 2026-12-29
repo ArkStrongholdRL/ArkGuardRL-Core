@@ -209,6 +209,7 @@ impl Read {
         }
         let old = self.get(&view.state).unwrap_or(&Value::Null);
         let value = &mut self.value;
+        let unnumbered = value.get("uid").is_none();
         let mut previous = view.slot_hints.get(&self.path).unwrap_or(old);
         if value.get("uid").is_none() {
             let available = |p: &Value| {
@@ -242,6 +243,11 @@ impl Read {
             }
         }
         view.carry_identity(value);
+        if unnumbered && value.get("itemUids").is_none() && !list(value, "items").is_empty() {
+            let count = list(value, "items").len() as u64;
+            value["itemUids"] = json!(((*high + 1)..=(*high + count)).collect::<Vec<_>>());
+            *high += count;
+        }
         if !value["uid"].is_u64() || text(value, "kind").is_none() {
             return Err("missing piece kind or uid".into());
         }

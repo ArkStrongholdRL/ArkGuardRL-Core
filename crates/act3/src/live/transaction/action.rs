@@ -1,6 +1,62 @@
 //! Execute the validated operation through the same Game methods as training.
 use super::{flag, int, kind_id, list, num, offer_slots, text, Game, Kind, Offer, Res, TEMP_SIZE};
-use serde_json::Value;
+use serde_json::{json, Value};
+
+/// Resolve physical addresses against the visible frame, never a hidden slot.
+/// The rest of the action path is identical to an explicit UID request.
+pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Value> {
+    let op = text(action, "op").ok_or("missing op")?;
+    let mut a = action.clone();
+    for (field, key) in [
+        ("from", if op == "equip" { "itemUid" } else { "uid" }),
+        ("target", "targetUid"),
+        ("sourceItem", "sourceItemUid"),
+        ("consume", "consumeUid"),
+    ] {
+        let pos = &action[field];
+        let Some(area) = text(pos, "area") else {
+            continue;
+        };
+        let area = if area == "rack" { "temp" } else { area };
+        if op == "command"
+            && field == "target"
+            && area == "board"
+            && g.command_skill().and_then(|s| text(s, "targetType")) == Some("MAP_TILE")
+        {
+            a["target"] = json!({"row":pos["row"], "col":pos["col"]});
+            continue;
+        }
+        let row = list(own, area);
+        let i = match area {
+            "board" => row
+                .iter()
+                .position(|p| p["row"] == pos["row"] && p["col"] == pos["col"]),
+            "hand" | "temp" => pos["idx"]
+                .as_u64()
+                .or_else(|| pos["slot"].as_u64())
+                .map(|n| n as usize),
+            _ => None,
+        }
+        .ok_or("invalid physical position")?;
+        let p = row
+            .get(i)
+            .filter(|v| v["uid"].is_u64())
+            .ok_or("unobserved or empty position")?;
+        if a.get(key).is_some_and(|id| id != &p["uid"]) {
+            return Err("stale position".into());
+        }
+        if op == "command" && field == "target" {
+            a["target"] = json!({"uid":p["uid"]});
+        } else {
+            a[key] = p["uid"].clone();
+        }
+        if op == "sell" && field == "from" {
+            a["area"] = json!(area);
+            a["slot"] = json!(i);
+        }
+    }
+    Ok(a)
+}
 
 pub(super) fn execute(
     g: &mut Game,
@@ -10,7 +66,7 @@ pub(super) fn execute(
     reward: &Value,
     target: &Value,
     slot: usize,
-    price: i64,
+    price: Option<i64>,
 ) -> Res<()> {
     let uid = |key: &str| {
         a[key]
@@ -35,7 +91,11 @@ pub(super) fn execute(
                     g.move_to_board(id, coord("row")?, coord("col")?, dir)?;
                 }
                 Some("hand") => {
-                    g.move_to_hand(id, to["idx"].as_u64().ok_or("invalid hand index")? as usize)?
+                    let slot = to["idx"]
+                        .as_u64()
+                        .or_else(|| to["slot"].as_u64())
+                        .ok_or("invalid hand index")?;
+                    g.move_to_hand(id, slot as usize)?
                 }
                 _ => return Err("invalid destination".into()),
             }
@@ -88,6 +148,14 @@ pub(super) fn execute(
             if !g.use_command(target) {
                 return Err("unavailable command".into());
             }
+        }
+        "choice" => {
+            let card = &a["card"];
+            let id = text(card, "id").ok_or("missing choice id")?;
+            if text(card, "kind") != Some("tactic") || g.d.rec("effects", id).is_none() {
+                return Err("unknown choice".into());
+            }
+            g.apply_card(card);
         }
         "prep" => {
             g.finish_round_start();
@@ -149,19 +217,24 @@ pub(super) fn execute(
             g.level_up()?;
         }
         "sell" => {
-            if a["uid"] != target["uid"] {
+            if (!session || a.get("uid").is_some()) && a["uid"] != target["uid"] {
                 return Err("stale sale uid".into());
             }
-            let uid = target["uid"].as_u64().unwrap() as u32;
+            let uid = target["uid"].as_u64().ok_or("missing seller")? as u32;
             if !(session && flag(a, "estimated"))
-                && g.sell_price_of(g.piece(uid).ok_or("missing sale piece")?) != price as f64
+                && price.is_some_and(|quote| {
+                    g.piece(uid)
+                        .is_none_or(|p| g.sell_price_of(p) != quote as f64)
+                })
             {
                 return Err("sale quote differs".into());
             }
             g.sell(uid)?;
         }
         "reward" => {
-            if price != 0 || (!target["price"].is_null() && int(target, "price") != Some(0)) {
+            if price.is_some_and(|n| n != 0)
+                || (!target["price"].is_null() && int(target, "price") != Some(0))
+            {
                 return Err("not a free choice".into());
             }
             let slots = offer_slots(g.d, reward)?;
@@ -181,11 +254,8 @@ pub(super) fn execute(
             });
             // The source is consumed before the chosen recruit can merge
             // and return worn equipment to the newly freed rack slot.
-            if let Some(uid) = a.get("sourceItemUid").filter(|_| session) {
-                let uid = uid
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or("invalid reward source uid")?;
+            if session && a.get("sourceItemUid").is_some() {
+                let uid = uid("sourceItemUid")?;
                 if !g
                     .temp
                     .iter()
@@ -197,11 +267,8 @@ pub(super) fn execute(
                     return Err("unavailable reward source".into());
                 }
             }
-            if let Some(uid) = a.get("consumeUid").filter(|_| session) {
-                let uid = uid
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or("invalid sacrifice uid")?;
+            if session && a.get("consumeUid").is_some() {
+                let uid = uid("consumeUid")?;
                 if !g.piece(uid).is_some_and(|p| p.kind == Kind::Chess) || !g.destroy_piece(uid) {
                     return Err("unavailable sacrifice target".into());
                 }

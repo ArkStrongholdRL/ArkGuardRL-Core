@@ -84,7 +84,7 @@ pub struct Piece {
     pub merged_into: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub kind: Kind, // chess | item
     pub id: u16,
@@ -93,7 +93,7 @@ pub struct Slot {
     pub sold: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Shop {
     pub level: i64,
     pub upgrade_price: f64,

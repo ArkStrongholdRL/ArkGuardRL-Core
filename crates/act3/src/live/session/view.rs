@@ -25,7 +25,97 @@ pub(super) fn is_cell(p: &str) -> bool {
     p.starts_with("/self/hand/") || p.starts_with("/self/temp/") || p.starts_with("/self/board/")
 }
 
+impl Screen {
+    pub(super) fn view(&self, g: &Game) -> View {
+        let mut view = View {
+            state: self.context.clone(),
+            stats: self.stats.clone(),
+            needs: self.needs.clone(),
+            slot_hints: self.slot_hints.clone(),
+        };
+        transaction::export(g, &mut view.state, &mut view.stats, None);
+        view.hide_unread();
+        view
+    }
+}
+
 impl View {
+    // Retain only visibility, cells the engine cannot identify, and fields
+    // outside the engine (e.g. the device's reward dialog and deploy tiles).
+    pub(super) fn into_screen(mut self) -> Screen {
+        let own = &mut self.state["self"];
+        for area in AREAS {
+            if let Some(row) = own.get_mut(area).and_then(Value::as_array_mut) {
+                for p in row.iter_mut().filter(|p| !flag(p, "occupied")) {
+                    *p = Value::Null;
+                }
+                if area == "board" {
+                    row.retain(|p| !p.is_null());
+                }
+            }
+        }
+        // Presence means the next projection may show the field. Its value
+        // comes exclusively from Game. A null observation means not known.
+        let visibility = |obj: &mut Value, keys: &[&str]| {
+            let fields = obj.as_object_mut().unwrap();
+            for &key in keys {
+                if fields.get(key).is_some_and(Value::is_null) {
+                    fields.remove(key);
+                } else if let Some(value) = fields.get_mut(key) {
+                    *value = Value::Null;
+                }
+            }
+        };
+        // These fields are always derived, irrespective of the opening screen.
+        for key in ["command", "bonds", "tacticUpgrades"] {
+            own.as_object_mut().unwrap().remove(key);
+        }
+        visibility(own, &["funds", "uidBase", "lp", "commandMarks"]);
+        visibility(
+            &mut own["shop"],
+            &["slots", "level", "upgradePrice", "freeRefreshes", "frozen"],
+        );
+        // steps is the protocol sequence within this round, outside Game.
+        visibility(&mut self.stats, &ROUND_STATS[1..]);
+        visibility(&mut self.stats, &["extra", "counters", "gold"]);
+        Screen {
+            context: self.state,
+            stats: self.stats,
+            needs: self.needs,
+            slot_hints: self.slot_hints,
+        }
+    }
+
+    pub(super) fn hide_unread(&mut self) {
+        for key in self.needs.keys() {
+            if let Some(tile) = key.strip_prefix("/self/board/") {
+                let Some(row) = self.state["self"]["board"].as_array_mut() else {
+                    continue;
+                };
+                if let Some(i) = row.iter().position(|p| {
+                    !flag(p, "occupied") && format!("{},{}", p["row"], p["col"]) == tile
+                }) {
+                    self.slot_hints.insert(key.clone(), row.remove(i));
+                }
+            } else if is_cell(key) || key.starts_with("/self/shop/slots/") {
+                if let Some(cell) = self.state.pointer_mut(key).filter(|p| !flag(p, "occupied")) {
+                    let old = cell.take();
+                    if old["uid"].is_u64() {
+                        self.slot_hints.insert(key.clone(), old);
+                    }
+                }
+            } else if let Some((parent, field)) = key.rsplit_once('/') {
+                if let Some(obj) = self
+                    .state
+                    .pointer_mut(parent)
+                    .and_then(Value::as_object_mut)
+                {
+                    obj.remove(field);
+                }
+            }
+        }
+    }
+
     pub(super) fn carry_identity(&self, piece: &mut Value) {
         let Some(old) = AREAS
             .iter()
@@ -150,7 +240,7 @@ impl View {
             && slot
                 .and_then(|i| list(shop, "slots").get(i))
                 .is_some_and(|card| text(card, "kind") == Some("item"));
-        let shop_only = matches!(op, "freeze" | "refresh" | "upgrade");
+        let shop_only = matches!(op, "freeze" | "refresh" | "upgrade" | "choice");
         if matches!(op, "refresh" | "upgrade" | "buy" | "command") && !own["funds"].is_u64() {
             missing.push(path("funds"));
         }
@@ -296,37 +386,23 @@ impl View {
                 "hand" => "handSlots",
                 "temp" => "rackSlots",
                 "slots" => "shopSlots",
+                "board" => "boardSlots",
                 _ => "",
             };
-            if !cells.is_empty() && !list(result, cells).is_empty() {
-                for slot in list(result, cells) {
-                    let p = format!("{}/{slot}", path(key));
-                    if let Some(v) = self.state.pointer_mut(&p) {
-                        if v["uid"].is_u64() {
-                            self.slot_hints.insert(p.clone(), v.clone());
-                        }
-                        *v = Value::Null;
-                    }
-                    self.needs.insert(p, reason.into());
-                }
+            if list(result, cells).is_empty() {
+                self.invalidate(if key == "shop" { "slots" } else { key }, reason);
                 continue;
             }
-            if key == "board" && !list(result, "boardSlots").is_empty() {
-                for pos in list(result, "boardSlots") {
-                    let (r, c) = (&pos[0], &pos[1]);
-                    self.needs
-                        .insert(format!("/self/board/{r},{c}"), reason.into());
-                    if let Some(row) = self.state["self"]["board"].as_array_mut() {
-                        if let Some(i) = row.iter().position(|p| &p["row"] == r && &p["col"] == c) {
-                            self.slot_hints
-                                .insert(format!("/self/board/{r},{c}"), row.remove(i));
-                        }
-                    }
-                }
-                continue;
+            for slot in list(result, cells) {
+                let p = if key == "board" {
+                    format!("/self/board/{},{}", slot[0], slot[1])
+                } else {
+                    format!("{}/{slot}", path(key))
+                };
+                self.needs.insert(p, reason.into());
             }
-            self.invalidate(if key == "shop" { "slots" } else { key }, reason);
         }
+        self.hide_unread();
         if patch.get("uidBase").is_none() && self.state["self"]["uidBase"].is_u64() {
             self.invalidate("uidBase", reason);
         }

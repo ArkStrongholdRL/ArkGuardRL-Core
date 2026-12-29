@@ -8,6 +8,19 @@ use crate::waves::{field, Pick, Setup, Wave};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+/// Measured solo-20 HP, movement, ATK and attack-speed bonus, rounds 1–15.
+pub(super) fn enemy_scale(mode: &str, round: i64) -> Option<[f64; 4]> {
+    const SOLO20: [[f64; 4]; 15] = [
+        [1.2, 1.0, 1.1, 10.0], [1.44, 1.0, 1.21, 15.0], [1.44, 1.3, 1.21, 15.0],
+        [1.73, 1.3, 1.33, 15.0], [2.25, 1.3, 1.33, 15.0], [2.7, 1.3, 1.46, 15.0],
+        [3.23, 1.3, 1.61, 15.0], [3.88, 1.3, 1.77, 15.0], [4.85, 1.3, 1.77, 15.0],
+        [6.31, 1.3, 1.77, 15.0], [7.57, 1.3, 1.95, 25.0], [9.84, 1.3, 1.95, 25.0],
+        [10.23, 1.3, 1.95, 30.0], [12.28, 1.3, 2.14, 30.0], [15.96, 1.3, 2.14, 30.0],
+    ];
+    if mode != "mode_single_20" || round < 1 { return None; }
+    SOLO20.get(round as usize - 1).copied()
+}
+
 fn enemy_keys(d: &Data, v: Option<&Value>) -> Vec<Option<String>> {
     let out: Vec<_> = v.and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().or_else(|| text(x, "key")))
         .filter(|k| d.rec("enemies", k).is_some() && *k != "enemy_9012_acloon").map(|k| Some(k.to_string())).collect();

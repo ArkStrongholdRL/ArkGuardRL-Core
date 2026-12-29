@@ -88,6 +88,14 @@ pub(super) fn restore_rows(g: &mut Game, own: &Value, changed: impl Fn(&str, &st
     Ok(item_uid)
 }
 
+pub(super) fn restore_choice(g: &mut Game, m: &Value) {
+    let d = g.d;
+    g.bond_choice = m.get("bondChoice").filter(|c| c.is_object()).map(|c| {
+        let group = |i: usize| c.get("groups").and_then(|x| x.get(i)).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|b| d.bid(b.as_str()?)).collect::<Vec<_>>();
+        ([group(0), group(1)], int(c, "picked").filter(|i| (0..2).contains(i)).map(|i| i as usize))
+    });
+}
+
 /// The seat of a request, at the prep of its round. The caller keeps a `ViewGuard` while it uses the seat.
 pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
     let d = &sh.d;
@@ -98,7 +106,11 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     let mut g = Game::new(d, 1);
     g.loadout = sh.tabs.loadout.iter().map(|(&c, (s, module))| (c, *s, module.clone())).collect();
     g.loadout.sort_by_key(|x| x.0);
-    let scale = |i: usize| req.get("enemyScale").and_then(|x| Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)));
+    let measured = wave::enemy_scale(&d.mode_id, int(m, "round").unwrap_or_default());
+    let scale = |i: usize| match req.get("enemyScale").filter(|v| v.is_array()) {
+        Some(x) => Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)),
+        None => measured.map(|v| (v[i], v[i + 1])),
+    };
     g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
         enemy_scale: scale(0), enemy_attack: scale(2), ..Default::default() });
     // ---- match
@@ -115,10 +127,7 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     g.disabled_bonds = off;
     g.banned_chess = crate::pool::banned_chess_for_bonds(d, &g.disabled_bonds, &g.static_inactive_bonds);
     g.pool = crate::pool::SharedPool::new(d, &g.banned_chess);
-    g.bond_choice = m.get("bondChoice").filter(|c| c.is_object()).map(|c| {
-        let group = |i: usize| c.get("groups").and_then(|x| x.get(i)).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|b| d.bid(b.as_str()?)).collect::<Vec<_>>();
-        ([group(0), group(1)], int(c, "picked").filter(|i| (0..2).contains(i)).map(|i| i as usize))
-    });
+    restore_choice(&mut g, m);
     let known = wave::observe(&mut g, m, own);
     // ---- seat
     bring(&mut g, sh, own.get("diy").unwrap_or(&null))?;

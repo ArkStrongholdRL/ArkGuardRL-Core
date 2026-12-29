@@ -33,8 +33,10 @@ pub(in crate::live) fn restore_ids(g: &mut Game, own: &Value, shop_action: bool)
             let items = list(v, "itemUids");
             if p.items.len() != items.len() {
                 if shop_action {
-                    // No attachment moves in an ordinary shop operation. Never
-                    // export seat()'s temporary identities if a hook moves one.
+                    // Zero is reserved for an attachment the reader did not identify.
+                    for item in &mut p.items {
+                        item.uid = 0;
+                    }
                     continue;
                 }
                 return Err("missing itemUids".into());
@@ -183,6 +185,19 @@ pub(in crate::live) fn restore_observed(g: &mut Game, own: &Value, stats: &Value
         restore_counters(g, stats)?;
         g.stats.gold = num(stats, "gold").unwrap_or(g.stats.gold);
     }
+    if let Some(band) =
+        text(own, "bandId").filter(|b| !b.is_empty() && Some(*b) != g.band_id.as_deref())
+    {
+        g.d.validate_band_identity(band)?;
+        g.band_id = Some(band.into());
+        g.sync_command();
+    }
+    if let Some(field) = text(own, "deployField") {
+        g.live.as_mut().unwrap().right_half = field == "bossRight";
+    }
+    if let Some(n) = int(own, "deployCap") {
+        g.deploy_cap_bonus = n - g.d.deploy_cap();
+    }
     if let Some(n) = num(own, "funds") {
         g.funds = n;
     }
@@ -193,10 +208,11 @@ pub(in crate::live) fn restore_observed(g: &mut Game, own: &Value, stats: &Value
         g.command_marks = list(own, "commandMarks").to_vec();
     }
     for (kind, key) in TACTICS {
-        if own["tacticUpgrades"].get(kind).is_none() {
+        if !own["tacticUpgrades"].is_object() {
             continue;
         }
-        g.remove_effect(key);
+        g.effects
+            .retain(|e| e.get("key").and_then(Value::as_str) != Some(key));
         if let Some(n) = int(&own["tacticUpgrades"], kind).filter(|n| *n > 0) {
             let effect = json!({"id":key,"key":key,"battle":false,"counter":n});
             g.add_effect(effect.as_object().unwrap().clone());
