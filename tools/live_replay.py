@@ -1,6 +1,7 @@
 """Offline audit of Harness decisions.jsonl and *-trajectory.jsonl. No device calls or local draws."""
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -54,6 +55,8 @@ def calibration(result):
         elif row.get('status') == 'occupied':
             cells[slot] = (dict(id=row['id'], kind=row.get('kind') or 'chess')
                            if row.get('id') else dict(occupied=True))
+            if row.get('id') and row.get('uid') is not None:
+                cells[slot]['uid'] = row['uid']
     return cells
 
 
@@ -107,14 +110,45 @@ def measured_effect(op, receipt):
     """Older logs include measured results. A submitted click alone proves nothing."""
     if receipt.get('estimated') or receipt.get('pendingConfirmation'):
         return False
-    before, after = receipt.get('before') or {}, receipt.get('after') or {}
+    # Shop.Submitted synthesizes after.funds, level and frozen. A buy may
+    # also carry a projected fundsAfter. Require a separate UI observation.
     if op == 'reward':
         return receipt.get('rewardClaimed') is True
     if op == 'buy':
-        return (receipt.get('sold') is True or receipt.get('rewardOpened') is True) and (
-            receipt.get('fundsAfter') is not None)
-    key = {'freeze': 'frozen', 'upgrade': 'level'}.get(op, 'funds')
-    return before.get(key) is not None and after.get(key) is not None and before[key] != after[key]
+        return receipt.get('sold') is True or receipt.get('rewardOpened') is True
+    return False
+
+
+@dataclass
+class SubmittedInput:
+    line: int
+    action: dict
+    hand: list
+    rnd: int
+    funds: int | None
+
+    def gained_slot(self, rnd, cells):
+        """Require a newly sighted copy, not an already owned card of the same type."""
+        if self.rnd != rnd or self.action['op'] not in ('reward', 'buy') or not self.action.get('id'):
+            return None
+        matches = [i for i, p in cells.items() if p and p.get('id') == self.action['id']
+                   and i < len(self.hand) and (self.hand[i] or {}).get('id') != self.action['id']]
+        return matches[0] if len(matches) == 1 else None
+
+
+def observed_control(view, previous, receipt):
+    """Use the next independent target recognition, never the requested outcome."""
+    op = previous.action['op']
+    if op not in ('refresh', 'freeze', 'upgrade') or receipt.get('estimated'):
+        return False
+    before = receipt.get('before') or {}
+    own = view['state']['self']
+    if op == 'freeze':
+        return isinstance(before.get('frozen'), bool) and before['frozen'] == own['shop'].get('frozen')
+    if op == 'upgrade':
+        return before.get('level') is not None and before['level'] == own['shop'].get('level')
+    funds = receipt.get('fundsBefore', before.get('funds'))
+    return funds is not None and funds == own.get('funds') and previous.funds is not None and funds < previous.funds
 
 
 class Audit:
@@ -123,6 +157,7 @@ class Audit:
         self.times = defaultdict(list)
         self.first = {}
         self.problems = []
+        self.settlements = []
 
     def measure(self, group, call, *args, **kwargs):
         start = perf_counter_ns()
@@ -132,7 +167,7 @@ class Audit:
         return result
 
     def summary(self):
-        return dict(counts=self.counts, first=self.first, problems=self.problems,
+        return dict(counts=self.counts, first=self.first, problems=self.problems, settlements=self.settlements,
                     median_ms={k: median(v) for k, v in self.times.items()})
 
     def replay(self, paths, file):
@@ -140,6 +175,9 @@ class Audit:
         seq = 0
         attachments = {}
         previous = None
+        waiting = deque()
+        projected = {}
+        observations = self.counts['observations']
 
         def observe(line, snapshot, **options):
             before = session.view()
@@ -151,6 +189,48 @@ class Audit:
                 self.first.setdefault('snapshot', [str(file), line, difference['seq'], field])
                 self.problems.append(dict(file=str(file), previous=previous, line=line, **difference))
 
+            return report
+
+        def calibrate(line, rnd, cells):
+            nonlocal seq
+            view = session.view()
+            # Confirm only a contiguous, independently observed prefix. A
+            # later reward is not evidence for earlier unrelated clicks.
+            if '/self/hand' in view['needs']:
+                observe(line, {'match': {'round': rnd}}, hand=cells)
+                return
+            used = set()
+            through = None
+            for n in view['pending']:
+                slot = projected[n].gained_slot(rnd, cells)
+                if slot is None or slot in used:
+                    break
+                used.add(slot)
+                through = n
+            if through is not None:
+                observe(line, {}, confirm_through=through)
+                observations['confirmed_by_hand'] += view['pending'].index(through)+1
+            snapshot = {'match': {'round': rnd}}
+            recorded = False
+            while waiting and not session.view()['pending']:
+                sent = waiting[0]
+                slot = sent.gained_slot(rnd, cells)
+                if slot is None or slot in used:
+                    break
+                report = observe(line, snapshot, hand=cells, settled_seq=seq+1)
+                if report['status'] != 'observed':
+                    break
+                recorded = True
+                waiting.popleft()
+                used.add(slot)
+                seq += 1
+                observations['settled_by_hand'] += 1
+                hand = session.view()['state']['self']['hand']
+                self.settlements.append(dict(file=str(file), sent=sent.line, line=line, seq=seq, slot=slot,
+                                             hand={i: hand[i] for i in cells}))
+            if not recorded:
+                observe(line, snapshot, hand=cells)
+
         for line, raw in enumerate(file.read_text().splitlines(), 1):
             event = json.loads(raw)
             result = event['result'] if isinstance(event.get('result'), dict) else {}
@@ -158,7 +238,7 @@ class Audit:
             if session and event.get('decision') == 'calibration':
                 hand = calibration(result)
                 if hand:
-                    observe(line, {'match': {'round': event['round']}}, hand=hand)
+                    calibrate(line, event['round'], hand)
                     self.counts['observations']['calibrations'] += 1
                 continue
             if session and event.get('action') == 'move':
@@ -203,32 +283,61 @@ class Audit:
                         uid = equip['item']
                         attachments[equip['target'], rack[uid]] = uid
                 continue
-            if receipt.get('submitted') is False:
-                self.counts['observations']['not_submitted'] += 1
-                continue
             action = decode(event['action'], receipt, own)
             if not action:
                 continue
             if action['op'] == 'reward' and result.get('item') is not None:
                 action['sourceItemUid'] = result['item']
+            rnd = st['match']['round']
+            skipped = receipt.get('submitted') is False or receipt.get('clicked') is False
+            if skipped:
+                observations['not_submitted'] += 1
+                if session is None:
+                    continue
             if session is None:
                 engine = LiveEngine(*paths, mode=st['config']['modeId'])
                 session = engine.session(st, version=VERSION, opening=st['match']['round'] == 1)
             else:
-                observe(line, st)
+                view = session.view()
+                pending = view['pending']
+                confirmed = (len(pending) == 1 and projected[pending[0]].rnd == rnd and not waiting
+                             and observed_control(view, projected[pending[0]], receipt))
+                report = observe(line, st)
+                if confirmed and not report.get('divergence'):
+                    observe(line, {}, confirm_through=pending[0])
+                    observations['confirmed_by_next_read'] += 1
+            if skipped:
+                continue
             trade = action['op'] in ('buy', 'sell', 'reward')
             if trade:
                 self.measure('transaction', engine.transaction, st, action, version=VERSION)
-            result = self.measure('trades' if trade else 'shop', session.issue, seq+1, action)
             self.counts['actions'][action['op']] += 1
+            if waiting and waiting[0].rnd != rnd:
+                observations['unsettled'] += len(waiting)
+                waiting.clear()
+            sent = SubmittedInput(line, action, own['hand'], rnd, own.get('funds'))
+            submitted = receipt.get('submitted') or receipt.get('clicked') or measured_effect(action['op'], receipt)
+            if waiting:
+                # Do not reuse the outstanding sequence for another input.
+                if submitted:
+                    waiting.append(sent)
+                observations['behind_unsettled'] += 1
+                continue
+            result = self.measure('trades' if trade else 'shop', session.issue, seq+1, action)
             if not result.get('applied'):
+                if submitted:
+                    waiting.append(sent)
                 self.counts['unapplied'][result['reason']] += 1
                 self.problems.append(dict(file=str(file), line=line, action=action, reason=result['reason'],
                                           missing=result.get('observe', [])))
                 continue
             seq += 1
             previous = line
-            after = receipt.get('after', {})
+            projected[seq] = sent
+            if not measured_effect(action['op'], receipt):
+                observations['without_measured_receipt'] += 1
+                continue
+            after = receipt.get('after') or {}
             view = session.view()
             current = view['state']['self']
             consistent = True
@@ -243,9 +352,14 @@ class Audit:
                     self.counts['receipt_conflicts'][key] += 1
                     self.first.setdefault('receipt', [file.name, line, seq, key, predicted, actual])
 
-            if consistent and view['pending'] == [seq] and measured_effect(action['op'], receipt):
+            if consistent and view['pending'] == [seq]:
                 observe(line, {}, confirm_through=seq)
                 self.counts['observations']['measured_receipts'] += 1
+
+        observations['unsettled'] += len(waiting)
+        if session:
+            observations['pending_at_end'] += len(session.view()['pending'])
+            return session.view()
 
 
 def log_version(path):

@@ -79,7 +79,59 @@ impl Read {
         }
     }
 
-    pub fn apply(&self, view: &mut View, high: &mut u64) -> Res<()> {
+    pub fn resolve(&mut self, view: &View, high: &mut u64) -> Res<()> {
+        if self.value.is_null() || text(&self.value, "id").is_none() {
+            return Ok(());
+        }
+        let old = self
+            .get(&view.state)
+            .cloned()
+            .ok_or("missing row for slot observation")?;
+        let hint = view.slot_hints.get(&self.path);
+        let value = &mut self.value;
+        let mut previous = hint.unwrap_or(&old);
+        // A physical sighting may expose a queued piece. Prefer the
+        // same slot, then an explicit UID or a unique queued identity.
+        if previous["id"] != value["id"] {
+            let mut matches = list(&view.state["self"], "temp")
+                .iter()
+                .skip(TEMP_SIZE)
+                .filter(|p| {
+                    p["id"] == value["id"]
+                        && (value.get("uid").is_none() || value["uid"] == p["uid"])
+                });
+            if let (Some(candidate), None) = (matches.next(), matches.next()) {
+                previous = candidate;
+            }
+        }
+        let known = previous["id"] == value["id"] && previous["uid"].is_u64();
+        if value.get("uid").is_none() {
+            if known {
+                value["uid"] = previous["uid"].clone();
+            } else {
+                *high += 1;
+                value["uid"] = json!(*high);
+            }
+        }
+        if known && previous["uid"] == value["uid"] {
+            for k in ["kind", "items", "meta", "boughtRound", "itemUids"] {
+                if value.get(k).is_none()
+                    && previous.get(k).is_some()
+                    && (k != "itemUids" || previous["items"] == value["items"])
+                {
+                    value[k] = previous[k].clone();
+                }
+            }
+        }
+        view.carry_identity(value);
+        if !value["uid"].is_u64() || text(value, "kind").is_none() {
+            return Err("missing piece kind or uid".into());
+        }
+
+        Ok(())
+    }
+
+    pub fn apply(&self, view: &mut View) -> Res<()> {
         if view.needs.contains_key(&path(self.area)) {
             return Ok(());
         }
@@ -102,47 +154,7 @@ impl Read {
             view.needs
                 .insert(self.path.clone(), "occupied, identity unknown".into());
         } else {
-            let hint = view.slot_hints.remove(&self.path);
-            if !value.is_null() {
-                let mut previous = hint.as_ref().unwrap_or(old);
-                // A physical sighting may expose a queued piece. Prefer the
-                // same slot, then an explicit UID or a unique queued identity.
-                if previous["id"] != value["id"] {
-                    let mut matches = list(&view.state["self"], "temp")
-                        .iter()
-                        .skip(TEMP_SIZE)
-                        .filter(|p| {
-                            p["id"] == value["id"]
-                                && (value.get("uid").is_none() || value["uid"] == p["uid"])
-                        });
-                    if let (Some(candidate), None) = (matches.next(), matches.next()) {
-                        previous = candidate;
-                    }
-                }
-                let known = previous["id"] == value["id"] && previous["uid"].is_u64();
-                if value.get("uid").is_none() {
-                    if known {
-                        value["uid"] = previous["uid"].clone();
-                    } else {
-                        *high += 1;
-                        value["uid"] = json!(*high);
-                    }
-                }
-                if known && previous["uid"] == value["uid"] {
-                    for k in ["kind", "items", "meta", "boughtRound", "itemUids"] {
-                        if value.get(k).is_none()
-                            && previous.get(k).is_some()
-                            && (k != "itemUids" || previous["items"] == value["items"])
-                        {
-                            value[k] = previous[k].clone();
-                        }
-                    }
-                }
-                view.carry_identity(&mut value);
-                if !value["uid"].is_u64() || text(&value, "kind").is_none() {
-                    return Err("missing piece kind or uid".into());
-                }
-            }
+            view.slot_hints.remove(&self.path);
             view.needs.remove(&self.path);
         }
         let row = view.state["self"][self.area]
@@ -314,7 +326,7 @@ impl Pending {
             }
             let mut actual = read.clone();
             actual.value = value.clone();
-            if actual.apply(&mut saved, &mut high).is_err() {
+            if actual.apply(&mut saved).is_err() {
                 return;
             }
         }

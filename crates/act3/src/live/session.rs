@@ -567,7 +567,7 @@ impl Session {
         if !observation.is_object() {
             return Err("invalid observation".into());
         }
-        let reads = slots::parse(req)?;
+        let mut reads = slots::parse(req)?;
         // A receipt with no applied projection may be closed from an observed
         // result. Never simulate the action again or advance unknown counters.
         let settled = req["settled_seq"].as_u64();
@@ -577,12 +577,7 @@ impl Session {
             }
             if self.seq.checked_add(1) != Some(seq)
                 || !self.pending.is_empty()
-                || !(AREAS
-                    .iter()
-                    .any(|&a| complete_row(a, &observation["self"][a]))
-                    || reads
-                        .iter()
-                        .any(|r| !r.value.is_null() && text(&r.value, "id").is_some()))
+                || flag(req, "layout")
             {
                 return Err("settlement requires the next sequence and measured holdings".into());
             }
@@ -787,6 +782,39 @@ impl Session {
                 }
             }
         }
+        // Resolve all identities against the same rollback baseline, before
+        // any row replacement or source-slot removal can erase a moved piece.
+        reads.retain(|r| !next.needs.contains_key(&path(r.area)));
+        let mut high = self
+            .high_water
+            .max(observed_state["self"]["uidBase"].as_u64().unwrap_or(0));
+        let full = AREAS.iter().flat_map(|a| list(&observed_state["self"], a));
+        for piece in full.chain(reads.iter().map(|r| &r.value)) {
+            for uid in piece.get("uid").into_iter().chain(list(piece, "itemUids")) {
+                high = high.max(uid.as_u64().unwrap_or(0));
+            }
+        }
+        if high > 1_000_000_000 {
+            return Err("invalid uid or uidBase".into());
+        }
+        for read in &mut reads {
+            read.resolve(&next, &mut high)?;
+        }
+        if settled.is_some() {
+            let accepted = AREAS
+                .iter()
+                .any(|&a| complete_row(a, &observed_state["self"][a]))
+                || reads.iter().any(|r| text(&r.value, "id").is_some());
+            if !accepted {
+                return Ok(json!({"status":"unapplied","applied":false,
+                    "reason":"settlement requires measured holdings","needs":self.current.needs}));
+            }
+            // The unprojected input may have spent money or consumed a card.
+            // Only this frame can supply their post-input values.
+            for key in ["funds", "slots", "rewardOffer", "rewardQueue", "stats"] {
+                next.invalidate(key, "unprojected receipt");
+            }
+        }
         let overflow = list(&next.state["self"], "temp")
             .get(TEMP_SIZE..)
             .unwrap_or_default()
@@ -816,12 +844,6 @@ impl Session {
             }
         }
         merge(&mut next.state, &observed_state)?;
-        if settled.is_some() {
-            next.invalidate("stats", "unprojected receipt");
-            if delta["self"]["shop"].get("rewardOffer").is_none() {
-                next.invalidate("rewardOffer", "observe offer after unprojected receipt");
-            }
-        }
         if let Some(stats) = req.get("stats") {
             merge(&mut next.stats, stats)?;
         }
@@ -852,14 +874,8 @@ impl Session {
                 });
             }
         }
-        let mut high = self
-            .high_water
-            .max(observed_state["self"]["uidBase"].as_u64().unwrap_or(0));
         for read in &reads {
-            high = high.max(read.value["uid"].as_u64().unwrap_or(0));
-        }
-        for read in &reads {
-            read.apply(&mut next, &mut high)?;
+            read.apply(&mut next)?;
         }
         if !flag(req, "layout") {
             next.reconcile_overflow(&overflow);
@@ -939,6 +955,23 @@ impl Session {
                         saved[k] = next.state["self"][k].clone();
                     }
                 } else {
+                    // A completed equipment swap can replace an item with
+                    // another copy of the same kind. Never resurrect the old
+                    // UID when the rollback later needs a fresh layout.
+                    for area in AREAS {
+                        for old in saved[area].as_array_mut().into_iter().flatten() {
+                            if !old["uid"].is_u64() || old.get("itemUids").is_none() {
+                                continue;
+                            }
+                            let current = AREAS
+                                .iter()
+                                .flat_map(|a| list(&next.state["self"], a))
+                                .find(|v| v["uid"] == old["uid"] && v["id"] == old["id"]);
+                            if current.is_some_and(|v| v["itemUids"] != old["itemUids"]) {
+                                old.as_object_mut().unwrap().remove("itemUids");
+                            }
+                        }
+                    }
                     p.layout_needs.extend(changed.iter().map(|&k| k.to_owned()));
                 }
             }
