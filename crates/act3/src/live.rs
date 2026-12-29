@@ -435,9 +435,9 @@ fn destination(g: &mut Game, uid: u32, tiles: &[Key]) -> Option<Key> {
     tiles.iter().copied().find(|&k| !g.board.has(k) && g.legal(&p, k.0, k.1, None))
 }
 
-fn tiles_of(own: &Value) -> Vec<Key> {
-    own.get("deployTiles").and_then(|x| x.as_object()).into_iter().flat_map(|o| o.keys())
-        .filter_map(|k| { let (r, c) = k.split_once(',')?; Some((r.parse().ok()?, c.parse().ok()?)) }).collect()
+fn tiles_of(own: &Value) -> Option<Vec<Key>> {
+    Some(own.get("deployTiles")?.as_object()?.keys()
+        .filter_map(|k| { let (r, c) = k.split_once(',')?; Some((r.parse().ok()?, c.parse().ok()?)) }).collect())
 }
 
 /// a decision as the net reads it, and the action each candidate stands for
@@ -483,7 +483,7 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
         p => return Err(format!("unknown phase {p}")),
     };
     // ---- the candidates a player can carry out now, with where a moved piece goes
-    let tiles = tiles_of(own);
+    let tiles = tiles_of(own).unwrap_or_default();
     let bench = g.hand.iter().position(|x| x.is_none());
     let level = own.get("shop").and_then(|s| num(s, "upgradePrice")).is_some();
     let mut acts = vec![];
@@ -510,11 +510,14 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
     Ok(Decision { tok, cands, acts })
 }
 
+fn live_leader<'a>(g: &'a Game) -> Option<&'a str> {
+    if g.round == g.d.boss_round() { g.boss_id.as_deref() } else { g.setup.hidden_boss_id.as_deref() }
+}
+
 /// The wave the seat's field meets, as battles read it.
 fn full_wave(g: &Game) -> teach::WaveJs {
     if g.boss_wave.is_none() { return teach::normal_wave(g.d, &g.setup, g.round); }
-    let leader = if g.round == g.d.boss_round() { &g.boss_id } else { &g.setup.hidden_boss_id };
-    teach::boss_wave_solo(g.d, &g.setup, g.round, leader.as_deref().unwrap_or(""), g.d.is_solo())
+    teach::boss_wave_solo(g.d, &g.setup, g.round, live_leader(g).unwrap_or(""), g.d.is_solo())
 }
 
 fn known_seat<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> {
@@ -543,8 +546,7 @@ pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
 /// damage dealers first, the most valuable first. Items that do something when equipped are left to the caller. Gives the
 /// [item uid, operator uid] pairs.
 fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
-    let mut tiles = tiles_of(own);
-    if tiles.is_empty() { tiles = g.deploy_map_now().iter().map(|x| x.0).collect(); }
+    let tiles = tiles_of(own).unwrap_or_else(|| g.deploy_map_now().iter().map(|x| x.0).collect());
     let waiting: Vec<Piece> = g.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
     for uid in g.by_value(&waiting) {
         if g.deploy_count() >= g.deploy_cap() { break; }
@@ -607,6 +609,13 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
     let deadline = num(req, "seconds").filter(|s| *s >= 0.0 && s.is_finite()).map(|s| began + Duration::from_secs_f64(s.min(600.0)));
     if g.deploy_count() == 0 || deadline.is_some_and(|t| Instant::now() >= t) { return Ok(out); }
     let boss = g.boss_wave.is_some();
+    if boss {
+        // Preview matching may use the first template for an unread leader. A fight needs its actual pool.
+        let Some(id) = live_leader(g) else { return Ok(out) };
+        if g.d.round_cfg(g.round).and_then(|r| text(&r["bossTemplates"], id)).is_none() { return Ok(out); }
+        let hp = crate::env::sim_ctx().data.raw["game"]["bossRules"]["poolHp"][id].as_f64();
+        if !hp.is_some_and(|n| n > 0.0) { return Ok(out); }
+    }
     let mut waves = vec![full_wave(g)];
     for pick in others {
         let mut other = g.clone();
@@ -639,18 +648,18 @@ fn generated(g: &mut Game, place: Place, own: &Value, fill: bool) -> Res<(Value,
 }
 /// How a layout reaches the seat. `whole`: its rows decide the summons too, so what it leaves in hand stays there, whichever
 /// layout is chosen. Otherwise `fill` puts the waiting summons on the free tiles they suit best. `tiles`: the caller's
-/// deployable tiles, all when empty.
-struct Terms { start: Plan, tiles: Vec<Key>, whole: bool, fill: bool }
+/// deployable tiles, unrestricted only when omitted.
+struct Terms { start: Plan, tiles: Option<Vec<Key>>, whole: bool, fill: bool }
 impl Terms {
     /// A `whole` layout that is refused leaves the seat as it was.
     fn settle(&self, g: &mut Game, plan: &Plan) -> bool {
         let same = teach::sig_of(plan) == teach::sig_of(&self.start);
         if self.whole {
-            let open = |k: &Key| self.tiles.is_empty() || self.tiles.contains(k) || self.start.iter().any(|x| x.1 == *k);
+            let open = |k: &Key| self.tiles.as_ref().is_none_or(|t| t.contains(k)) || self.start.iter().any(|x| x.1 == *k);
             return same || (plan.iter().all(|x| open(&x.1)) && crate::placement::apply(g, plan).is_ok());
         }
         let ok = same || teach::apply_plan(g, &teach::plan_out(plan), 8);
-        if ok && self.fill { g.place_summons_on(&self.tiles); }
+        if ok && self.fill { g.place_summons_on(self.tiles.as_deref()); }
         ok
     }
 }
@@ -672,7 +681,7 @@ fn field(g: &mut Game, own: &Value, out: &mut Value, whole: bool) -> Vec<Value> 
             out["changed"] = json!(false);
             out["fallback"] = json!("the layout did not apply");
         }
-        g.place_summons_on(&terms.tiles);
+        g.place_summons_on(terms.tiles.as_deref());
     }
     let after = standing(g);
     if let Some(rows) = out["plan"].as_array_mut() {

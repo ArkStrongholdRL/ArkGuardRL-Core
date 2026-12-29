@@ -72,6 +72,18 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(sorted(row[0] for row in fought['plan']), [1, 2, 3, 4])
 
     @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
+    def test_unknown_leader_keeps_direct_layout(self):
+        formation = Formation(os.environ['ACT3_FORMATION'])
+        st = state()
+        st['match'].update(round=14, stageId='act3autochess_m10', bossId='unknown')
+        # These enemies still match the first template, even with an unread boss ID.
+        st['self'].update(nextEnemies=['enemy_1251_lysyta', 'enemy_1006_shield_2', 'enemy_9013_acstmk'],
+                          board=[dict(kind='chess', id='chess_char_4_05_a', uid=1, row=11, col=7, dir='RIGHT')])
+        plain = self.engine.layout(st, formation, fill=True)
+        self.assertIsNone(plain['fallback'])
+        self.assertEqual(self.engine.layout(st, formation, fill=True, rehearse=(8, 3)), plain)
+
+    @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
     def test_formation_summons_stay_on_usable_tiles(self):
         formation = Formation(os.environ['ACT3_FORMATION'])
         st = state()
@@ -91,10 +103,22 @@ class SessionTest(unittest.TestCase):
                     for name, owner, tile, _ in out['summons']:
                         self.assertEqual((name, owner), (SUMMON['id'], 1))
                         self.assertNotIn(tile, used)
-                        if tiles:
-                            self.assertIn(tile, tiles)
-                    if tiles == ['9,3']:
+                        self.assertIn(tile, tiles)
+                    if not tiles or tiles == ['9,3']:
                         self.assertEqual(out['summons'], [])
+
+        # With an unread wave the engine fills the board itself, without a model proposal.
+        own = st['self']
+        own['nextEnemies'] = []
+        own['hand'][1] = dict(kind='chess', id='chess_char_4_03_a', uid=3)
+        own['deployTiles'] = {}
+        blocked = self.engine.layout(st, formation, fill=True)
+        self.assertEqual(blocked['plan'], [[1, '9,3', 'RIGHT']])
+        self.assertEqual(blocked['summons'], [])
+        del own['deployTiles']
+        open_board = self.engine.layout(st, formation, fill=True)
+        self.assertEqual(sorted(row[0] for row in open_board['plan']), [1, 3])
+        self.assertTrue(open_board['summons'])
 
     def test_explicit_observation_overrides_prediction(self):
         s = self.start()
