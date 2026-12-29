@@ -37,6 +37,22 @@ class PlacementTest(unittest.TestCase):
             self.skipTest("requires formation-v2.genrs")
         return path
 
+    def test_external_request_keeps_summons(self):
+        path = self.v2_path()
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        from arkguardrl_core._act3 import Act3Formation
+        model = Act3Formation(str(path))
+        start = dict(mid=True, round=4, diy=[], disabled=[],
+                     pieces=[dict(id="chess_char_4_05_a", at="field")])
+        obs, _ = env.reset(1, start=start, placement="external")
+        while obs is not None and "placement" not in obs:
+            obs, _ = env.step(0)
+        request = obs["placement"]
+        flat = dict(request["state"], summons=request["summons"])
+        expected = json.loads(model.place(json.dumps(flat)))["plan"]
+        self.assertIn(request["summons"][0]["uid"], [row[0] for row in expected])
+        self.assertEqual(json.loads(model.place(json.dumps(request)))["plan"], expected)
+
     def test_default_uses_v2(self):
         path = self.v2_path()
         env = Act3Env(os.environ["ACT3_TEST_DATA"])

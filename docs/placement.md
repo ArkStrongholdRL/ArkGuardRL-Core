@@ -64,7 +64,7 @@ policy = Act3Formation("formation.genrs")
 plan = json.loads(policy.place(json.dumps(snapshot)))["plan"]
 ```
 
-`snapshot` 是公开的备战盘面，字段与布阵请求的 `state` 相同，另可带 `summons`。返回的 `plan` 格式同上。`policy.version` 是权重对应的数据版本，独立调用时，仅当盘面带 `version` 才检查两者是否一致。目前只支持单人规程的 1–15 回合，14、15 回合须为 `boss=true`。权重不随仓库分发。
+`snapshot` 可以直接传入 `external` 返回的 `obs["placement"]`，也可以传入带 `summons` 的备战盘面。两处都提供召唤物时，优先使用 `state.summons`。返回的 `plan` 格式同上。`policy.version` 是权重对应的数据版本，独立调用时，仅当盘面带 `version` 才检查两者是否一致。目前只支持单人规程的 1–15 回合，14、15 回合须为 `boss=true`。权重不随仓库分发。
 
 ### 多人布阵（Rust）
 

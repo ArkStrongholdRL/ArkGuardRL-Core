@@ -806,7 +806,7 @@ impl SimCtx {
     }
 }
 
-fn sum_obj(v: Option<&Value>) -> f64 { v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0) }
+pub(crate) fn sum_obj(v: Option<&Value>) -> f64 { v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0) }
 pub fn plan_out(plan: &Plan) -> Value { Value::Array(plan.iter().map(|(u, k, d)| json!([u, key_str(*k), d.as_str()])).collect()) }
 /// boardPlan(ps): the board in insertion order
 pub(crate) fn board_plan(g: &Game) -> Plan { g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() }

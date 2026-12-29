@@ -6,7 +6,12 @@ impl GenRs {
     /// Accept a bare observation or the native {"state": ...} envelope.
     pub fn place_snapshot(&self, input: &mut Value) -> Result<Value, String> {
         let mut state = if input["state"].is_object() {
-            input["state"].take()
+            let mut state = input["state"].take();
+            // External requests send summons alongside the public board.
+            if state["summons"].is_null() && input["summons"].is_array() {
+                state["summons"] = input["summons"].take();
+            }
+            state
         } else {
             input.take()
         };
