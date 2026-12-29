@@ -134,7 +134,7 @@ waves/ 生成波次   +   battle/input 生成玩家输入
 
 1. 分开检出 `v0.4.5` 与候选提交，使用相同 Rust 工具链、Python 和 release 配置。各自构建 `python -m pip wheel . --no-deps` 并安装到独立环境，用 `arkguardrl_core._act3.__file__` 核对实际加载位置。
 2. 按[数据准备](commander.md#准备训练数据)生成独立数据目录，核对 `reference.json` 的数据树、来源和 SHA-256。训练使用小池，实机使用全池。v0.4.5 的 Static 输入固定在 `4c51b1fbfe3f9513f2b42d5b33ccc32c9aceb1b8`，V2 权重 SHA-256 为 `5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33`。
-3. P7 才执行整批验证。用 `--placement default --leaders --seeds 137` 覆盖真实 V2、局中导入和两种 R14→R15 布阵。R15 直开另用 `test_hidden_start`。固定批次测试需要设置 `ACT3_SH_ENV` 指向启用 `legacy-tools` 的 `sh_env`。
+3. P7 才执行整批验证。用 `--placement default --leaders --seeds 137` 覆盖真实 V2、局中导入和两种 R14→R15 布阵。同一组还包含 R15 直开，外部布阵另用 `test_hidden_start`。固定批次测试需要设置 `ACT3_SH_ENV` 指向启用 `legacy-tools` 的 `sh_env`。
 4. 性能测量使用相同数据、固定候选和场数，模型加载与热路径分开。先预热，再交替运行两版，至少五轮取中位数并报告范围。构建时间分空目标目录与无修改的再次构建。无法独立测量的阶段标注为端到端数据，不能据此推断纯模拟耗时。
 
 ### P1　建立 Node 到 Core 的规则导航和本地差异工具　[#36](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/issues/36)
@@ -301,11 +301,11 @@ python3 tools/audit_upstream.py "$SP_REPO" 9a1ffcc4
 
 | 上游 PR | 关注点 | 从 Core 哪里查 | 验收时能说明的具体问题 |
 | --- | --- | --- | --- |
-| [#1123](https://github.com/sganggs/Stronghold-Protocol/pull/1123) | 层数上限 | 驻防 `make_it`、`apply_stack_max` 与诊断估算 | 基础上限、倍率和指挥官加成的运算顺序 |
+| [#1123](https://github.com/sganggs/Stronghold-Protocol/pull/1123) | 层数上限 | 驻防 `make_it`、`apply_stack_max`、`garrisons/layer_tests.rs` 和诊断估算 | 基础上限、倍率和指挥官加成的运算顺序 |
 | [#1125](https://github.com/sganggs/Stronghold-Protocol/pull/1125) | 单人等级 15–19 的倍率 | 配置表、`data.rs`、`sim/defs.rs` 和波次倍率 | 两版配置各影响哪些等级，是否与实机倍率覆盖冲突 |
-| [#1126](https://github.com/sganggs/Stronghold-Protocol/pull/1126) | 碎铳之簧 | 首领能力 `spring_transfer` | 生命流失传递给谁，是否影响其他部件 |
-| [#1127](https://github.com/sganggs/Stronghold-Protocol/pull/1127) | 鳍与鳍·隐 | 规程首领 `kit_eel` | 护盾轮询、技能前摇与时间步长如何相互作用 |
-| [#1128](https://github.com/sganggs/Stronghold-Protocol/pull/1128) | 腐败骑士 | 敌人分发 `kit_for`、`enemy_1513_dekght` | 硬控在哪个阶段取消蓄力攻击 |
+| [#1126](https://github.com/sganggs/Stronghold-Protocol/pull/1126) | 碎铳之簧 | `bosses/spring.rs` 的 `spring_transfer` 与 `bosses/tests.rs` | 生命流失传递给谁，是否影响其他部件 |
+| [#1127](https://github.com/sganggs/Stronghold-Protocol/pull/1127) | 鳍与鳍·隐 | `regbosses/eel.rs` 的 `kit_eel` 与 `bosses/tests.rs` | 护盾轮询、技能前摇与时间步长如何相互作用 |
+| [#1128](https://github.com/sganggs/Stronghold-Protocol/pull/1128) | 腐败骑士 | `enemies/registry.rs` 的 `kit_for`、`enemy_1513_dekght` 与 `enemies/tests.rs` | 硬控在哪个阶段取消蓄力攻击 |
 | [#1129](https://github.com/sganggs/Stronghold-Protocol/pull/1129) | 活性源石 | `sim/deploy.rs`、地形效果 `terrain:infection` | 移动离开、移回和单纯换位是否走相同路径 |
 
 以后升级时，先按文件和上游断言区分规则、数据、客户端及网络协议，再核对实机校准并移植相关逻辑与测试。整批验收通过后才更新规则引用和数据清单。建议将保持 r129 行为的架构重构与 r130 规则升级分别安排为 v0.5.0 和 v0.5.1，具体版本与发布另行决定。
