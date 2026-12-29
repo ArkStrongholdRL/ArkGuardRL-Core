@@ -23,6 +23,7 @@ DIY_ALL = f'engine/diy_{TAG}_all.json'
 TABLES = f'engine/tables_{TAG}.json'
 SIM = f'data/simdata_{TAG}_diy_p1.json'
 ECON = f'training/econ/versions/{TAG}/'
+FORMATION = 'models/formation-v2.genrs'
 BOSS_RULES = {f'mode_multi_{level}': f'data/bossrules_mode_multi_{level}.json'
               for level in ('funny', 'normal', 'hard', 'abyss')}
 INPUTS = [LOADOUT, POOL, 'training/econ/full/enemy_buffs_single20.json'] + [
@@ -50,15 +51,29 @@ def check_game(folder, source=False):
     return sorted(names)
 
 
-def fingerprint(root):
+def fingerprint(root, *, static=False):
     check_game(root / GAME)
-    definitions = json.loads((root / SIM).read_bytes())['diy']
+    sim = json.loads((root / SIM).read_bytes())
+    definitions = sim['diy']
     for key in battle_picks(root):
         if not definitions.get(key):
             raise ValueError(f'Missing DIY battle definition: {key}')
-    files = INPUTS + [ECON + 'loadout.json', TABLES, DIY, DIY_ALL, SIM, *BOSS_RULES.values()]
-    return dict(version=VERSION, reference=REFERENCE, generator=ALPHA,
-                sha256={name: digest(root / name) for name in files})
+    files = INPUTS + [ECON + 'loadout.json', TABLES, DIY, DIY_ALL, SIM]
+    # Static ships only solo-20. Keep the original exporter's multiplayer checks and manifest.
+    files += [FORMATION] if static else list(BOSS_RULES.values())
+    hashes = {name: digest(root / name) for name in files}
+    info = dict(version=VERSION, reference=REFERENCE, generator=ALPHA, sha256=hashes)
+    if static:
+        info['profile'] = 'static-solo'
+        if hashes[FORMATION] != PINS['formation_v2_sha256']:
+            raise ValueError('Unexpected formation-v2.genrs SHA-256')
+        rules = sim['game']['bossRules']
+        if rules['modeId'] != 'mode_single_20' or not rules['poolHp'] or sim['potential'] != 1:
+            raise ValueError(f'Wrong solo battle data in {SIM}')
+        table = json.loads((root / TABLES).read_bytes())
+        if any(h != hashes[LOADOUT] for h in (table['loadoutSha'], sim['loadoutSha'], hashes[ECON + 'loadout.json'])):
+            raise ValueError('Loadout mismatch between training inputs, tables and battle data')
+    return info
 
 
 def copy(src, dst):
@@ -103,6 +118,42 @@ def battle_picks(root):
                         key = f"{form}|diy|{pick['charId']}|{pick['skillIndex']}|{module}|p{potential}"
                         picks[key] = dict(pick, chessId=form, potential=potential)
     return picks
+
+
+def training_table(table, pool):
+    """Restrict the published live table to the exact training choices, in pool order."""
+    if table['version'] != VERSION or table['pool'] != 'all':
+        raise ValueError(f'Expected {VERSION} full DIY table')
+    picks = [(p['charId'], p['skill'] - 1) for p in pool]
+    if not picks or len(set(picks)) != len(picks):
+        raise ValueError('Empty or duplicate DIY pool entries')
+    tiers = {}
+    for tier, group in table['tiers'].items():
+        by_skill = {(c['charId'], c['skillIndex']): c for c in group['cands']}
+        if len(by_skill) != len(group['cands']):
+            raise ValueError(f'Duplicate DIY candidate in tier {tier}')
+        try:
+            tiers[tier] = dict(group, cands=[by_skill[key] for key in picks])
+        except KeyError as e:
+            raise ValueError(f'Missing DIY candidate in tier {tier}: {e}') from e
+    return dict(table, tiers=tiers, pool='diy_pool.json', tokens={})
+
+
+def build_static(root, model, out):
+    source = root / 'alpha-ark'
+    game = root / 'data' / SLUG
+    for name in check_game(game):
+        copy(game / name, out / GAME / name)
+    for name in [*INPUTS, TABLES, DIY_ALL, SIM]:
+        src = ECON + 'loadout.json' if name == LOADOUT else name
+        copy(source / src, out / name)
+    copy(out / LOADOUT, out / ECON / 'loadout.json')
+    copy(model, out / FORMATION)
+    if (source / 'NOTICE.md').is_file():
+        copy(source / 'NOTICE.md', out / 'NOTICE.md')
+    pool = json.loads((out / POOL).read_bytes())['pool']
+    table = training_table(json.loads((out / DIY_ALL).read_bytes()), pool)
+    (out / DIY).write_text(json.dumps(table, ensure_ascii=False), encoding='utf-8')
 
 
 def build(source, alpha, repo, out):
@@ -165,30 +216,40 @@ def build(source, alpha, repo, out):
             raise ValueError(f'Loadout mismatch in {name}')
         if name == TABLES and export.get('loadout') != expected:
             raise ValueError(f'Applied loadout mismatch in {name}')
-    (out / 'reference.json').write_text(json.dumps(fingerprint(out), indent=2) + '\n')
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output', type=Path)
-    p.add_argument('--check', action='store_true', help='verify an existing bundle without rebuilding')
-    p.add_argument('--alphaark', type=Path, help='AlphaArk Git checkout containing v0.3.2')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='verify an existing bundle without rebuilding')
+    mode.add_argument('--static', type=Path, help='assemble solo data from a Harness Static checkout')
+    p.add_argument('--model', type=Path, help='published formation-v2.genrs for --static')
+    mode.add_argument('--alphaark', type=Path, help='AlphaArk Git checkout containing v0.3.2')
     p.add_argument('--source', type=Path, help='training inputs, defaults to --alphaark')
     p.add_argument('--reference', type=Path, default=os.getenv('SP_REPO'))
     args = p.parse_args()
     out = args.output.absolute()
     if args.check:
-        if fingerprint(out) != json.loads((out / 'reference.json').read_bytes()):
+        manifest = json.loads((out / 'reference.json').read_bytes())
+        if fingerprint(out, static=manifest.get('profile') == 'static-solo') != manifest:
             p.error('Training inputs or generated files changed. Rebuild the data directory.')
     else:
-        if not args.alphaark or not args.reference:
+        if args.static and not args.model:
+            p.error('--static requires --model')
+        if not args.static and (not args.alphaark or not args.reference):
             p.error('build requires --alphaark and --reference (or SP_REPO)')
         if out.exists() or out.is_symlink():
             p.error('choose a new output directory')
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
             stage = Path(tmp) / 'bundle'
-            build(args.source or args.alphaark, args.alphaark, args.reference.resolve(), stage)
+            if args.static:
+                build_static(args.static, args.model, stage)
+            else:
+                build(args.source or args.alphaark, args.alphaark, args.reference.resolve(), stage)
+            info = fingerprint(stage, static=bool(args.static))
+            (stage / 'reference.json').write_text(json.dumps(info, indent=2) + '\n')
             stage.rename(out)
     print(f'{out} verified against {REFERENCE[:8]}')
 
