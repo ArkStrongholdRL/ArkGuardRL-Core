@@ -153,11 +153,15 @@ impl Server {
             models.push(Arc::clone(&self.players[path]));
         }
         let mut jobs: Vec<Box<dyn FnOnce() -> Result<Value, String> + Send>> = vec![];
+        let mut requested = HashSet::new();
         for id in ids {
             let id = id.as_u64().ok_or("invalid id")?;
+            if !requested.insert(id) {
+                return Err("repeated snapshot id".into());
+            }
             let b = self
                 .states
-                .remove(&id)
+                .get(&id)
                 .ok_or("unknown or already settled snapshot")?;
             if b.co.is_some() {
                 return Err("solo rosters only".into());
@@ -171,6 +175,10 @@ impl Server {
         let mut rows = vec![];
         for job in self.pool.map(jobs) {
             rows.push(job??);
+        }
+        // Consume single-use snapshots only after the whole batch succeeds.
+        for id in requested {
+            self.states.remove(&id);
         }
         Ok(
             json!({"op":"fixed_round","ids":ids,"difficulty":if normal20 {"normal20"}else{"cookbook"},"rows":rows.chunks(models.len()).collect::<Vec<_>>()}),

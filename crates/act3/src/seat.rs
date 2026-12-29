@@ -81,7 +81,8 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
         if d.rec("bosses", x).is_none() { return Err(format!("start.boss: unknown {}", x)); }
         g.boss_id = Some(x.into()); g.setup.boss_id = Some(x.into());
     }
-    if let Some(x) = v.get("hidden").and_then(|x| x.as_str()) {
+    if let Some(hidden) = v.get("hidden") {
+        let x = hidden.as_str().ok_or("start.hidden: expected a hidden core ID")?;
         if !d.boss_weights(true).iter().any(|(id, _)| id == x) { return Err(format!("start.hidden: not a hidden core of this mode: {}", x)); }
         g.setup.hidden_boss_id = Some(x.into());
     }
@@ -109,7 +110,8 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
     }
     if let Some(s) = v.get("seed").and_then(|x| x.as_u64()) { reseed(g, s as u32); }
     let mut r = r;
-    if let Some(n) = v.get("round").and_then(|x| x.as_i64()) {
+    if let Some(round) = v.get("round") {
+        let n = round.as_i64().ok_or("start.round: expected an integer")?;
         if !fresh && n != r { return Err(format!("start.round: the saved state is at round {}", r)); }
         let last = d.hidden_round().unwrap_or(d.boss_round()).max(d.boss_round());
         if n < 1 || n > last { return Err(format!("start.round: 1–{last}")); }

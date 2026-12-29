@@ -1,4 +1,7 @@
+import json
 import os
+from pathlib import Path
+import subprocess
 import unittest
 
 from arkguardrl_core.act3 import Act3Env
@@ -6,6 +9,68 @@ from arkguardrl_core.act3 import Act3Env
 
 @unittest.skipUnless(os.environ.get("ACT3_TEST_DATA"), "set ACT3_TEST_DATA to the Act3 data directory")
 class PlacementTest(unittest.TestCase):
+    def hidden_start(self):
+        return dict(mid=True, round=15, hidden="boss_8", lp=12, diy=[], disabled=[],
+                    pieces=[dict(id="chess_char_4_03_a", at="field")])
+
+    def test_hidden_start(self):
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        for key, value in (("round", 16), ("round", "15"), ("hidden", "bad"), ("hidden", 123)):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(RuntimeError, f"start[.]{key}"):
+                env.reset(1, start={**self.hidden_start(), key: value}, placement="external")
+        obs, _ = env.reset(1, start=self.hidden_start(), placement="external")
+        while obs is not None and "placement" not in obs:
+            obs, _ = env.step(0)
+        request = obs["placement"]
+        self.assertEqual(request["round"], 15)
+        self.assertEqual(request["state"]["bossId"], "boss_8")
+        self.assertTrue(request["state"]["hidden"])
+        obs, done = env.place(request["current"], request["request_id"])
+        self.assertIsNone(obs)
+        self.assertEqual(done["result"]["fa"], 1)
+        self.assertEqual(done["result"]["faEndLp"], 12)
+        self.assertTrue(done["result"]["hid"])
+
+    def v2_path(self):
+        path = Path(os.environ["ACT3_TEST_DATA"]) / "models/formation-v2.genrs"
+        if not path.is_file():
+            self.skipTest("requires formation-v2.genrs")
+        return path
+
+    def test_default_uses_v2(self):
+        path = self.v2_path()
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        from arkguardrl_core._act3 import Act3Formation
+        self.assertEqual(Act3Formation(str(path)).version, os.environ["ECON_VERSION"])
+        env.register_placement("v2", path)
+
+        def run(policy):
+            obs, done = env.reset(1, start=self.hidden_start(), placement=policy)
+            while obs is not None:
+                obs, done = env.step(0)
+            self.assertEqual(done["placement_fallbacks"], 0)
+            self.assertEqual([r["round"] for r in done["placements"]], [15])
+            return done["placements"]
+
+        self.assertEqual(run(None), run("v2"))
+
+    @unittest.skipUnless(os.environ.get("ACT3_SH_ENV"), "requires sh_env built with legacy-tools")
+    def test_fixed_round_only_consumes_successful_batches(self):
+        model = str(self.v2_path().resolve())
+        Act3Env(os.environ["ACT3_TEST_DATA"])  # Configure game tables for the subprocess.
+        roster = dict(op="roster", seed=1, band="band_bonus", start=self.hidden_start())
+        batches = [dict(op="fixed_round", ids=ids, models=[model])
+                   for ids in ([1, 999], [1, 1], [1, "bad"], [1], [1])]
+        stream = "".join(json.dumps(req) + "\n" for req in [roster, *batches])
+        output = subprocess.run([os.environ["ACT3_SH_ENV"], "serve", "1"], input=stream,
+                                capture_output=True, text=True, check=True, timeout=90)
+        ready, snapshot, unknown, duplicate, invalid, success, used = map(json.loads, output.stdout.splitlines())
+        self.assertEqual(ready["op"], "ready")
+        self.assertEqual(snapshot.get("id"), 1, snapshot)
+        for error in (unknown, duplicate, invalid, used):
+            self.assertIn("error", error)
+        self.assertEqual(success.get("ids"), [1], success)
+
     def test_restore_rejects_stale_response_without_consuming_new_request(self):
         env = Act3Env(os.environ["ACT3_TEST_DATA"])
         start = {"mid": True, "round": 4, "diy": [], "disabled": [],

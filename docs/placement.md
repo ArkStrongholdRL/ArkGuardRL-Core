@@ -6,7 +6,7 @@
 
 ## 每局选择布阵方式
 
-先按 [使用示例](../README.md#使用) 创建 `env`，再在 `reset` 传入 `placement`。省略时沿用旧版环境变量配置。显式选择时，同一池里的各局可以用不同策略。
+先按 [使用示例](../README.md#使用) 创建 `env`，再在 `reset` 传入 `placement`。省略时使用数据目录中的 `models/formation-v2.genrs`。显式选择时，同一池里的各局可以用不同策略。
 
 | `placement` | 行为 |
 | --- | --- |
@@ -44,6 +44,10 @@ while obs is not None:
 ### 直接布阵权重
 
 `register_placement` 也接受直接布阵权重（bundle 内带 `formation` 段），用法与其他原生权重相同。这类权重自己给出最终阵型，引擎不再对该回合运行旧版教师搜索和战斗预演。没有该段的权重行为不变。默认布阵 `models/formation-v2.genrs` 属于这一类。
+
+V3.1.2 对应的 V2 迁移权重文件 SHA-256 为 `5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33`。下载后核对校验值，将文件放到数据目录的 `models/formation-v2.genrs`。权重不随 wheel 分发。
+
+验证布阵时，将 `ACT3_TEST_DATA` 指向数据目录，运行 `python -m unittest discover -s tests -p test_placement.py -v`。设置 `ACT3_SH_ENV` 为启用 `legacy-tools` 构建的 `sh_env` 可执行文件路径，还会验证单回合结算失败后能否重试。缺少权重时依赖 V2 的测试会跳过。
 
 只需要布阵、不推进对局时，可用 `Act3Formation` 常驻加载同一份权重。它不需要数据目录，推理时释放 GIL，可跨线程共用。
 

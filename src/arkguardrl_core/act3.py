@@ -100,7 +100,7 @@ class Act3Env:
                                      str(scorer) if scorer else None)
 
     def reset(self, seed, band='band_bonus', core=None, start=None, *, placement=None, layouts=None):
-        """Choose builtin, external, recorded, a registered name, or the legacy default."""
+        """Choose builtin, external, recorded, a registered name, or the default V2 model."""
         self.pool.reset(0, seed, band, core, None if start is None else json.dumps(start),
                         placement, layouts if layouts is None or isinstance(layouts, str) else json.dumps(layouts))
         return self._next()
