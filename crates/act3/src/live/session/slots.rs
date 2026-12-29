@@ -66,15 +66,58 @@ pub(super) fn parse(req: &Value) -> Res<Vec<Read>> {
     Ok(reads)
 }
 
+// Interpret a complete row in the same physical coordinates as sparse
+// reads. An omitted board tile is a measured vacancy only on a full scan.
+fn full_cells(view: &View, own: &Value) -> Res<Vec<Read>> {
+    let mut cells = Vec::new();
+    for area in AREAS {
+        if !complete_row(area, &own[area]) {
+            continue;
+        }
+        let row = list(own, area);
+        for (index, value) in row.iter().enumerate() {
+            let pos = if area == "board" {
+                Some(tile(value).ok_or("missing board coordinates")?)
+            } else {
+                None
+            };
+            let slot = pos.map_or_else(|| index.to_string(), |(r, c)| format!("{r},{c}"));
+            cells.push(Read {
+                area,
+                index,
+                tile: pos,
+                path: format!("/self/{area}/{slot}"),
+                value: value.clone(),
+            });
+        }
+        if area == "board" {
+            for pos in list(&view.state["self"], area).iter().filter_map(tile) {
+                if !row.iter().any(|v| tile(v) == Some(pos)) {
+                    cells.push(Read {
+                        area,
+                        index: row.len(),
+                        tile: Some(pos),
+                        path: format!("/self/board/{},{}", pos.0, pos.1),
+                        value: Value::Null,
+                    });
+                }
+            }
+        }
+    }
+    Ok(cells)
+}
+
 // Explicit destinations win over same-slot guesses. Only a uniquely
 // displaced copy can follow an ID-only read to a different physical cell.
 pub(super) fn resolve_frame(
     view: &View,
-    own: &Value,
+    delta: &mut Value,
     reads: &mut [Read],
     action: Option<&Value>,
     high: &mut u64,
 ) -> Res<()> {
+    let own = &delta["self"];
+    let mut complete = full_cells(view, own)?;
     let mut claimed = BTreeSet::new();
     let full = AREAS.iter().flat_map(|a| list(own, a));
     for piece in full.chain(reads.iter().map(|r| &r.value)) {
@@ -91,11 +134,11 @@ pub(super) fn resolve_frame(
     }
     let mut displaced = Vec::new();
     let mut incoming = std::collections::BTreeMap::new();
-    for read in reads.iter() {
+    for read in reads.iter().chain(&complete) {
         if let Some(id) = text(&read.value, "id") {
-            if !read.value["uid"].is_u64()
-                && read.get(&view.state).and_then(|p| text(p, "id")) != Some(id)
-            {
+            // Several newly visible copies, even identified ones, can
+            // mean a replacement rather than a unique relocation.
+            if read.get(&view.state).and_then(|p| text(p, "id")) != Some(id) {
                 *incoming.entry(id.to_owned()).or_insert(0) += 1;
             }
         }
@@ -108,17 +151,30 @@ pub(super) fn resolve_frame(
             }
         }
     }
-    displaced.extend(list(&view.state["self"], "temp").iter().skip(TEMP_SIZE));
+    if list(own, "temp").len() <= TEMP_SIZE {
+        displaced.extend(list(&view.state["self"], "temp").iter().skip(TEMP_SIZE));
+    }
+    // A consumed copy cannot be the newly recruited piece, even
+    // when the two cards have the same ID.
+    displaced.retain(|p| !reward_sources(action).any(|uid| p["uid"].as_u64() == Some(uid)));
     // Allocate the input's reward before unrelated new sightings, regardless
     // of the order in which the reader serialized the physical cells.
     let acquired = action.and_then(|a| text(a, "id"));
-    reads.sort_by(|a, b| {
+    let mut unresolved: Vec<_> = reads
+        .iter_mut()
+        .chain(
+            complete
+                .iter_mut()
+                .filter(|r| text(&r.value, "id").is_some() && r.value.get("uid").is_none()),
+        )
+        .collect();
+    unresolved.sort_by(|a, b| {
         let priority = |r: &Read| text(&r.value, "id") != acquired;
         priority(a)
             .cmp(&priority(b))
             .then_with(|| a.path.cmp(&b.path))
     });
-    for read in reads {
+    for read in unresolved {
         let ambiguous = text(&read.value, "id")
             .and_then(|id| incoming.get(id))
             .is_some_and(|&n| n > 1);
@@ -128,6 +184,11 @@ pub(super) fn resolve_frame(
             displaced.as_slice()
         };
         read.resolve(view, candidates, &mut claimed, high)?;
+    }
+    for cell in complete {
+        if !cell.value.is_null() {
+            delta["self"][cell.area][cell.index] = cell.value;
+        }
     }
     Ok(())
 }
@@ -155,9 +216,8 @@ impl Read {
         if self.value.is_null() || text(&self.value, "id").is_none() {
             return Ok(());
         }
-        let old = self
-            .get(&view.state)
-            .ok_or("missing row for slot observation")?;
+        // A complete read can be rebuilding a row invalidated by rollback.
+        let old = self.get(&view.state).unwrap_or(&Value::Null);
         let value = &mut self.value;
         let mut previous = view.slot_hints.get(&self.path).unwrap_or(old);
         if value.get("uid").is_none() {
@@ -353,6 +413,10 @@ impl Pending {
                                 && next.state[key][name].get(k).is_some()
                             {
                                 saved.state[key][name][k] = next.state[key][name][k].clone();
+                                let field = format!("/self/shop/{k}");
+                                if !next.needs.contains_key(&field) {
+                                    saved.needs.remove(&field);
+                                }
                             }
                         }
                     }
@@ -362,6 +426,11 @@ impl Pending {
                     && next.state[key].get(name).is_some()
                 {
                     saved.state[key][name] = next.state[key][name].clone();
+                    // Copy the observed field together with its validity.
+                    let field = format!("/{key}/{name}");
+                    if !next.needs.contains_key(&field) {
+                        saved.needs.remove(&field);
+                    }
                     if key == "self"
                         && AREAS.contains(&name.as_str())
                         && complete_row(name, &delta[key][name])
@@ -388,7 +457,7 @@ impl Pending {
             };
             if value["uid"].is_u64()
                 && current.contains_piece(&value["uid"])
-                && !saved.contains_piece(&value["uid"])
+                && !self.before.contains_piece(&value["uid"])
             {
                 continue;
             }

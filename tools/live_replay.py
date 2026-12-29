@@ -129,23 +129,48 @@ class SubmittedInput:
     own: dict
     rnd: int
 
-    def gained_slot(self, rnd, cells):
-        """A change of location alone is not evidence of an acquisition."""
-        card = self.action.get('id')
-        if self.rnd != rnd or self.action['op'] not in ('reward', 'buy') or not card:
+
+class AcquisitionEvidence:
+    """Spend each observed UID or increase in copy count at most once per replay."""
+
+    def __init__(self):
+        self.uids = set()
+        self.counts = Counter()
+        self.slots = defaultdict(set)
+
+    def match(self, sent, rnd, cells):
+        card = sent.action.get('id')
+        if sent.rnd != rnd or sent.action['op'] not in ('reward', 'buy') or not card:
             return None
-        held = [p for area in ('hand', 'board', 'temp') for p in self.own[area] if p]
+        held = [p for area in ('hand', 'board', 'temp') for p in sent.own[area] if p]
         known = {p.get('uid') for p in held}
         seen = {i: p for i, p in cells.items() if p and p.get('id') == card}
-        increased = len(seen) > sum(p.get('id') == card for p in held)
-        matches = []
-        for i, piece in seen.items():
-            if piece.get('uid') is not None:
-                if piece['uid'] not in known:
-                    matches.append(i)
-            elif increased and (self.own['hand'][i] or {}).get('id') != card:
-                matches.append(i)
-        return matches[0] if len(matches) == 1 else None
+        key = (rnd, card)
+        before = sum(p.get('id') == card for p in held)
+        floor = max(before, self.counts[key])
+        candidates = []
+        for slot, piece in seen.items():
+            uid = piece.get('uid')
+            if uid is not None:
+                if uid in known or uid in self.uids:
+                    continue
+                # A later identification of a previously anonymous copy
+                # does not constitute another acquisition.
+                if self.counts[key] > before and len(seen) <= floor and self.slots[key]:
+                    continue
+            elif (len(seen) <= floor or slot in self.slots[key]
+                  or (sent.own['hand'][slot] or {}).get('id') == card):
+                continue
+            candidates.append((slot, uid, key, floor+1))
+        return candidates[0] if len(candidates) == 1 else None
+
+    def consume(self, evidence):
+        slot, uid, key, quantity = evidence
+        if uid is not None:
+            self.uids.add(uid)
+        else:
+            self.slots[key].add(slot)
+        self.counts[key] = quantity
 
 
 def complete_snapshot(st):
@@ -207,6 +232,7 @@ class Audit:
         waiting = deque()
         gap = False
         projected = {}
+        acquisitions = AcquisitionEvidence()
         observations = self.counts['observations']
 
         def record_gap(sent):
@@ -236,10 +262,11 @@ class Audit:
             used = set()
             through = None
             for n in view['pending']:
-                slot = projected[n].gained_slot(rnd, cells)
-                if slot is None or slot in used:
+                evidence = acquisitions.match(projected[n], rnd, cells)
+                if evidence is None or evidence[0] in used:
                     break
-                used.add(slot)
+                acquisitions.consume(evidence)
+                used.add(evidence[0])
                 through = n
             if through is not None:
                 observe(line, {}, confirm_through=through)
@@ -248,12 +275,20 @@ class Audit:
             recorded = False
             while waiting and not session.view()['pending']:
                 sent = waiting[0]
-                slot = sent.gained_slot(rnd, cells)
-                if slot is None or slot in used:
+                evidence = acquisitions.match(sent, rnd, cells)
+                if evidence is None or evidence[0] in used:
                     break
+                slot = evidence[0]
+                # Later queued actions were not issued on this session.
+                # A hand scan alone cannot verify a rack consumption.
+                source = sent.action.get('sourceItemUid')
+                if source is not None and any(p and p.get('uid') == source
+                                              for p in session.view()['state']['self'].get('temp', [])):
+                    return
                 report = observe(line, snapshot, hand=cells, settled_seq=seq+1)
                 if report['status'] != 'observed':
-                    break
+                    return
+                acquisitions.consume(evidence)
                 recorded = True
                 waiting.popleft()
                 used.add(slot)
@@ -322,6 +357,10 @@ class Audit:
                 continue
             if action['op'] == 'reward' and result.get('item') is not None:
                 action['sourceItemUid'] = result['item']
+                # Only the beacon also consumes its carrier. Other equipment
+                # receipts name a target that stays in the roster.
+                if result.get('effect') == 'equip_tier_recr_gift' and result.get('target') is not None:
+                    action['consumeUid'] = result['target']
             rnd = st['match']['round']
             skipped = receipt.get('submitted') is False or receipt.get('clicked') is False
             if skipped:

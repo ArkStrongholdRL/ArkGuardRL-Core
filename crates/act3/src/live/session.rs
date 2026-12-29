@@ -52,6 +52,17 @@ const ROUND_STATS: [&str; 7] = [
     "arts",
 ];
 
+fn reward_sources(action: Option<&Value>) -> impl Iterator<Item = u64> + '_ {
+    action
+        .filter(|a| text(a, "op") == Some("reward"))
+        .into_iter()
+        .flat_map(|a| {
+            ["sourceItemUid", "consumeUid"]
+                .into_iter()
+                .filter_map(move |key| a[key].as_u64())
+        })
+}
+
 fn path(key: &str) -> String {
     match key {
         "stats" => "/stats".into(),
@@ -804,13 +815,7 @@ impl Session {
         reads.retain(|r| !next.needs.contains_key(&path(r.area)));
         let action = settled.and(self.unprojected.as_ref());
         let mut high = self.high_water;
-        slots::resolve_frame(
-            &next,
-            &observed_state["self"],
-            &mut reads,
-            action,
-            &mut high,
-        )?;
+        slots::resolve_frame(&next, &mut observed_state, &mut reads, action, &mut high)?;
         if settled.is_some() {
             let accepted = AREAS
                 .iter()
@@ -897,6 +902,23 @@ impl Session {
         }
         if !flag(req, "layout") {
             next.reconcile_overflow(&overflow);
+        }
+        // Seeing the reward alone cannot prove that its source was
+        // removed. Reject the entire frame before committing any counters,
+        // allocation, or sequence. A later read can settle the same input.
+        for uid in reward_sources(action) {
+            let still_held = AREAS
+                .iter()
+                .flat_map(|a| list(&next.state["self"], a))
+                .chain(next.slot_hints.values())
+                .any(|p| {
+                    p["uid"].as_u64() == Some(uid)
+                        || list(p, "itemUids").iter().any(|v| v.as_u64() == Some(uid))
+                });
+            if still_held {
+                return Ok(json!({"status":"unapplied","applied":false,
+                    "reason":"reward source still held","sourceUid":uid,"needs":self.current.needs}));
+            }
         }
         next.normalize(&mut high)?;
         // A full identified roster closes a random grant. The session owns

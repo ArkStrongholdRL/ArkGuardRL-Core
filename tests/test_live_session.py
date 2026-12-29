@@ -120,7 +120,7 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(shop['frozen'])
         self.assertEqual(len(shop['slots']), 3)
 
-    def test_observed_grants_and_sacrifice(self):
+    def test_observed_grants_and_consumed_target(self):
         s = self.start()
         grant = dict(op='gain', source='prep', grants=[dict(kind='item', id=ITEM, slot=4, golden=False)])
         self.assertTrue(s.issue(1, grant)['applied'])
@@ -386,6 +386,122 @@ class SessionTest(unittest.TestCase):
         s.observe(2, {}, hand=cells)
         self.assertEqual(s.view()['state']['self']['hand'], original)
         self.assertEqual(s.view()['highWater'], 99)
+
+    def test_full_and_sparse_move_share_identity(self):
+        for reverse in (False, True):
+            views = []
+            for full_source in (False, True):
+                for full_target in (False, True):
+                    st = state()
+                    piece = dict(CARD, uid=7, items=[ITEM], itemUids=[8])
+                    if reverse:
+                        st['self']['board'] = [dict(piece, row=2, col=3)]
+                    else:
+                        st['self']['hand'][1] = piece
+                    s = self.start(st)
+                    own, partial = {}, {}
+                    observed = dict(CARD, items=[ITEM])
+                    hand = observed if reverse else None
+                    board = None if reverse else observed
+                    full_hand, full_board = (full_target, full_source) if reverse else (full_source, full_target)
+                    if full_hand:
+                        own['hand'] = [None, hand]+[None]*8
+                    else:
+                        partial['hand'] = {1: hand}
+                    if full_board:
+                        own['board'] = [] if reverse else [dict(board, row=2, col=3)]
+                    else:
+                        partial['board'] = {(2, 3): board}
+                    s.observe(1, {'self': own}, **partial)
+                    views.append(s.view())
+                    held = s.view()['state']['self']
+                    moved = held['hand'][1] if reverse else held['board'][0]
+                    self.assertEqual((moved['uid'], moved['itemUids']), (7, [8]))
+                    self.assertEqual(s.view()['highWater'], 8)
+                    self.assertTrue(s.issue(1, BUY)['applied'])
+            self.assertTrue(all(v == views[0] for v in views))
+
+    def test_settlement_requires_consumed_source_to_leave_holdings(self):
+        for area in ('temp', 'hand', 'board'):
+            st = state()
+            own = st['self']
+            action = dict(BUY, op='reward', price=0)
+            if area == 'temp':
+                own['temp'][4] = dict(kind='item', id=ITEM, uid=4)
+                action['sourceItemUid'] = 4
+                cleared = dict(rack={4: None})
+            else:
+                piece = dict(CARD, id='chess_char_2_05_a', uid=4)
+                action['consumeUid'] = 4
+                if area == 'hand':
+                    own['hand'][0] = piece
+                    cleared = dict(hand={0: None})
+                else:
+                    own['board'] = [dict(piece, row=2, col=3)]
+                    cleared = dict(board={(2, 3): None})
+            s = self.start(st)
+            self.assertFalse(s.issue(1, action)['applied'])
+            before = s.save()
+            report = s.observe(1, {}, hand={5: CARD}, settled_seq=1)
+            self.assertEqual(report['status'], 'unapplied', area)
+            self.assertEqual(before, s.save())
+            s = self.engine.restore_session(s.save())
+            cleared.setdefault('hand', {})[5] = CARD
+            self.assertEqual(s.observe(1, {}, settled_seq=1, **cleared)['status'], 'observed')
+            self.assertEqual(s.observe(2, {}, settled_seq=1)['status'], 'duplicate')
+            held = s.view()['state']['self']
+            self.assertEqual([p['uid'] for a in ('hand', 'temp', 'board') for p in held[a] if p], [5])
+
+    def test_beacon_same_operator_receives_new_uid(self):
+        st = state()
+        st['self']['hand'][0] = dict(CARD, uid=4)
+        st['self']['temp'][2] = dict(kind='item', id='chess_item_5_02_e_a', uid=5)
+        s = self.start(st)
+        action = dict(BUY, op='reward', price=0, consumeUid=4, sourceItemUid=5)
+        self.assertFalse(s.issue(1, action)['applied'])
+        self.assertEqual(s.observe(1, {}, hand={0: None, 5: CARD}, settled_seq=1)['sourceUid'], 5)
+        self.assertEqual(s.observe(1, {}, hand={5: CARD}, rack={2: None}, settled_seq=1)['sourceUid'], 4)
+        result = s.observe(1, {}, hand={0: None, 5: CARD}, rack={2: None}, settled_seq=1)
+        self.assertEqual(result['status'], 'observed')
+        self.assertEqual(s.view()['state']['self']['hand'][5]['uid'], 6)
+
+    def test_freeze_rollback_retains_measured_tactic(self):
+        st = state()
+        st['self']['tacticUpgrades'] = {'chess': 1}
+        s = self.start(st)
+        self.assertFalse(s.issue(1, dict(BUY, price=99))['applied'])
+        s.observe(1, {'self': dict(funds=8, shop=st['self']['shop'])},
+                  hand={9: dict(CARD, id='chess_char_1_07_b')}, settled_seq=1,
+                  stats={'extra': {}, 'counters': {}, 'gold': 2})
+        self.assertIn('/self/tacticUpgrades', s.view()['needs'])
+        self.assertTrue(s.issue(2, dict(op='freeze'))['applied'])
+        s.observe(2, {'self': {'tacticUpgrades': {}}})
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.observe(3, {}, missed=2)['rolledBack'], [2])
+        self.assertEqual(s.view()['state']['self']['tacticUpgrades'], {})
+        self.assertNotIn('/self/tacticUpgrades', s.view()['needs'])
+        self.assertTrue(s.issue(3, dict(BUY, slot=1))['applied'])
+
+    def test_replay_repeated_sighting_only_settles_once(self):
+        for uid in ({'uid': 7}, {}):
+            st = dict(state(), config=dict(modeId='mode_single_20'))
+            st['self']['shop'].update(rewardOffer=dict(slots=[dict(CARD, price=0)]), freeRefreshes=None)
+            event = dict(state=st, action='reward0', result=dict(submitted=True, id=CARD['id'], price=0))
+            def scan(i, old):
+                return dict(round=1, decision='calibration', result=dict(hand=[
+                    dict(screenSlot=old, status='empty'),
+                    dict(screenSlot=i, status='occupied', id=CARD['id'], **uid)]))
+            audit, view = self.replay([event, event, scan(5, 4), scan(5, 4), scan(6, 5)])
+            self.assertEqual(view['seq'], 1, audit.summary())
+            self.assertEqual(len(audit.settlements), 1)
+            self.assertEqual(len(audit.gaps), 1)
+            two = scan(5, 4)
+            two['result']['hand'].append(dict(screenSlot=6, status='occupied', id=CARD['id'],
+                                              **({'uid': 8} if uid else {})))
+            audit, view = self.replay([event, event, scan(5, 4), two, two])
+            self.assertEqual(view['seq'], 2, audit.summary())
+            self.assertEqual(len(audit.settlements), 2)
+            self.assertFalse(audit.gaps)
 
     def test_unconfirmed_purchase_at_round_boundary(self):
         s = self.start()
