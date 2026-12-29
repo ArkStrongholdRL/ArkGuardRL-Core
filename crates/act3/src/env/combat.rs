@@ -1,9 +1,10 @@
 //! Run the round's field and settle its results. The caller has already ended prep.
 use super::{detail_on, Outcome, RoundState, Session};
-use crate::game::{Game, Kind, Phase};
+use crate::battle::{self, FinalOut};
+use crate::game::{settlement, Game, Kind, Phase};
 use crate::jsmath::{fixed_num, max, min};
 use crate::jsv::jn;
-use crate::teach::{self, FinalOut, TeachBattle};
+use crate::battle::preview::Record;
 #[cfg(feature = "legacy-tools")]
 use crate::{layercap, stake, tprof};
 use serde_json::{json, Map, Value};
@@ -91,7 +92,7 @@ impl<'d> RoundState<'d> {
         let timer = tprof::start();
         #[cfg(feature = "legacy-tools")]
         layercap::live_arm();
-        let out = teach::run_final(&mut self.g, sim, hidden, &mut self.team_lp);
+        let out = battle::run_final(&mut self.g, sim, hidden, &mut self.team_lp);
         #[cfg(feature = "legacy-tools")]
         {
             tprof::stop(timer, tprof::FINAL);
@@ -100,7 +101,7 @@ impl<'d> RoundState<'d> {
 
         if run.cfg.teach_battles {
             if let Some(teacher) = run.teacher.as_mut() {
-                teacher.battles.push(TeachBattle {
+                teacher.battles.push(Record {
                     r: self.r,
                     kind: if hidden { "liveHidden" } else { "liveBoss" },
                     seed: out.spec["seed"].as_u64().unwrap() as u32,
@@ -133,7 +134,7 @@ impl<'d> RoundState<'d> {
             }
         }
 
-        let eligible = teach::finish_final(&mut self.g, sim, hidden, &out, self.team_lp);
+        let eligible = settlement::finish_final(&mut self.g, sim, hidden, &out, self.team_lp);
         if detail_on() && run.cfg.real {
             if let Some(detail) = current_detail(&mut self.report.det, self.r) {
                 detail.insert(
@@ -206,15 +207,15 @@ impl<'d> RoundState<'d> {
             return;
         }
         pick[3]["return"] = metrics(
-            teach::sum_obj(pp.get("layerGains")),
-            teach::sum_obj(pp.get("tempLayerGains")),
+            crate::jsv::sum_obj(pp.get("layerGains")),
+            crate::jsv::sum_obj(pp.get("tempLayerGains")),
         );
     }
 
     fn settle_normal(&mut self, pp: &Value) {
         #[cfg(feature = "legacy-tools")]
         let (lp_before, leaks_before) = (self.g.lp, self.g.stats.leaks);
-        teach::settle_normal(&mut self.g, pp);
+        settlement::settle_normal(&mut self.g, pp);
         #[cfg(feature = "legacy-tools")]
         {
             // Settlement applies the round cap and clamps remaining LP at zero.
@@ -239,7 +240,7 @@ impl<'d> RoundState<'d> {
         let timer = tprof::start();
         #[cfg(feature = "legacy-tools")]
         layercap::live_arm();
-        let pp = teach::run_normal_live(&mut self.g, sim);
+        let pp = battle::run_normal_live(&mut self.g, sim);
         #[cfg(feature = "legacy-tools")]
         tprof::stop(timer, tprof::FINAL);
 

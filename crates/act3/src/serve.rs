@@ -6,7 +6,7 @@
 //!       pn, every leader round, the Final Assault at a random low LP half the time; no hill-climb, the leader fights use
 //!       the vanilla layout) and keeps the prep-end states (boss: all | fa | hc | none). Replies one line per state
 //!       {"id", "state"} — `state` = the pdata state (state_of) + "start" (the vanilla layout, summons included) + "match"
-//!       {seed, hardBan} (+ "lpSet") + "summons" (teach::summon_info: the summons on the board and the stacks in the 整备区) — then {"op":"states","done":true,"n","games","next_seed","ms"}.
+//!       {seed, hardBan} (+ "lpSet") + "summons" (snapshot::summon_info: the summons on the board and the stacks in the 整备区) — then {"op":"states","done":true,"n","games","next_seed","ms"}.
 //!       Options (2026-12-05, placement plan step T2): "real": true plays the match out with real battles (ECON_REAL) and
 //!       "gen": true lets the in-process generator (ECON_GEN_RS / ECON_GEN, ECON_REAL_PICK, ECON_GEN_MODE from the env) lay
 //!       out every round, as the economy's own training games do; the state is then captured after the generator, so
@@ -43,7 +43,9 @@
 //! distribution). Env as sh_env: ECON_VERSION, SP_REPO / SH_DATA_DIR, SH_SIMDATA, SH_TABLES.
 use crate::env::{run_game_cap, Cfg, Shared};
 use crate::game::*;
-use crate::teach::{self, Plan, TeachCfg, Teacher, WaveJs};
+use crate::placement::{generator, plan, snapshot};
+use crate::waves::field::WaveJs;
+use crate::teach::{TeachCfg, Teacher};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -153,7 +155,7 @@ impl Server {
     #[cfg(feature = "native-placement")]
     fn place(&mut self, req: &Value) -> Result<Value, String> {
         use crate::placement;
-        use crate::teach::{GenCfg, Generator};
+        use crate::placement::generator::{GenCfg, Generator};
         let path = req["model"].as_str().ok_or("missing bundle")?;
         if !self.players.contains_key(path) {
             let m = crate::gen::GenRs::load_current(path)?;
@@ -175,10 +177,10 @@ impl Server {
                 let cfg = GenCfg { ports: vec![], all: true, mode: Some("b".into()), k: None };
                 let mut provider = Generator::native(&cfg, &model, None);
                 let t = std::time::Instant::now();
-                let start = teach::board_plan(&g.0);
+                let start = plan::board_plan(&g.0);
                 let p = placement::propose(&mut g.0, &mut provider, &start, boss)?;
                 let ms = t.elapsed().as_secs_f64()*1000.;
-                Ok(json!({"id":id,"plan":teach::plan_out(&p.plan),"source":p.source,
+                Ok(json!({"id":id,"plan":plan::plan_out(&p.plan),"source":p.source,
                           "mode":p.mode,"fallback":p.fallback,"ms":ms}))
             }));
         }
@@ -198,13 +200,13 @@ impl Server {
             sh, seed, req["band"].as_str().ok_or("missing band")?, &req["start"], req["core"].as_str(),
         )?;
         let kind = g.boss_wave.as_ref().map(|_| g.round != g.d.boss_round());
-        let wave = if kind.is_some() { teach::selected_boss_wave(&g) }
-                   else { teach::normal_wave(g.d, &g.setup, g.round) };
+        let wave = if kind.is_some() { crate::waves::field::selected_boss_wave(&g) }
+                   else { crate::waves::field::normal_wave(g.d, &g.setup, g.round) };
         if wave.spawns.is_empty() { return Err("missing wave".into()); }
-        let mut st = teach::state_of(&mut g, &wave, kind.is_some());
-        st["start"] = teach::plan_out(&g.board.v.iter().map(|(k,p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect());
+        let mut st = snapshot::state_of(&mut g, &wave, kind.is_some());
+        st["start"] = plan::plan_out(&g.board.v.iter().map(|(k,p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect());
         st["match"] = json!({"seed":seed,"factions":g.setup.factions});
-        st["summons"] = teach::summon_info(&g);
+        st["summons"] = snapshot::summon_info(&g);
         let id = self.next_id;
         self.next_id += 1;
         self.states.insert(id, Entry { g: SendGame::of(&g), wave, kind, co: None });
@@ -226,7 +228,7 @@ impl Server {
         let real = req["real"].as_bool().unwrap_or(false);
         let gen = if req["gen"].as_bool().unwrap_or(false) {
             if !real { return err("states", "gen needs real".into()); }
-            match teach::GenCfg::from_env() { Some(g) => Some(g), None => return err("states", "gen: no generator (set ECON_GEN_RS or ECON_GEN)".into()) }
+            match generator::GenCfg::from_env() { Some(g) => Some(g), None => return err("states", "gen: no generator (set ECON_GEN_RS or ECON_GEN)".into()) }
         } else { None };
         let diy = req["diy"].as_bool().unwrap_or(false);
         let cfg = Arc::new(Cfg { greedy: req["greedy"].as_bool().unwrap_or(false), phi: req["phi"].as_f64().unwrap_or(0.5), no_hunt: true, hard_ban,
@@ -246,12 +248,12 @@ impl Server {
                         let keep = match kind { None => true, Some(h) => boss == "all" || (boss == "fa" && !h) || (boss == "hc" && h) };
                         if !keep { return; }
                         let sg = SendGame::of(g);
-                        let mut st = { let mut c = SendGame::of(g); teach::state_of(&mut c.0, wave, kind.is_some()) };
+                        let mut st = { let mut c = SendGame::of(g); snapshot::state_of(&mut c.0, wave, kind.is_some()) };
                         let o = st.as_object_mut().unwrap();
-                        o.insert("start".into(), teach::plan_out(&sg.0.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect::<Plan>()));
+                        o.insert("start".into(), plan::plan_out(&sg.0.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect::<Plan>()));
                         o.insert("match".into(), json!({ "seed": s, "hardBan": hard_ban_of(s, cfg.hard_ban) }));
-                        o.insert("summons".into(), teach::summon_info(&sg.0));
-                        if let Some(v) = lp_set { o.insert("lpSet".into(), teach::jn(v)); }
+                        o.insert("summons".into(), snapshot::summon_info(&sg.0));
+                        if let Some(v) = lp_set { o.insert("lpSet".into(), crate::jsv::jn(v)); }
                         caps.push(Captured { g: sg, wave: wave.clone(), kind, state: st });
                     };
                     let _ = run_game_cap(sh, &cfg, s, None, Some(&mut cb));
@@ -287,11 +289,11 @@ impl Server {
         if sh.d.is_solo() { return err("coop_states", format!("the server's mode is {} (start it with ECON_MODE=mode_multi_abyss and its env)", sh.d.mode_id)); }
         let envb = |k: &str| std::env::var(k).map(|v| v == "1").unwrap_or(false);
         let envn = |k: &str, d: f64| match std::env::var(k) { Ok(s) if !s.is_empty() => crate::jsv::str_to_number(&s), _ => d };
-        let gen = teach::GenCfg::from_env();
+        let gen = generator::GenCfg::from_env();
         let cfg = Arc::new(Cfg { greedy: req["greedy"].as_bool().unwrap_or(false), phi: envn("ECON_PHI", 0.5), no_hunt: std::env::var("ECON_NOHUNT").map(|v| v != "0").unwrap_or(true),
             hard_ban: 0.0, salt: req["salt"].as_f64().unwrap_or(0.0), trace: false, teach: None, teach_battles: false, real: true, real_scale: envn("ECON_REAL_SCALE", 10.0),
             real_tb: ["linear", "inverse"].contains(&std::env::var("ECON_REAL_TB_MODE").unwrap_or_default().trim().to_lowercase().as_str()),
-            pick: if gen.is_none() { teach::PickCfg::from_env() } else { None }, gen, l14: envb("ECON_LINEUP14"), diy: envb("ECON_DIY"),
+            pick: if gen.is_none() { crate::teach::PickCfg::from_env() } else { None }, gen, l14: envb("ECON_LINEUP14"), diy: envb("ECON_DIY"),
             band: std::env::var("ECON_BAND").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| crate::env::DEFAULT_BAND.to_string()), core: None });
         if cfg.diy && sh.diy.is_none() { return err("coop_states", "ECON_DIY=1 without its 自选 data".into()); }
         let mut got: Vec<CoopCaptured> = vec![];
@@ -309,12 +311,12 @@ impl Server {
                             let (g, sh) = match (p, &cr.combat_sh[i]) { (Some(g), Some(sh)) => (g, sh), _ => continue };
                             if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { continue; }
                             if (crate::rng::derive_seed(s, &format!("cap:{}:{}", cr.round, i)) as f64 / 4294967296.0) >= pn { continue; }
-                            let wave = teach::normal_wave(g.d, &g.setup, g.round);
-                            let mut st = { let mut c = SendGame::of(g); teach::state_of(&mut c.0, &wave, false) };
+                            let wave = crate::waves::field::normal_wave(g.d, &g.setup, g.round);
+                            let mut st = { let mut c = SendGame::of(g); snapshot::state_of(&mut c.0, &wave, false) };
                             let o = st.as_object_mut().unwrap();
-                            o.insert("start".into(), teach::plan_out(&crate::fachain::board_plan(g)));
+                            o.insert("start".into(), plan::plan_out(&crate::fachain::board_plan(g)));
                             o.insert("match".into(), json!({ "seed": s, "hardBan": false, "seat": i, "coop": true }));
-                            o.insert("summons".into(), teach::summon_info(g));
+                            o.insert("summons".into(), snapshot::summon_info(g));
                             o.insert("coop".into(), json!({ "seat": i, "band": g.band_id, "actual": cr.actual[i].as_ref().map(|x| x.json()) }));
                             seats.push((i, SendGame::of(g), sh.clone(), st));
                         }
@@ -338,7 +340,7 @@ impl Server {
                 if k >= n { break; }
                 let id = self.next_id; self.next_id += 1;
                 let _ = writeln!(out, "{}", json!({ "id": id, "state": state }));
-                let wave = teach::normal_wave(g.0.d, &g.0.setup, g.0.round);
+                let wave = crate::waves::field::normal_wave(g.0.d, &g.0.setup, g.0.round);
                 self.states.insert(id, Entry { g, wave, kind: None, co: Some(CoopPos { seat, combat_sh: sh, ctx: ctx.clone() }) });
                 k += 1;
             }
@@ -355,7 +357,7 @@ impl Server {
         if let Some(st) = entry.g.0.diy.as_ref() { crate::diy::restore_view(st); }
         let mut base = SendGame(entry.g.0.clone());
         let parsed: Vec<Result<Plan, String>> = plans.iter().map(|p| validate_plan(&mut base.0, p)).collect();
-        let pos: Vec<Option<f64>> = parsed.iter().map(|p| p.as_ref().ok().map(|pl| teach::prep_positional(&base.0, pl))).collect();
+        let pos: Vec<Option<f64>> = parsed.iter().map(|p| p.as_ref().ok().map(|pl| snapshot::prep_positional(&base.0, pl))).collect();
         let (round, lp, lp_cap) = (base.0.round, base.0.lp, base.0.d.lp_cap_per_round() as f64);
         type Out = ([f64; 5], crate::coop::SeatOut, f64);
         let mut idx: Vec<(usize, usize)> = vec![];
@@ -370,14 +372,14 @@ impl Server {
                 jobs.push(Box::new(move || {
                     let job = job;
                     let _view = crate::diy::ViewGuard::new();
-                    let sim = crate::env::sim_ctx();
+                    let sim = crate::battle::sim_ctx();
                     let tb = std::time::Instant::now();
                     let post: Vec<Game<'static>> = job.post.into_iter().map(|x| x.0).collect();
                     let mut job_g = job.g.0;
                     let mut plan = job.plan;
-                    if teach::summon_change(&job_g, &plan) {
+                    if plan::summon_change(&job_g, &plan) {
                         if let Some(st) = job_g.diy.as_ref() { crate::diy::restore_view(st); }
-                        plan = teach::realize_plan(&mut job_g, &plan).unwrap_or_else(|e| panic!("summons: {}", e));
+                        plan = plan::realize_plan(&mut job_g, &plan).unwrap_or_else(|e| panic!("summons: {}", e));
                     }
                     let job = CoopJob { g: SendGame(job_g), post: vec![], sh: job.sh, holder: job.holder, results: job.results, seat: job.seat, plan, root: job.root };
                     let (o, row, _) = crate::coop::replay_seat(job.g.0, job.sh, post, job.holder, &job.results, job.seat, &job.plan, job.root, &sim).unwrap_or_else(|e| panic!("{}", e));
@@ -405,13 +407,13 @@ impl Server {
             let p = pos[pi].unwrap_or(0.0);
             let rows: Vec<&([f64; 5], crate::coop::SeatOut)> = res[pi].iter().map(|x| x.as_ref().unwrap()).collect();
             let v = rows.iter().map(|(r, o)| obj.value(round, r, p, lp, Some(o.loss), lp_cap, if o.helper { o.through } else { 0.0 })).sum::<f64>() / rows.len() as f64;
-            vs.push(teach::jn(v));
-            res_out.push(Value::Array(rows.iter().map(|(r, _)| Value::Array(r.iter().map(|x| teach::jn(*x)).collect())).collect()));
+            vs.push(crate::jsv::jn(v));
+            res_out.push(Value::Array(rows.iter().map(|(r, _)| Value::Array(r.iter().map(|x| crate::jsv::jn(*x)).collect())).collect()));
             // per seed: [LP lost after the 联防, helper, enemies through the 联防 field, a 联防 ran, leaker]
-            cx_out.push(Value::Array(rows.iter().map(|(_, o)| json!([teach::jn(o.loss), o.helper as u8, teach::jn(o.through), o.unite as u8, o.leaker as u8])).collect()));
+            cx_out.push(Value::Array(rows.iter().map(|(_, o)| json!([crate::jsv::jn(o.loss), o.helper as u8, crate::jsv::jn(o.through), o.unite as u8, o.leaker as u8])).collect()));
         }
-        json!({ "op": "eval", "id": id, "res": res_out, "pos": pos.iter().map(|p| p.map(teach::jn).unwrap_or(Value::Null)).collect::<Vec<_>>(), "v": vs, "cx": cx_out,
-                "lp": teach::jn(lp), "err": errs, "ms": ms, "wall_ms": (t0.elapsed().as_secs_f64() * 1000.0).round() })
+        json!({ "op": "eval", "id": id, "res": res_out, "pos": pos.iter().map(|p| p.map(crate::jsv::jn).unwrap_or(Value::Null)).collect::<Vec<_>>(), "v": vs, "cx": cx_out,
+                "lp": crate::jsv::jn(lp), "err": errs, "ms": ms, "wall_ms": (t0.elapsed().as_secs_f64() * 1000.0).round() })
         }))
     }
 
@@ -433,7 +435,7 @@ impl Server {
         let mut base = SendGame(entry.g.0.clone());
         let mut parsed: Vec<Result<Plan, String>> = plans.iter().map(|p| validate_plan(&mut base.0, p)).collect();
         if entry.kind.is_some() { for p in parsed.iter_mut() { if matches!(p, Ok(x) if x.is_empty()) { *p = Err("empty plan".into()); } } }
-        let pos: Vec<Option<f64>> = parsed.iter().map(|p| p.as_ref().ok().map(|pl| teach::prep_positional(&base.0, pl))).collect();
+        let pos: Vec<Option<f64>> = parsed.iter().map(|p| p.as_ref().ok().map(|pl| snapshot::prep_positional(&base.0, pl))).collect();
         let mut idx: Vec<(usize, usize)> = vec![];
         let mut jobs: Vec<Box<dyn FnOnce() -> ([f64; 5], usize, f64) + Send>> = vec![];
         for (pi, p) in parsed.iter().enumerate() {
@@ -445,15 +447,15 @@ impl Server {
                     let mut g = g; // move the whole SendGame (a 2021 closure would capture only `g.0`, which is not Send)
                     let _view = crate::diy::ViewGuard::new();
                     if let Some(st) = g.0.diy.as_ref() { crate::diy::restore_view(st); }
-                    let sim = crate::env::sim_ctx();
+                    let sim = crate::battle::sim_ctx();
                     let mut t = Teacher::new(tc, true);
                     let tb = std::time::Instant::now();
                     // a plan that fields / returns summons: played on this copy first (validated on the state already)
-                    let plan = if teach::summon_change(&g.0, &plan) { teach::realize_plan(&mut g.0, &plan).unwrap_or_else(|e| panic!("summons: {}", e)) } else { plan };
+                    let plan = if plan::summon_change(&g.0, &plan) { plan::realize_plan(&mut g.0, &plan).unwrap_or_else(|e| panic!("summons: {}", e)) } else { plan };
                     // prepEnd: the plan on the copy, the prep ended there, then the board as it fights
                     let plan = if prep {
-                        if !teach::apply_plan(&mut g.0, &teach::plan_out(&plan), 8) { panic!("prepEnd: the plan did not apply"); }
-                        crate::fachain::prep_end(&mut g.0);
+                        if !plan::apply_plan(&mut g.0, &plan::plan_out(&plan), 8) { panic!("prepEnd: the plan did not apply"); }
+                        crate::game::preview_prep_end(&mut g.0);
                         crate::fachain::board_plan(&g.0)
                     } else { plan };
                     let e = match kind {
@@ -491,10 +493,10 @@ impl Server {
             let v = if obj.norm && !boss { rows.iter().map(|r| obj.value(round, r, p, lp, None, lp_cap, 0.0)).sum::<f64>() }
                     else if boss { rows.iter().fold(0.0, |a, r| a + r[0] + if r[1] != 0.0 { 0.2 * crate::jsmath::max(0.0, 1.0 - r[2] / 900.0) } else { 0.0 }) }
                     else { rows.iter().fold(0.0, |a, r| a - r[0] + lam * (r[2] + r[4] + p) + 0.001 * r[3]) } / rows.len() as f64;
-            vs.push(teach::jn(v));
-            res_out.push(Value::Array(rows.iter().map(|r| Value::Array(r.iter().map(|x| teach::jn(*x)).collect())).collect()));
+            vs.push(crate::jsv::jn(v));
+            res_out.push(Value::Array(rows.iter().map(|r| Value::Array(r.iter().map(|x| crate::jsv::jn(*x)).collect())).collect()));
         }
-        json!({ "op": "eval", "id": id, "res": res_out, "pos": pos.iter().map(|p| p.map(teach::jn).unwrap_or(Value::Null)).collect::<Vec<_>>(), "v": vs,
+        json!({ "op": "eval", "id": id, "res": res_out, "pos": pos.iter().map(|p| p.map(crate::jsv::jn).unwrap_or(Value::Null)).collect::<Vec<_>>(), "v": vs,
                 "err": errs, "ms": ms, "ticks": ticks, "wall_ms": (t0.elapsed().as_secs_f64() * 1000.0).round() })
         }))
     }
@@ -560,11 +562,11 @@ impl Server {
             if let Err(e) = r { return err("edit", format!("action {}: {}", i, e)); }
         }
         let sg = SendGame::of(&g);
-        let mut st = { let mut c = SendGame::of(&g); teach::state_of(&mut c.0, &wave, kind.is_some()) };
+        let mut st = { let mut c = SendGame::of(&g); snapshot::state_of(&mut c.0, &wave, kind.is_some()) };
         let o = st.as_object_mut().unwrap();
-        o.insert("start".into(), teach::plan_out(&g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect::<Plan>()));
+        o.insert("start".into(), plan::plan_out(&g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect::<Plan>()));
         o.insert("match".into(), json!({ "seed": g.seed, "hardBan": false, "editedFrom": from }));
-        o.insert("summons".into(), teach::summon_info(&g));
+        o.insert("summons".into(), snapshot::summon_info(&g));
         let id = self.next_id; self.next_id += 1;
         self.states.insert(id, Entry { g: sg, wave, kind, co: None });
         json!({ "op": "edit", "from": from, "id": id, "state": st, "added": added, "pool": self.states.len() })
@@ -576,8 +578,8 @@ impl Server {
 /// its summoner's range at the summoner's planned position).
 /// Summons (2026-12-18): a row may name a summon on the board (at most once) or a stack in the 整备区 / the overflow queue (once
 /// per copy it fields; the summoner must be on the board); a board summon whose summoner is on the board may be left out — it
-/// goes back to its stack. A plan that changes the summons this way (teach::summon_change) is also played once on a copy with
-/// the game's own moves (teach::realize_plan); a plan that names every board piece is checked exactly as before.
+/// goes back to its stack. A plan that changes the summons this way (plan::summon_change) is also played once on a copy with
+/// the game's own moves (plan::realize_plan); a plan that names every board piece is checked exactly as before.
 pub fn validate_plan(g: &mut Game<'static>, plan: &Value) -> Result<Plan, String> {
     let rows = plan.as_array().ok_or("plan is not a list")?;
     let board: Vec<(Key, Piece)> = g.board.v.iter().map(|(k, p)| (*k, p.clone())).collect();
@@ -593,7 +595,7 @@ pub fn validate_plan(g: &mut Game<'static>, plan: &Value) -> Result<Plan, String
         if on_board { if used > 0 { return Err(format!("row {}: uid {} twice", i, uid)); } }
         else {
             if !p.owner_uid.map(|o| owners.contains(&o)).unwrap_or(false) { return Err(format!("row {}: summon {} has no summoner on the board", i, uid)); }
-            if teach::summon_no_sim(g.d, p.id) { return Err(format!("row {}: summon {} ({}) cannot be fielded: the battle engine has no kit for it yet", i, uid, piece_name(g, &p))); }
+            if plan::summon_no_sim(g.d, p.id) { return Err(format!("row {}: summon {} ({}) cannot be fielded: the battle engine has no kit for it yet", i, uid, piece_name(g, &p))); }
             if used >= p.count.unwrap_or(1).max(1) { return Err(format!("row {}: summon stack {} has {} copies", i, uid, p.count.unwrap_or(1).max(1))); }
         }
         let ks = a[1].as_str().ok_or_else(|| format!("row {}: tile is not \"r,c\"", i))?;
@@ -616,9 +618,9 @@ pub fn validate_plan(g: &mut Game<'static>, plan: &Value) -> Result<Plan, String
         let owner = if p.kind == Kind::Token { p.owner_uid.and_then(|o| out.iter().find(|x| x.0 == o).map(|x| (x.1, o, x.2))) } else { None };
         if !g.legal(&p, r, c, owner) { return Err(format!("uid {} ({}) may not stand at {},{}", uid, piece_name(g, &p), r, c)); }
     }
-    if teach::summon_change(g, &out) {
+    if plan::summon_change(g, &out) {
         let mut c = g.clone();
-        teach::realize_plan(&mut c, &out).map_err(|e| format!("summons: {}", e))?;
+        plan::realize_plan(&mut c, &out).map_err(|e| format!("summons: {}", e))?;
     }
     Ok(out)
 }

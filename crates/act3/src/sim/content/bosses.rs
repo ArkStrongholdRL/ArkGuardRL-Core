@@ -252,7 +252,7 @@ pub(super) fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value
     let s = b.flags.raw.get("enemyScale").filter(|x| x.is_object());
     let s = match s { Some(s) => s, None => return match hp_ratio { Some(h) if h != 0.0 && !h.is_nan() => json!({ "hpMul": h }), _ => Value::Null } };
     // SH_REAL_FIXES=summonexcl: under SH_ENEMY_BUFFS the round's scale carries `byKey`, the real buffs with each excluded key's own
-    // enemy_exclude (teach.rs boss_flag_scale); a summon whose key is there takes its own HP / ATK multipliers (刺胄之弹 and 余音
+    // enemy_exclude (waves/field.rs boss_flag_scale); a summon whose key is there takes its own HP / ATK multipliers (刺胄之弹 and 余音
     // skip 补给线 / 攻坚装备XXXVII / LIX's HP). Without the fix (or the key) the round's multipliers, as before.
     let own = if crate::realfix::on(crate::realfix::SUMMONEXCL) { s.get("byKey").and_then(|m| m.get(key)).filter(|x| x.is_object()) } else { None };
     let hm = own.unwrap_or(s).get("hpMul").and_then(|x| x.as_f64()).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(1.0);

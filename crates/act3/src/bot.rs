@@ -326,7 +326,7 @@ impl<'d> Game<'d> {
             for _ in 0..n {
                 let p = match self.piece(su) { Some(p) if p.kind == Kind::Token => p.clone(), _ => break };
                 if matches!(self.find(su), Some(Loc::Board(_)) | None) { break; }
-                if crate::teach::summon_no_sim(d, p.id) { break; }   // 2026-12-18: no battle kit for it as a board piece yet (teach::SUMMON_NO_SIM)
+                if crate::placement::plan::summon_no_sim(d, p.id) { break; }   // 2026-12-18: no battle kit for it as a board piece yet (placement::plan::SUMMON_NO_SIM)
                 let owner = p.owner_uid.and_then(|o| self.piece(o)).map(|o| o.id);
                 let rg = summon_range(d, p.id, owner);
                 let cls = d.econ().token_place_class(p.id);

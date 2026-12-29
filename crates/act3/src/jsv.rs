@@ -93,3 +93,8 @@ pub fn finite_or(v: Option<&Value>, d: f64) -> f64 { let x = to_number(v); if x.
 pub fn strs(v: Option<&Value>) -> Vec<String> {
     arr(v).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
 }
+
+pub(crate) fn sum_obj(v: Option<&Value>) -> f64 { v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0) }
+
+pub(crate) trait Nan0 { fn nan0(self) -> f64; }
+impl Nan0 for f64 { fn nan0(self) -> f64 { if self.is_nan() { 0.0 } else { self } } }

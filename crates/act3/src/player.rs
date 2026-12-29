@@ -246,7 +246,7 @@ impl<'d> Game<'d> {
             if let Err(p) = self.return_token(p, None, true) { self.board.set(k, p); }
         }
     }
-    /// 2026-12-18 (a layout that fields the summons itself, teach::realize_plan): every summon on the board whose summoner
+    /// 2026-12-18 (a layout that fields the summons itself, placement::plan::realize_plan): every summon on the board whose summoner
     /// stands there too goes back to its stack in the 整备区 — a full one: the overflow queue, as _liftOutOfRange — so the
     /// operators can be laid out on free tiles first. A summon without a summoner on the board stays. → how many were lifted
     pub fn lift_summons(&mut self) -> usize {
@@ -1341,7 +1341,11 @@ impl<'d> Game<'d> {
     }
     /// computeBonds
     pub fn compute_bonds(&self) -> Vec<Option<BondState>> {
-        crate::bonds::compute_bonds(self.d, &self.board, &self.hand, &self.layers, &self.bond_count_bonus)
+        self.bonds_for(&self.board)
+    }
+
+    pub(crate) fn bonds_for(&self, board: &Board) -> Vec<Option<BondState>> {
+        crate::bonds::compute_bonds(self.d, board, &self.hand, &self.layers, &self.bond_count_bonus)
     }
 }
 

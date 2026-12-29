@@ -1,5 +1,7 @@
 //! server/match/waves.js: the per-match setup (stage, factions, leader, the 15-round schedule and picks) and the normal
-//! round composition (the economy reads its enemy counts). Only what the battle-free env needs: no previews, no routes.
+//! round composition. Economy reads the compact Wave. The field module adds previews, routes and bounty actions.
+pub mod field;
+
 use crate::data::Data;
 use crate::jsv;
 use crate::rng::{derive_seed, Rng};
@@ -213,50 +215,64 @@ pub fn setup_match_waves(d: &Data, rng: &mut Rng) -> Setup {
     Setup { stage_id, factions: facs, boss_id, hidden_boss_id, type_slots, picks }
 }
 
-fn placeholder(d: &Data, key: &str) -> Option<(String, String, bool)> {
-    let p = gen(d).and_then(|g| g.get("placeholders")).and_then(|p| p.get(key))?;
-    Some((p.get("slot").and_then(|x| x.as_str()).unwrap_or("").to_string(), p.get("cls").and_then(|x| x.as_str()).unwrap_or("").to_string(), jsv::truthy(p.get("fly"))))
+fn enemy_rank<'a>(d: &'a Data, key: &str) -> Option<&'a str> {
+    enemy(d, key)?.get("rank")?.as_str()
 }
-fn class_of(d: &Data, key: &str) -> String {
-    let elite = enemy(d, key).and_then(|e| e.get("rank")).and_then(|r| r.as_str()) == Some("ELITE");
+
+pub fn class_of(d: &Data, key: &str) -> String {
+    let elite = enemy_rank(d, key) == Some("ELITE");
     if is_fly_key(d, key) { if elite { "EF" } else { "NF" } } else if elite { "E" } else { "N" }.to_string()
 }
 
-/// templateSpawns (spawns only)
-fn template_spawns(d: &Data, tpl: &Value, pick: Option<&Pick>) -> Vec<Spawn> {
-    let mut out = Vec::new();
-    let list = match tpl.get("spawns").and_then(|s| s.as_array()) { Some(l) => l, None => return out };
+/// waves.js templateSpawns. A flight mismatch keeps the action index for bounties
+/// but emits no enemy. Other skipped rows have no action at all.
+fn template_spawns(d: &Data, tpl: &Value, pick: Option<&Pick>, mut emit: impl FnMut(usize, &Value, Option<Spawn>)) {
+    let Some(list) = tpl.get("spawns").and_then(Value::as_array) else { return };
+    let placeholders = d.file("factions").and_then(|f| f.get("generation")).and_then(|g| g.get("placeholders"));
     for (i, s) in list.iter().enumerate() {
-        if s.is_null() { continue; }
-        if let Some(a) = s.get("action") { if jsv::truthy(Some(a)) && a.as_str().map(|x| x.to_uppercase()) != Some("SPAWN".into()) { continue; } }
-        let key0 = match s.get("key").filter(|v| !v.is_null()).or_else(|| s.get("enemyKey")).and_then(|k| k.as_str()) { Some(k) => k.to_string(), None => continue };
-        if key0 == ACLOON { continue; }
-        let tag = s.get("tag").and_then(|t| t.as_str()).map(|t| t.to_string());
-        let is_boss = tag.as_deref() == Some("boss");
-        let is_part = tag.as_deref() == Some("part");
-        let n = 1.max(50.min(jsv::int_of(s.get("count")).unwrap_or(1)));
-        let interval = { let x = jsv::to_number(s.get("interval")); if x.is_nan() { 0.0 } else { x.max(0.0) } };
-        let time = { let x = jsv::to_number(s.get("time")); if x.is_nan() { 0.0 } else { x.max(0.0) } };
-        let route_index = jsv::int_of(s.get("routeIndex")).unwrap_or(0);
-        let window = n as f64 * interval;
-        let mut key = key0.clone();
-        let mut count = n;
-        let mut step = interval;
-        let p = if !is_boss && !is_part { placeholder(d, &key0) } else { None };
-        if let (Some((_, cls, pfly)), Some(pk)) = (&p, pick) {
-            let new_key = if cls == "special" { Some(pk.key.clone()) } else if cls == "elite" { pk.elite.clone() } else { pk.normal.clone() };
-            if let Some(nk) = new_key.filter(|k| enemy(d, k).is_some()) {
-                if is_fly_key(d, &nk) != *pfly { continue; }
-                count = replaced_count(d, &key0, n, &nk);
-                step = (window / count as f64).max(0.05 * window);
-                key = nk;
+        if let Some(a) = s.get("action") {
+            if jsv::truthy(Some(a)) && a.as_str().map(str::to_uppercase).as_deref() != Some("SPAWN") { continue; }
+        }
+        let Some(original) = s.get("key").filter(|k| !k.is_null()).or_else(|| s.get("enemyKey")).and_then(Value::as_str) else { continue };
+        if original == ACLOON { continue; }
+        let tag = s.get("tag").and_then(Value::as_str);
+        let mut key = original;
+        let mut count = jsv::int_of(s.get("count")).unwrap_or(1).clamp(1, 50);
+        let mut step = jsv::to_number(s.get("interval")).max(0.0);
+        let placeholder = match tag {
+            Some("boss" | "part") => None,
+            _ => placeholders.and_then(|ps| ps.get(original)).filter(|x| x.is_object()),
+        };
+        if let (Some(p), Some(pk)) = (placeholder, pick) {
+            let replacement = match p.get("cls").and_then(Value::as_str) {
+                Some("special") => Some(pk.key.as_str()),
+                Some("elite") => pk.elite.as_deref(),
+                _ => pk.normal.as_deref(),
+            };
+            if let Some(next) = replacement.filter(|k| enemy(d, k).is_some()) {
+                if is_fly_key(d, next) != jsv::truthy(p.get("fly")) {
+                    emit(i, s, None);
+                    continue;
+                }
+                let window = count as f64 * step;
+                count = replaced_count(d, original, count, next);
+                step = crate::jsmath::max(window / count as f64, 0.05 * window);
+                key = next;
             }
         }
-        if enemy(d, &key).is_none() { continue; }
-        let slot = match s.get("slot").and_then(|x| x.as_str()) { Some(x) if !x.is_empty() => x.to_string(), _ => class_of(d, &key) };
-        out.push(Spawn { time, enemy_key: key, route_index, count, interval: if count > 1 { step } else { 0.0 }, action_index: i, count_in_total: !(jsv::truthy(s.get("unharmful")) || is_part), tag, slot });
+        if enemy(d, key).is_none() { continue; }
+        let slot = match s.get("slot").and_then(Value::as_str) {
+            Some(x) if !x.is_empty() => x.to_owned(),
+            _ => class_of(d, key),
+        };
+        emit(i, s, Some(Spawn {
+            time: jsv::to_number(s.get("time")).max(0.0),
+            enemy_key: key.to_owned(),
+            route_index: jsv::int_of(s.get("routeIndex")).unwrap_or(0),
+            count, interval: if count > 1 { step } else { 0.0 }, action_index: i,
+            tag: tag.map(str::to_owned), count_in_total: tag != Some("part") && !jsv::truthy(s.get("unharmful")), slot,
+        }));
     }
-    out
 }
 
 pub(crate) fn normal_template(d: &Data, round: i64) -> Option<String> {
@@ -289,7 +305,8 @@ fn build_wave(d: &Data, setup: &Setup, round: i64, template_id: Option<String>, 
         return Wave { template_id, spawns: vec![], time_limit, pick: None };
     };
     let pick = setup.picks.get(round as usize).cloned().flatten();
-    let spawns = template_spawns(d, tpl, pick.as_ref());
+    let mut spawns = vec![];
+    template_spawns(d, tpl, pick.as_ref(), |_, _, spawn| spawns.extend(spawn));
     Wave { template_id, spawns, time_limit, pick }
 }
 

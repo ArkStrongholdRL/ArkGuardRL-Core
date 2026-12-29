@@ -31,13 +31,13 @@
 //!
 //! Summons (2026-12-18, stronghold-rl train/gen model.py / policy.py / online.py "the summon phase"): a bundle with
 //! `sumemb.weight` [64, d] and `gate` [1, 2d] (SHGENRS4; tab.sumids, tab.tok_range) answers a state that carries "summons"
-//! (teach::summon_info) with a layout that fields the summons too: every copy of a summon whose summoner the generator places is a
+//! (placement::snapshot::summon_info) with a layout that fields the summons too: every copy of a summon whose summoner the generator places is a
 //! slot after the operators (`late`), off the board at the start; once no operator is selectable the summon slots are — a step
 //! then has one more action, tile·4 index NT·4 = the summon stays in the 整备区 (the only one when no tile is legal), with
 //! log p = log σ(−g) and log σ(g) added to the tiles' (g: the gate on [the slot's state, the global state]); a ranged summon's
 //! legal tiles are the ones inside its summoner's range where the summoner stands now. The plan names a board summon by its uid
 //! and a stack copy by the stack's uid (one row per copy fielded); a summon left out goes back to the 整备区
-//! (teach::realize_plan). A state without "summons", or a bundle without the phase, runs as before.
+//! (placement::plan::realize_plan). A state without "summons", or a bundle without the phase, runs as before.
 //!
 //! Numerics: float32 as torch on the CPU. Matrix products sum over the inner dimension in order with fused multiply-adds
 //! from zero and add the bias last (an sgemm micro-kernel's order), identically on every instruction set (scalar, AVX2,

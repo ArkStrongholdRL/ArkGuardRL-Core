@@ -9,6 +9,9 @@ use crate::waves::{Setup, Wave};
 use serde_json::Value;
 
 pub mod field;
+mod phases;
+pub mod settlement;
+pub use phases::preview_prep_end;
 
 pub const HAND_SIZE: usize = 10;
 pub const TEMP_SIZE: usize = 5;
@@ -54,6 +57,8 @@ pub fn rotate_offset(dr: i32, dc: i32, d: Dir) -> (i32, i32) {
 pub fn front_of(r: i32, c: i32, d: Dir) -> (i32, i32) { let (a, b) = d.vec(); (r + a, c + b) }
 
 pub type Key = (i32, i32);
+/// Board pieces in deployment order as (UID, tile, facing).
+pub type Plan = Vec<(u32, Key, Dir)>;
 pub fn key_str(k: Key) -> String { format!("{},{}", k.0, k.1) }
 pub fn in_field(r: i32, c: i32) -> bool { r >= FIELD_R0 && r <= FIELD_R1 && c >= FIELD_C0 && c <= FIELD_C1 }
 

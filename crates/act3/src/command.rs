@@ -13,7 +13,8 @@ mod tests {
     fn commander_js_parity() {
         use crate::band::CommandTarget;
         use crate::ev::{Ev, Hook};
-        use crate::teach::{battle_input, jn, SeatTables};
+        use crate::battle::input::{battle_input, SeatTables};
+        use crate::jsv::jn;
         use serde_json::{json, Value};
 
         let (root, dir) = reference_paths();
@@ -196,7 +197,7 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
                 g.dispatch(Hook::Income, &mut ev);
                 json!({"income":jn(ev.income)})
             } else if case["op"] == "chests" {
-                use crate::teach::{empty_per_player, finish_final_seat, settle_normal_stay};
+                use crate::game::settlement::{empty_per_player, finish_final_seat, settle_normal_stay};
                 g.stage_id = result["stage"].as_str().map(str::to_owned);
                 for r in [round - 6, round - 3, round] {
                     g.round = r;
@@ -475,7 +476,7 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
     /// 阿米娅 众志合一 (sim/content/misc.rs bands_install, act1autochess_band2_buff of the live command's effect record
     /// aceffect_band_22 in the sim data): with 3 / 4 / ≥ 5 active bonds in the battle input, every operator of the player
     /// gets the band buff ATK / max HP +20 / 30 / 40 % (directMods); fewer: none. The battle is the real normal field of the
-    /// prep (teach::normal_opts), its `bonds` replaced by n active ones.
+    /// prep (battle::spec::normal_opts), its `bonds` replaced by n active ones.
     #[test]
     fn amiya_battle_bonus_by_active_bonds() {
         let Some(d) = data() else { return };
@@ -483,15 +484,15 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
         if !std::path::Path::new(&path).exists() { eprintln!("skip: no sim data at {}", path); return; }
         // The bundled sim data is exported at 潜能 1 (SimCtx::load checks ECON_POTENTIAL).
         if std::env::var("ECON_POTENTIAL").is_err() && path.contains("_p1") { std::env::set_var("ECON_POTENTIAL", "1"); }
-        let sim = crate::teach::SimCtx::load(&path);
+        let sim = crate::battle::SimCtx::load(&path);
         let mut g = prep(d, "band_amiya", 31);
         assert_eq!(g.command.as_ref().unwrap().current_effect_id.as_deref(), Some("aceffect_band_22"));
         let ops: Vec<CId> = (0..d.chess.len() as CId).filter(|&c| { let r = d.ch(c); !r.is_golden && r.tier == Some(1) && g.pool.has(d.base_chess(c)) && g.pool.left(d.base_chess(c)) > 0 }).take(3).collect();
         for id in ops { let u = g.acquire_chess(id, "test", true, false).expect("chess"); assert!(g.apply_cand(&crate::econ::cands::Act::Field(u)), "field"); }
-        let plan: crate::teach::Plan = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| (x.1.uid, x.0, x.1.dir.unwrap_or(Dir::Right))).collect();
+        let plan: crate::game::Plan = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| (x.1.uid, x.0, x.1.dir.unwrap_or(Dir::Right))).collect();
         assert_eq!(plan.len(), 3);
-        let wave = crate::teach::normal_wave(d, &g.setup, g.round);
-        let spec = crate::teach::normal_opts(&mut g, &sim.seat, &wave, &plan, 1);
+        let wave = crate::waves::field::normal_wave(d, &g.setup, g.round);
+        let spec = crate::battle::spec::normal_opts(&mut g, &sim.seat, &wave, &plan, 1);
         assert_eq!(spec["players"][0]["commandEffectId"], "aceffect_band_22");
         for (n, want) in [(0usize, 0.0f64), (2, 0.0), (3, 0.2), (4, 0.3), (5, 0.4), (7, 0.4)] {
             let mut s = spec.clone();
@@ -867,7 +868,7 @@ console.log(JSON.stringify({ commit, cases: out }));
                         }
                         "end" => {
                             g.resolve_stash();
-                            g.finish_prep(false);
+                            g.finish_prep(|_| ());
                             trail.push("end".into());
                         }
                         "settle" => {

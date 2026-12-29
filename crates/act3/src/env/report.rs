@@ -3,7 +3,7 @@
 use super::{layout::lineup_json, Branches, GameOut, Outcome, RoundState, Session};
 use crate::game::Game;
 use crate::jsmath::fixed_num;
-use crate::teach::jn;
+use crate::jsv::jn;
 use serde_json::{json, Map, Value};
 
 /// Report fields that must follow a round snapshot through save/load and branching.

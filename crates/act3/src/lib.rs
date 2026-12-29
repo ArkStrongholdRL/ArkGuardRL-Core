@@ -20,6 +20,7 @@ pub mod bot;
 pub mod grid;
 pub mod detmath;
 pub mod sim;
+pub mod battle;
 pub mod botsell;
 pub mod env;
 pub mod seat;

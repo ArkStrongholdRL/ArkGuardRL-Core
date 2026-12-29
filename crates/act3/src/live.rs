@@ -15,33 +15,20 @@ use crate::data::Data;
 use crate::diy::{BringSt, DiyPick, ViewGuard};
 use crate::econ::{cands::{Act, Cand, EnumExtra}, encode::St, tokens::Toks};
 use crate::env::Shared;
-use crate::ev::{Ev, Hook};
+pub use crate::game::preview_prep_end as prep_end;
 use crate::game::*;
 pub use crate::game::LiveView;
 use crate::jsv;
-use crate::teach::{self, Plan};
+use crate::placement::{plan, snapshot};
+use crate::waves::field;
 use crate::waves::{Pick, Setup, Wave};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 type Res<T> = Result<T, String>;
-/// the caller's placement: the generator's state (teach::state_of) → {"plan", "changed", "fallback"} (gen::Placement::respond)
+/// the caller's placement: the generator's state (snapshot::state_of) → {"plan", "changed", "fallback"} (gen::Placement::respond)
 pub type Place<'a> = &'a dyn Fn(&Value) -> Res<Value>;
-
-impl LiveView {
-    /// the known multipliers in place of the mode table's `base`, on the spawns of a battle
-    pub fn rescale(&self, base: &Map<String, Value>, spawns: &mut [Value]) {
-        for m in spawns.iter_mut().filter_map(|s| s.get_mut("mods")?.as_object_mut()) { self.rescale_mods(base, m); }
-    }
-    /// the same on one set of multipliers. A leader carries no "hpMul", its pool is the mode's
-    pub fn rescale_mods(&self, base: &Map<String, Value>, m: &mut Map<String, Value>) {
-        let old = |k: &str| base.get(k).and_then(|x| x.as_f64()).unwrap_or(1.0);
-        let mut mul = |k: &str, x: f64| if let Some(v) = m.get(k).and_then(|v| v.as_f64()) { m.insert(k.into(), json!(v * x / old(k))); };
-        if let Some((hp, speed)) = self.enemy_scale { mul("hpMul", hp); mul("speedMul", speed); }
-        if let Some((atk, aspd)) = self.enemy_attack { mul("atkMul", atk); m.insert("aspdAdd".into(), json!(aspd)); }
-    }
-}
 
 fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] { v.get(k).and_then(|x| x.as_array()).map(|x| x.as_slice()).unwrap_or(&[]) }
 fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(|x| x.as_str()) }
@@ -103,11 +90,11 @@ impl Row {
         let leader = matches!(tpl.and_then(|t| text(t, "kind")), Some("boss" | "hidden"));
         w.spawns.iter().filter(|s| s.tag.as_deref() != Some("part")).map(|s| {
             let boss = s.tag.as_deref() == Some("boss");
-            Row::new(&s.enemy_key, s.count, s.time, &teach::preview_info(d, &s.enemy_key, route(s.route_index), boss, Some(leader)), boss, false)
+            Row::new(&s.enemy_key, s.count, s.time, &field::preview_info(d, &s.enemy_key, route(s.route_index), boss, Some(leader)), boss, false)
         }).collect()
     }
     fn json(&self) -> Value {
-        json!({ "enemyKey": self.key, "count": self.count, "gate": self.gate, "t": teach::jn(self.t), "fly": self.fly, "elite": self.elite, "boss": self.boss,
+        json!({ "enemyKey": self.key, "count": self.count, "gate": self.gate, "t": jsv::jn(self.t), "fly": self.fly, "elite": self.elite, "boss": self.boss,
             "source": if self.bounty { "bounty" } else { "wave" } })
     }
 }
@@ -136,8 +123,8 @@ fn fit_kinds(d: &Data, setup: &Setup, round: i64, seen: &Seen, allowed: Option<&
         let mut base = Row::of_wave(d, &wave);
         let mut rows = base.clone();
         if !seen.bounties.is_empty() {
-            let full = match seen.boss { Some(b) => teach::boss_wave_solo(d, &setup, round, b, d.is_solo()), None => teach::normal_wave(d, &setup, round) };
-            rows.extend(teach::bounty_spawns(d, round, &full, seen.bounties, "ai_0", None).iter()
+            let full = match seen.boss { Some(b) => field::boss_wave_solo(d, &setup, round, b, d.is_solo()), None => field::normal_wave(d, &setup, round) };
+            rows.extend(field::bounty_spawns(d, round, &full, seen.bounties, "ai_0", None).iter()
                 .map(|s| Row::new(text(s, "enemyKey").unwrap_or(""), int(s, "count").unwrap_or(1), num(s, "time").unwrap_or(0.0), &s["preview"], false, true)));
         }
         for v in [&mut base, &mut rows] { v.sort_by(|a, b| a.t.total_cmp(&b.t)); }
@@ -515,9 +502,9 @@ fn live_leader<'a>(g: &'a Game) -> Option<&'a str> {
 }
 
 /// The wave the seat's field meets, as battles read it.
-fn full_wave(g: &Game) -> teach::WaveJs {
-    if g.boss_wave.is_none() { return teach::normal_wave(g.d, &g.setup, g.round); }
-    teach::boss_wave_solo(g.d, &g.setup, g.round, live_leader(g).unwrap_or(""), g.d.is_solo())
+fn full_wave(g: &Game) -> field::WaveJs {
+    if g.boss_wave.is_none() { return field::normal_wave(g.d, &g.setup, g.round); }
+    field::boss_wave_solo(g.d, &g.setup, g.round, live_leader(g).unwrap_or(""), g.d.is_solo())
 }
 
 fn known_seat<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> {
@@ -528,14 +515,14 @@ fn known_seat<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> {
 fn generator_state(g: &mut Game, own: &Value) -> Value {
     let wave = full_wave(g);
     let boss = g.boss_wave.is_some();
-    let mut out = teach::state_of(g, &wave, boss);
+    let mut out = snapshot::state_of(g, &wave, boss);
     for p in out["pieces"].as_array_mut().into_iter().flatten() { if p["d"].is_null() { p["d"] = json!("RIGHT"); } }
     let tiles = own.get("deployTiles").and_then(|x| x.as_object());
     if let (Some(t), Some(map)) = (tiles, out["deployMap"].as_array_mut()) { map.retain(|x| x[0].as_str().is_some_and(|k| t.contains_key(k))); }
     out
 }
 
-/// The placement generator's input for the seat as it stands (teach::state_of), on the tiles the caller can use.
+/// The placement generator's input for the seat as it stands (snapshot::state_of), on the tiles the caller can use.
 pub fn placement(sh: &Shared, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
     Ok(generator_state(&mut known_seat(sh, req)?, &req["state"]["self"]))
@@ -613,7 +600,7 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
         // Preview matching may use the first template for an unread leader. A fight needs its actual pool.
         let Some(id) = live_leader(g) else { return Ok(out) };
         if g.d.round_cfg(g.round).and_then(|r| text(&r["bossTemplates"], id)).is_none() { return Ok(out); }
-        let hp = crate::env::sim_ctx().data.raw["game"]["bossRules"]["poolHp"][id].as_f64();
+        let hp = crate::battle::sim_ctx().data.raw["game"]["bossRules"]["poolHp"][id].as_f64();
         if !hp.is_some_and(|n| n > 0.0) { return Ok(out); }
     }
     let mut waves = vec![full_wave(g)];
@@ -622,15 +609,15 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
         other.setup.picks[g.round as usize] = Some(pick.clone());
         waves.push(full_wave(&other));
     }
-    let terms = Terms { start: teach::board_plan(g), tiles: tiles_of(&req["state"]["self"]), whole, fill };
+    let terms = Terms { start: plan::board_plan(g), tiles: tiles_of(&req["state"]["self"]), whole, fill };
     let mut answer = crate::placement::Proposal::new(crate::placement::parse_plan(&out["plan"])?, text(&out, "source").unwrap_or("proposal"));
     answer.fallback = out["fallback"].take();
     answer.alternatives = offers.as_ref().and_then(Value::as_array).into_iter().flatten()
         .filter_map(|x| Some((x[0].as_str()?.to_owned(), crate::placement::parse_plan(&x[1]).ok()?))).collect();
     crate::rehearsal::choose(g, &mut answer, &terms.start, budget, &crate::rehearsal::Arena::new(g, boss, waves),
         &|seat, plan| terms.settle(seat, plan), deadline);
-    out["changed"] = json!(teach::sig_of(&answer.plan) != teach::sig_of(&terms.start));
-    out["plan"] = teach::plan_out(&answer.plan);
+    out["changed"] = json!(plan::sig_of(&answer.plan) != plan::sig_of(&terms.start));
+    out["plan"] = plan::plan_out(&answer.plan);
     out["fallback"] = answer.fallback;
     out["gain"] = answer.gain;
     out["source"] = answer.source;
@@ -641,7 +628,7 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
 fn generated(g: &mut Game, place: Place, own: &Value, fill: bool) -> Res<(Value, bool)> {
     if g.deploy_count() == 0 { return Ok((json!({ "plan": [], "changed": false, "fallback": null }), false)); }
     let mut state = generator_state(g, own);
-    if fill { state["summons"] = teach::summon_info(g); }
+    if fill { state["summons"] = snapshot::summon_info(g); }
     let mut out = place(&state)?;
     let whole = out.as_object_mut().and_then(|o| o.remove("whole")).is_some_and(|x| x == json!(true)) && out["fallback"].is_null();
     Ok((out, whole))
@@ -653,12 +640,12 @@ struct Terms { start: Plan, tiles: Option<Vec<Key>>, whole: bool, fill: bool }
 impl Terms {
     /// A `whole` layout that is refused leaves the seat as it was.
     fn settle(&self, g: &mut Game, plan: &Plan) -> bool {
-        let same = teach::sig_of(plan) == teach::sig_of(&self.start);
+        let same = plan::sig_of(plan) == plan::sig_of(&self.start);
         if self.whole {
             let open = |k: &Key| self.tiles.as_ref().is_none_or(|t| t.contains(k)) || self.start.iter().any(|x| x.1 == *k);
             return same || (plan.iter().all(|x| open(&x.1)) && crate::placement::apply(g, plan).is_ok());
         }
-        let ok = same || teach::apply_plan(g, &teach::plan_out(plan), 8);
+        let ok = same || plan::apply_plan(g, &plan::plan_out(plan), 8);
         if ok && self.fill { g.place_summons_on(self.tiles.as_deref()); }
         ok
     }
@@ -672,12 +659,12 @@ fn field(g: &mut Game, own: &Value, out: &mut Value, whole: bool) -> Vec<Value> 
         g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|(k, p)| (p.uid, (p.id, p.owner_uid, *k, p.dir.unwrap_or(Dir::Right)))).collect()
     };
     let before = standing(g);
-    let terms = Terms { start: teach::board_plan(g), tiles: tiles_of(own), whole, fill: true };
+    let terms = Terms { start: plan::board_plan(g), tiles: tiles_of(own), whole, fill: true };
     let tokens: BTreeSet<u32> = before.iter().map(|x| x.0).chain(g.hand.iter().chain(&g.temp).flatten().filter(|p| p.kind == Kind::Token).map(|p| p.uid)).collect();
     let plan = crate::placement::parse_plan(&out["plan"]);
     if !plan.as_ref().is_ok_and(|p| terms.settle(g, p)) {
         if whole {
-            out["plan"] = teach::plan_out(&terms.start);
+            out["plan"] = plan::plan_out(&terms.start);
             out["changed"] = json!(false);
             out["fallback"] = json!("the layout did not apply");
         }
@@ -691,17 +678,6 @@ fn field(g: &mut Game, own: &Value, out: &mut Value, whole: bool) -> Vec<Value> 
         }
     }
     after.into_iter().filter(|a| !before.iter().any(|b| b.1 == a.1)).map(|(_, (id, owner, k, dir))| json!([g.d.token_ids[id as usize], owner, key_str(k), dir.as_str()])).collect()
-}
-
-/// Apply prep-end traits after placement so positional effects reach the preview.
-/// Omit the offer, shop and funds bookkeeping that cannot affect this fight.
-pub fn prep_end(g: &mut Game) {
-    let _ = g.set_ready(true);
-    g.resolve_stash();
-    let mut ev = Ev { round: Some(g.round), ..Default::default() };
-    g.dispatch(Hook::PrepEnd, &mut ev);
-    g.resolve_stash();
-    g.recompute();
 }
 
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
@@ -726,9 +702,8 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     prep_end(&mut g);
     let wave = full_wave(&g);
     let board: Plan = g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();
-    let fought = teach::Teacher::new(teach::TeachCfg::from_env(), false).eval_normal(&mut g, &crate::env::sim_ctx(), &wave, &board, &[1]);
-    let [loss, leaks, ..] = fought.res[0];
-    Ok(json!({ "loss": teach::jn(loss.min(lp)), "leaks": teach::jn(leaks), "funds": teach::jn(funds), "offers": offers,
+    let [loss, leaks, ..] = crate::battle::preview::normal(&mut g, &crate::battle::sim_ctx(), &wave, &board, 1, None);
+    Ok(json!({ "loss": jsv::jn(loss.min(lp)), "leaks": jsv::jn(leaks), "funds": jsv::jn(funds), "offers": offers,
         "board": board.iter().filter_map(|(u, k, dir)| g.piece(*u).filter(|p| p.kind == Kind::Chess)
             .map(|p| json!([u, g.d.ch_raw(p.id).id, key_str(*k), dir.as_str(), p.items.iter().map(|i| &g.d.it(i.id).id).collect::<Vec<_>>()]))).collect::<Vec<_>>() }))
 }

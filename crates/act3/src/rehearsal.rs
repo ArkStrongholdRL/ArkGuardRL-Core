@@ -1,9 +1,10 @@
 //! Fight a prep's candidate layouts on copies of the seat and commit the best one.
 //! For evaluation and real play. Training rollouts use the direct proposal: every prep here costs tens of battles.
-use crate::game::Game;
-use crate::placement::Proposal;
+use crate::game::{Game, Plan};
+use crate::placement::{plan, snapshot, Proposal};
+use crate::waves::field::WaveJs;
 use crate::rng::Rng;
-use crate::teach::{self, Eval, Plan, TeachCfg, Teacher, WaveJs};
+use crate::battle::preview;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -38,7 +39,7 @@ struct Entry<'d> {
 
 impl<'d> Entry<'d> {
     fn new(mut seat: Game<'d>, plan: Plan, source: String) -> Self {
-        let pos = teach::prep_positional(&seat, &teach::board_plan(&seat));
+        let pos = snapshot::prep_positional(&seat, &plan::board_plan(&seat));
         // The hook may draw. The match's own streams would show the candidate what is about to happen.
         let own = seed(&seat, 1 << 16);
         for (i, rng) in [&mut seat.rng_shop, &mut seat.rng_waves, &mut seat.rng_draft, &mut seat.rng_bots, &mut seat.rng_meta].into_iter().enumerate() {
@@ -46,7 +47,7 @@ impl<'d> Entry<'d> {
         }
         // Some commanders draw their battle from the match seed, which would show the fight to come as well.
         seat.seed = own;
-        crate::live::prep_end(&mut seat);
+        crate::game::preview_prep_end(&mut seat);
         Self { seat, plan, source, pos }
     }
 }
@@ -68,41 +69,46 @@ pub(crate) struct Arena {
 
 impl Arena {
     pub fn new(g: &Game, boss: bool, waves: Vec<WaveJs>) -> Self {
-        let sim = crate::env::sim_ctx();
+        let sim = crate::battle::sim_ctx();
         let rules = &sim.data.raw["game"]["bossRules"];
         let level_time = rules["levelTime"].get(g.round.to_string()).and_then(Value::as_f64).filter(|x| *x > 0.0)
             .unwrap_or_else(|| rules["overtimeAfterReal"].as_f64().unwrap_or(120.0));
         Self {
             waves, boss, level_time,
             hidden: boss && Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round(),
-            time_scale: teach::boss_time_scale(rules, g.d.is_solo()),
+            time_scale: crate::realfix::timing::boss_time_scale(rules, g.d.is_solo()),
         }
     }
 
     /// Battle `i` of every candidate uses the same seed and wave.
     fn fight(&self, e: &mut Entry, i: usize) -> Option<[f64; 5]> {
-        let sim = crate::env::sim_ctx();
-        let seed = [seed(&e.seat, i)];
+        let sim = crate::battle::sim_ctx();
+        let seed = seed(&e.seat, i);
         let wave = &self.waves[i % self.waves.len()];
-        let mut teacher = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: 1, lam: 0.5, boss_low_lp: 0.0 }, false);
-        // The settled board, including the summons the layout fielded.
-        let plan = teach::board_plan(&e.seat);
-        let result = if self.boss {
-            teacher.eval_boss(&mut e.seat, &sim, wave, &plan, &seed, self.hidden)?
+        // The settled board includes the summons the layout fielded.
+        let plan = plan::board_plan(&e.seat);
+        if self.boss {
+            preview::boss(&mut e.seat, &sim, wave, &plan, seed, self.hidden, None)
         } else {
-            teacher.eval_normal(&mut e.seat, &sim, wave, &plan, &seed)
-        };
-        result.res.first().copied()
+            Some(preview::normal(&mut e.seat, &sim, wave, &plan, seed, None))
+        }
     }
 
     fn score(&self, pos: f64, res: &[[f64; 5]]) -> f64 {
-        let all = Eval { v: 0.0, res: res.to_vec(), pos };
         if self.boss {
-            teach::leader_score(&all, self.time_scale, self.level_time)
+            leader_score(res, self.time_scale, self.level_time)
         } else {
-            teach::normal_score(&all, 1.0)
+            normal_score(res, pos, 1.0)
         }
     }
+}
+
+pub(crate) fn leader_score(res: &[[f64; 5]], ts: f64, lt: f64) -> f64 {
+    res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / res.len().max(1) as f64
+}
+
+pub(crate) fn normal_score(res: &[[f64; 5]], pos: f64, w: f64) -> f64 {
+    res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + pos) + 0.001 * x[3]).sum::<f64>() / res.len().max(1) as f64
 }
 
 /// The candidate that beats number 0, or 0 itself: (winner, score gained, candidates compared).
@@ -158,7 +164,7 @@ pub(crate) fn choose(
     let mut entries: Vec<Entry> = vec![];
     for (source, plan) in offers {
         if entries.len() >= budget.candidates || late() { break; }
-        if !seen.insert(teach::sig_of(&plan)) { continue; }
+        if !seen.insert(plan::sig_of(&plan)) { continue; }
         let mut seat = g.clone();
         if !settle(&mut seat, &plan) {
             // A rejected proposal keeps its usual fallback path.

@@ -6,7 +6,6 @@ use placement::Policy;
 #[cfg(feature = "native-placement")]
 use placement::Models;
 use stronghold_rs::placement::{parse_plan, PlacementProvider};
-use stronghold_rs::teach::Plan;
 use numpy::{ndarray::{Array2, ArrayD}, IntoPyArray};
 use pyo3::{exceptions::{PyRuntimeError, PyValueError}, prelude::*, types::PyDict};
 use serde_json::{json, Value};
@@ -16,7 +15,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use stronghold_rs::econ::{cands::{dyn_w, Cand, BONDS}, tokens::{Toks, TF, TI}};
 use stronghold_rs::env::{act_detail, round_detail, run_game_seat, Cfg, RoundState, Shared, PORTED_BANDS};
-use stronghold_rs::game::Game;
+use stronghold_rs::game::{Game, Plan};
 use stronghold_rs::gen::{Inputs, Placement};
 use stronghold_rs::live::Place;
 use stronghold_rs::seat::{From as Origin, Seat, SendState};

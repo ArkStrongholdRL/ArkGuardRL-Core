@@ -199,16 +199,17 @@ fn restore_groups(
 ) -> Option<serde_json::Value> {
     use stronghold_rs::{
         rng::{derive_seed, Rng},
-        teach, waves,
+        placement::snapshot::formation_groups,
+        waves::{self, field},
     };
     let seed = s["match"]["seed"].as_u64()? as u32;
     let mut rng = Rng::new(derive_seed(seed.max(1), "setup"));
     let setup = waves::setup_match_waves(d, &mut rng);
     let round = s["round"].as_i64()?;
     let wave = if s["boss"] == true {
-        teach::boss_wave(d, &setup, round, s["bossId"].as_str()?)
+        field::boss_wave(d, &setup, round, s["bossId"].as_str()?)
     } else {
-        teach::normal_wave(d, &setup, round)
+        field::normal_wave(d, &setup, round)
     };
     if wave.template_id.as_deref() != s["wave"]["id"].as_str() {
         return None;
@@ -222,7 +223,7 @@ fn restore_groups(
         && counts
             .iter()
             .all(|(key, &n)| en.get(*key).and_then(serde_json::Value::as_f64) == Some(n as f64)))
-    .then(|| teach::formation_groups(&wave))
+    .then(|| formation_groups(&wave))
 }
 
 #[cfg(all(

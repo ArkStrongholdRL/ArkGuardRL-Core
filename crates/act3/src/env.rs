@@ -25,7 +25,6 @@ pub use legacy::{net_override, rand_eps, set_net_override, set_rand_eps};
 mod combat;
 mod detail;
 mod layout;
-mod phases;
 pub(crate) mod prep;
 mod report;
 mod round;
@@ -133,7 +132,7 @@ pub struct Cfg {
     /// ECON_REAL + ECON_PICK: the scorer picker after the layout (boss rounds, or every round with ECON_REAL_PICK=all)
     pub pick: Option<crate::teach::PickCfg>,
     /// ECON_GEN (with ECON_REAL=1): the generator servers pick the layout; ECON_PICK is then ignored
-    pub gen: Option<crate::teach::GenCfg>,
+    pub gen: Option<crate::placement::generator::GenCfg>,
     /// ECON_LINEUP14=1 (with ECON_REAL=1; stronghold-rl c6cd510): `real.l14`, the compact lineup at the end of the round-14 prep,
     /// and real.lp [round, LP, shop level, fielded, cap, active layers at the fight]
     pub l14: bool,
@@ -167,7 +166,7 @@ impl Cfg {
         };
         let real = on("ECON_REAL");
         let gen = if real && legacy_placement {
-            crate::teach::GenCfg::from_env()
+            crate::placement::generator::GenCfg::from_env()
         } else {
             None
         };
@@ -351,21 +350,7 @@ enum RoundEntry {
     },
 }
 
-thread_local! {
-    /// the battle data of this thread (SH_SIMDATA, default scratch/simdata.json): the sim's defs are not Send
-    static SIM: std::cell::RefCell<Option<std::rc::Rc<crate::teach::SimCtx>>> = const { std::cell::RefCell::new(None) };
-}
-pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
-    SIM.with(|s| {
-        s.borrow_mut()
-            .get_or_insert_with(|| {
-                std::rc::Rc::new(crate::teach::SimCtx::load(
-                    &std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into()),
-                ))
-            })
-            .clone()
-    })
-}
+pub use crate::battle::sim_ctx;
 
 /// replay hooks for differential testing: forced actions / layouts from a JS trace
 pub struct Replay {
@@ -380,7 +365,7 @@ pub struct Replay {
 /// possibly set low first, as the teacher does) — with the prep-end Game, the round's wave, the kind (None = normal,
 /// Some(hidden)) and the LP set; the teacher's hill-climb is skipped and the leader fights use the vanilla layout
 pub type CaptureFn<'a, 'd> =
-    &'a mut dyn FnMut(&Game<'d>, &crate::teach::WaveJs, Option<bool>, Option<f64>);
+    &'a mut dyn FnMut(&Game<'d>, &crate::waves::field::WaveJs, Option<bool>, Option<f64>);
 /// SH_NO_AUTOSELL=1 (2026-12-13): no automatic sale of the weakest 整备区 piece at the prep end when the 整备区 is full (the
 /// real game keeps it full); off = env_full's rule
 pub(crate) fn no_autosell() -> bool {
@@ -445,7 +430,7 @@ struct Session<'d, 'a, 'capture, 'seat> {
     replay: Option<&'a Replay>,
     capture: Option<CaptureFn<'capture, 'd>>,
     seat: Option<&'seat mut dyn crate::seat::Seat<'d>>,
-    sim: Option<std::rc::Rc<crate::teach::SimCtx>>,
+    sim: Option<std::rc::Rc<crate::battle::SimCtx>>,
     teacher: Option<crate::teach::Teacher>,
     #[cfg(feature = "legacy-tools")]
     policy: legacy::Inputs,
@@ -680,7 +665,7 @@ pub fn run_game_seat<'d>(
     from: Option<crate::seat::From<'d>>,
 ) -> GameOut {
     let _view = crate::diy::ViewGuard::new();
-    let _blend = crate::teach::BlendGuard::new(seed);
+    let _blend = crate::sim::enemy_schedule::BlendGuard::new(seed);
     let crate::seat::From { state, start } = from.unwrap_or(crate::seat::From {
         state: None,
         start: None,

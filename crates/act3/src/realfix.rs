@@ -23,10 +23,10 @@ crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
     /// sim/content/bosses.rs
     SHELLZONE = 4 => "shellzone";
     /// `summonexcl`: under SH_ENEMY_BUFFS a leader's mid-fight summons (刺胄之弹, 胄's drones, 余音) take the real buffs with their own
-    /// key's enemy_exclude (补给线 / 攻坚装备XXXVII / LIX's HP spare the shell and 余音), as the wave spawns do — teach.rs, bosses.rs
+    /// key's enemy_exclude (补给线 / 攻坚装备XXXVII / LIX's HP spare the shell and 余音), as the wave spawns do — waves/field.rs, bosses.rs
     SUMMONEXCL = 5 => "summonexcl";
     /// `childexcl` (2026-12-18): under SH_ENEMY_BUFFS an enemy spawned by another (器物 children, splits: helpers.js
-    /// spawnChildren with the parent's mods) takes the real buffs with its own key's enemy_exclude, as the wave spawns do (teach.rs
+    /// spawnChildren with the parent's mods) takes the real buffs with its own key's enemy_exclude, as the wave spawns do (waves/field.rs
     /// real_override), instead of the parent's HP / ATK multipliers. 补给线 VI and others spare the 器物 children: the replay of 18 real
     /// rounds with such parents leaked 35–40 against 14 real, 12–17 with each child's own exclusions — sim/content/ekits.rs
     CHILDEXCL = 6 => "childexcl";

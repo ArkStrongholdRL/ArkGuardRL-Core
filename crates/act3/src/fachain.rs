@@ -10,7 +10,7 @@
 //! captures, on the game's thread with its 自选 data view.
 //!
 //! **At the Final Assault**
-//! - The real FA is replayed on a clone with teach::run_final. That is exactly what the env runs next, so it gives the
+//! - The real FA is replayed on a clone with crate::battle::run_final. That is exactly what the env runs next, so it gives the
 //!   real fight's per-bond layer gains.
 //! - Candidates: the generator's greedy layout (the board as it stands), plus the legal, distinct samples of a mode-a
 //!   request for K − 1 samples, up to K in all.
@@ -32,8 +32,10 @@
 use crate::env::{run_game_cap, Cfg, Shared};
 use crate::game::*;
 use crate::data::BId;
-pub use crate::live::prep_end;
-use crate::teach::{self, Plan, TeachCfg, Teacher, WaveJs};
+pub use crate::game::preview_prep_end as prep_end;
+use crate::placement::{generator, plan, snapshot};
+use crate::waves::field::WaveJs;
+use crate::teach::{TeachCfg, Teacher};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,7 +63,7 @@ fn env_num(k: &str, d: f64) -> f64 { match std::env::var(k) { Ok(s) if !s.is_emp
 pub fn cfg_for(greedy: bool) -> Result<Cfg, String> {
     if !cfg!(feature = "native-placement") { return Err("fachain requires native-placement".into()); }
     if std::env::var("ECON_REAL").map(|v| v != "1").unwrap_or(true) { return Err("fachain needs ECON_REAL=1".into()); }
-    let gen = teach::GenCfg::from_env().ok_or("fachain needs the generator (ECON_GEN_RS)")?;
+    let gen = generator::GenCfg::from_env().ok_or("fachain needs the generator (ECON_GEN_RS)")?;
     #[cfg(feature = "native-placement")]
     if crate::gen::rs().is_none() { return Err("fachain needs ECON_GEN_RS (the in-process generator answers the mode-a requests)".into()); }
     Ok(Cfg { greedy, phi: env_num("ECON_PHI", 0.5), no_hunt: std::env::var("ECON_NOHUNT").map(|v| v != "0").unwrap_or(true), hard_ban: env_num("ECON_HARDBAN", 0.0),
@@ -90,8 +92,8 @@ fn plan_of(v: &Value) -> Option<Plan> {
 fn bond_map(v: Option<&Value>) -> Vec<(String, f64)> {
     v.and_then(|x| x.as_object()).map(|o| o.iter().filter_map(|(k, x)| x.as_f64().filter(|n| n.is_finite() && *n > 0.0).map(|n| (k.clone(), n))).collect()).unwrap_or_default()
 }
-fn map_json(m: &[(String, f64)]) -> Value { Value::Object(m.iter().map(|(k, v)| (k.clone(), teach::jn(*v))).collect()) }
-fn row_json(r: &[f64; 5]) -> Value { Value::Array(r.iter().map(|x| teach::jn(*x)).collect()) }
+fn map_json(m: &[(String, f64)]) -> Value { Value::Object(m.iter().map(|(k, v)| (k.clone(), crate::jsv::jn(*v))).collect()) }
+fn row_json(r: &[f64; 5]) -> Value { Value::Array(r.iter().map(|x| crate::jsv::jn(*x)).collect()) }
 fn seed_mix(seed: u32, salt: u32, i: u32) -> u32 { seed.wrapping_mul(7919) ^ salt.wrapping_mul(31337) ^ i.wrapping_add(1).wrapping_mul(104729) ^ 0xFAC4_A1E5 }
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
 
@@ -101,17 +103,17 @@ struct FaWork { round: i64, boss: String, start_layers: f64, thr: f64, lp: f64, 
     cands: Vec<Cand>, fa_time: (f64, f64), hc: Option<Value>, err: Option<String> }
 
 /// bossRules (levelTime[round] or overtimeAfterReal, timeScale): the countdown the time bonus is measured on
-fn clock(sim: &teach::SimCtx, g: &Game) -> (f64, f64) {
+fn clock(sim: &crate::battle::SimCtx, g: &Game) -> (f64, f64) {
     let round = g.round;
     let br = &sim.data.raw["game"]["bossRules"];
     let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
-    (lt, teach::boss_time_scale(br, g.d.is_solo()))
+    (lt, crate::realfix::timing::boss_time_scale(br, g.d.is_solo()))
 }
 
 fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
-    let sim = crate::env::sim_ctx();
+    let sim = crate::battle::sim_ctx();
     let thr = sim.data.raw["game"]["bossRules"]["hiddenCore"]["single"].as_f64().unwrap_or(f64::INFINITY);
-    // the real fight, replayed: prep_end, then env.rs's hidden_layer_sum = the active layers, team LP = the seat's, run_final
+    // the real fight, replayed: prep_end, then env/combat.rs's hidden_layer_sum = the active layers, team LP = the seat's, run_final
     let mut gr = g.clone();
     prep_end(&mut gr);
     let start_layers = active_layers(&gr);
@@ -120,15 +122,15 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
     let mut w = FaWork { round: g.round, boss, start_layers, thr, lp: g.lp, n_diy, orig: Value::Null, orig_gains: vec![], cands: vec![], fa_time: clock(&sim, g), hc: None, err: None };
     gr.hidden_layer_sum = start_layers; gr.phase = Phase::FinalAssault;
     let mut team_lp = crate::jsmath::max(0.0, gr.lp);
-    let out = teach::run_final(&mut gr, &sim, false, &mut team_lp);
+    let out = crate::battle::run_final(&mut gr, &sim, false, &mut team_lp);
     w.orig_gains = bond_map(out.pp.get("layerGains"));
     let (hp, mx) = out.pool;
-    w.orig = json!({ "victory": out.victory, "share": teach::jn(if mx > 0.0 { (1.0 - hp / mx).clamp(0.0, 1.0) } else { 0.0 }), "ticks": out.ticks,
-                     "gains": map_json(&w.orig_gains), "temp": map_json(&bond_map(out.pp.get("tempLayerGains"))), "teamLp": teach::jn(team_lp) });
+    w.orig = json!({ "victory": out.victory, "share": crate::jsv::jn(if mx > 0.0 { (1.0 - hp / mx).clamp(0.0, 1.0) } else { 0.0 }), "ticks": out.ticks,
+                     "gains": map_json(&w.orig_gains), "temp": map_json(&bond_map(out.pp.get("tempLayerGains"))), "teamLp": crate::jsv::jn(team_lp) });
     // candidates: the greedy layout on the board + a mode-a request's samples
     let mut g0 = g.clone();
     let start = board_plan(&g0);
-    let st = teach::state_of(&mut g0, wave, true);
+    let st = snapshot::state_of(&mut g0, wave, true);
     let body = json!({ "state": st, "seed": seed_mix(seed, 14, 0), "mode": "a", "K": a.k.saturating_sub(1), "plans": true });
     let mut cands: Vec<(Plan, &'static str)> = vec![(start, "greedy")];
     #[cfg(feature = "native-placement")]
@@ -136,7 +138,7 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
         Ok(r) => for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             if cands.len() >= a.k { break; }
             let pa = match pv.as_array() { Some(x) => x.clone(), None => continue };
-            if teach::gen_check(&mut g0, &pa).is_some() { continue; }
+            if plan::gen_check(&mut g0, &pa).is_some() { continue; }
             if let Some(pl) = plan_of(&pv) { if !cands.iter().any(|c| sig(&c.0) == sig(&pl)) { cands.push((pl, "sample")); } }
         },
         Err(e) => w.err = Some(format!("gen: {}", e.chars().take(200).collect::<String>())),
@@ -145,7 +147,7 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
     for (plan, src) in cands {
         // as it fights: the layout on a copy of the prep-end state, then prep_end (positional 休整期结束时 traits follow the layout)
         let mut gc = g.clone();
-        if !teach::apply_plan(&mut gc, &teach::plan_out(&plan), 8) { continue; }
+        if !plan::apply_plan(&mut gc, &plan::plan_out(&plan), 8) { continue; }
         prep_end(&mut gc);
         let fight = board_plan(&gc);
         let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: a.s, lam: 0.5, boss_low_lp: 0.0 }, true);
@@ -160,7 +162,7 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
 
 /// the HC chain for every candidate × FA seed (see the module doc)
 fn hc_chain(g15: &Game, wave: &WaveJs, w: &mut FaWork, seed: u32, a: &Args) {
-    let sim = crate::env::sim_ctx();
+    let sim = crate::battle::sim_ctx();
     let d = g15.d;
     let hseeds: Vec<u32> = (0..a.hs as u32).map(|i| seed_mix(seed, 15, i)).collect();
     let tc = TeachCfg { pn: 0.0, bn: 0, bb: 0, s: a.hs, lam: 0.5, boss_low_lp: 0.0 };
@@ -198,8 +200,8 @@ fn hc_chain(g15: &Game, wave: &WaveJs, w: &mut FaWork, seed: u32, a: &Args) {
             c.hc[j] = Teacher::new(tc.clone(), false).eval_boss(&mut g, &sim, wave, &fight, &hseeds, true).map(|e| e.res);
         }
     }
-    w.hc = Some(json!({ "round": g15.round, "boss": g15.setup.hidden_boss_id.clone(), "time": { "lt": teach::jn(clock(&sim, &g15).0), "ts": teach::jn(clock(&sim, &g15).1) },
-        "layers": teach::jn(hc_layers), "hidSum": teach::jn(g15.hidden_layer_sum), "nPlan": hc_plan.len(),
+    w.hc = Some(json!({ "round": g15.round, "boss": g15.setup.hidden_boss_id.clone(), "time": { "lt": crate::jsv::jn(clock(&sim, &g15).0), "ts": crate::jsv::jn(clock(&sim, &g15).1) },
+        "layers": crate::jsv::jn(hc_layers), "hidSum": crate::jsv::jn(g15.hidden_layer_sum), "nPlan": hc_plan.len(),
         "origHc": orig_hc.map(|rs| Value::Array(rs.iter().map(row_json).collect())).unwrap_or(Value::Null) }));
 }
 
@@ -215,13 +217,13 @@ fn one_game(sh: &Shared, cfg: &Cfg, seed: u32, a: &Args) -> Value {
         run_game_cap(sh, cfg, seed, None, Some(&mut cb))
     };
     let real: Value = out.real.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
-    let mut o = json!({ "seed": seed, "err": out.err, "real": real, "sec": teach::jn((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0) });
+    let mut o = json!({ "seed": seed, "err": out.err, "real": real, "sec": crate::jsv::jn((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0) });
     if let Some(w) = fa {
         let m = o.as_object_mut().unwrap();
-        m.insert("fa".into(), json!({ "round": w.round, "boss": w.boss, "startLayers": teach::jn(w.start_layers), "thr": teach::jn(w.thr), "lp": teach::jn(w.lp), "nDiy": w.n_diy,
-            "time": { "lt": teach::jn(w.fa_time.0), "ts": teach::jn(w.fa_time.1) }, "orig": w.orig, "err": w.err }));
+        m.insert("fa".into(), json!({ "round": w.round, "boss": w.boss, "startLayers": crate::jsv::jn(w.start_layers), "thr": crate::jsv::jn(w.thr), "lp": crate::jsv::jn(w.lp), "nDiy": w.n_diy,
+            "time": { "lt": crate::jsv::jn(w.fa_time.0), "ts": crate::jsv::jn(w.fa_time.1) }, "orig": w.orig, "err": w.err }));
         m.insert("cands".into(), Value::Array(w.cands.iter().map(|c| json!({
-            "src": c.src, "plan": teach::plan_out(&c.plan),
+            "src": c.src, "plan": plan::plan_out(&c.plan),
             "fa": c.rows.iter().map(row_json).collect::<Vec<_>>(),
             "gains": c.gains.iter().map(|x| map_json(x)).collect::<Vec<_>>(),
             "temp": c.temp.iter().map(|x| map_json(x)).collect::<Vec<_>>(),
