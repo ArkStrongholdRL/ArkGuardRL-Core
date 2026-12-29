@@ -70,6 +70,32 @@ class PlacementTest(unittest.TestCase):
 
         self.assertEqual(run(None), run("v2"))
 
+    def test_rehearsal_replays_and_repeats(self):
+        path = self.v2_path()
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        with self.assertRaisesRegex(Exception, "candidates 2-64"):
+            env.register_placement("bad", path, rehearse=(1, 6))
+        env.register_placement("rehearsed", path, rehearse=(8, 3))
+        ids = ["chess_char_4_03_a", "chess_char_5_03_a", "chess_char_3_03_a", "chess_char_4_10_a"]
+
+        def run(start, policy, **options):
+            obs, done = env.reset(5, start=start, placement=policy, **options)
+            while obs is not None:
+                obs, done = env.step(0)
+            return done
+
+        for number in (13, 14):
+            with self.subTest(round=number):
+                start = dict(mid=True, round=number, level=6, lp=20, diy=[], disabled=[], layers=dict(ursusShip=200),
+                             pieces=[dict(id=i, at="field") for i in ids])
+                done = run(start, "rehearsed")
+                self.assertTrue(done["result"]["picks"][0][5].startswith("rehearsal:"))
+                self.assertEqual(done["placement_fallbacks"], 0)
+                again = run(start, "rehearsed")
+                self.assertEqual(again["placements"], done["placements"])
+                replay = run(start, "recorded", layouts=done["placements"])
+                self.assertEqual(replay["rounds"], done["rounds"])
+
     @unittest.skipUnless(os.environ.get("ACT3_SH_ENV"), "requires sh_env built with legacy-tools")
     def test_fixed_round_only_consumes_successful_batches(self):
         model = str(self.v2_path().resolve())

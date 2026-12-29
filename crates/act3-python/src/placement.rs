@@ -57,7 +57,7 @@ impl Act3Formation {
         }
         let mut r = self.model.respond(&json!({ "state": state, "mode": "b", "alternatives": true }))?;
         Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"], "fallback": r["fallback"].take(),
-                   "source": r["src"].take(), "alternatives": r["alternatives"].take() }))
+                   "source": r["src"].take(), "alternatives": r["alternatives"].take(), "whole": self.model.has_summon() }))
     }
 }
 

@@ -4,12 +4,13 @@ import os
 from pathlib import Path
 import unittest
 
-from arkguardrl_core.live import LiveEngine, VERSION, resource_paths
+from arkguardrl_core.live import Formation, LiveEngine, VERSION, resource_paths
 
 
 CARD = dict(kind='chess', id='chess_char_1_07_a', price=2, sold=False)
 BUY = dict(op='buy', slot=0, id=CARD['id'], price=2)
 ITEM = 'chess_item_1_01_e_a'
+SUMMON = dict(kind='token', id='token_10009_weedy_cannon', count=1)
 
 
 def state():
@@ -48,6 +49,43 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.observe(1, {'self': {'funds': 4}})['status'], 'duplicate')
         s.observe(2, {'self': {'shop': {'rewardOffer': None}}})
         self.assertEqual(s.issue(4, dict(op='refresh'))['patch']['funds'], 9)
+
+    @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
+    def test_formation_layout_rehearses(self):
+        formation = Formation(os.environ['ACT3_FORMATION'])
+        waves = {9: ['enemy_1148_dssbr', 'enemy_1148_dssbr_2', 'enemy_1439_dslntf'],
+                 14: ['enemy_1251_lysyta', 'enemy_1006_shield_2', 'enemy_9013_acstmk']}
+        tiles = {9: [(9, 3), (9, 5), (10, 3), (9, 4)], 14: [(11, 7), (10, 7), (11, 6), (10, 8)]}
+        ids = ['chess_char_4_03_a', 'chess_char_5_03_a', 'chess_char_3_03_a', 'chess_char_5_05_a']
+        for number, kinds in waves.items():
+            st = state()
+            st['match'].update(round=number, stageId='act3autochess_m10', bossId='boss_1')
+            st['self'].update(lp=20, deployCap=8, nextEnemies=kinds, shop=dict(slots=[], level=5), board=[
+                dict(kind='chess', id=i, uid=n + 1, row=r, col=c, dir='RIGHT') for n, (i, (r, c)) in enumerate(zip(ids, tiles[number]))])
+            with self.subTest(round=number):
+                plain = self.engine.layout(st, formation, fill=True)
+                self.assertIsNone(plain['fallback'])
+                self.assertEqual(dict(self.engine.layout(st, formation, fill=True, rehearse=(16, 6), seconds=0)), plain)
+                fought = self.engine.layout(st, formation, fill=True, rehearse=(16, 6), enemyScale=[12.28, 1.3, 2.14, 30])
+                self.assertTrue(fought['source'].startswith('rehearsal:'))
+                self.assertGreaterEqual(fought['gain'], 0)
+                self.assertEqual(sorted(row[0] for row in fought['plan']), [1, 2, 3, 4])
+
+    @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
+    def test_formation_places_waiting_summons(self):
+        formation = Formation(os.environ['ACT3_FORMATION'])
+        st = state()
+        st['match'].update(round=9, stageId='act3autochess_m10')
+        st['self'].update(lp=20, deployCap=8, nextEnemies=['enemy_1148_dssbr', 'enemy_1148_dssbr_2', 'enemy_1439_dslntf'],
+                          shop=dict(slots=[], level=5), board=[dict(kind='chess', id='chess_char_4_05_a', uid=1, row=9, col=3, dir='RIGHT')])
+        st['self']['hand'][0] = dict(SUMMON, uid=2, ownerUid=1)
+        for options in ({}, dict(rehearse=(8, 3))):
+            with self.subTest(**options):
+                out = self.engine.layout(st, formation, fill=True, **options)
+                self.assertIsNone(out['fallback'])
+                self.assertEqual([row[0] for row in out['plan']], [1])
+                self.assertTrue(out['summons'])
+                self.assertEqual({(row[0], row[1]) for row in out['summons']}, {(SUMMON['id'], 1)})
 
     def test_explicit_observation_overrides_prediction(self):
         s = self.start()

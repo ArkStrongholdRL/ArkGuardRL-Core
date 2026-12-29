@@ -1127,17 +1127,28 @@ pub fn boss_candidate_opts(g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Pla
     let bonds = g.compute_bonds();
     g.board = live;
     let mut input = battle_input(g, &sim.seat, &board, &bonds);
-    { let o = input.as_object_mut().unwrap(); o.insert("lpForBoss".into(), jn(team_lp)); o.insert("contentInfo".into(), content_info(g, kind)); }
     let br = &sim.data.raw["game"]["bossRules"];
+    let mut spawns = sanitize_spawns(g.d, spawns, None);
+    let mut summoned = boss_flag_scale(g.d, br, g.round);
+    if let Some(v) = &g.live {
+        let base = enemy_scale(g.d, g.round);
+        v.rescale(&base, &mut spawns);
+        // what the leader calls in mid-fight takes the round's multipliers from the field's flags
+        if let Some(m) = summoned.as_object_mut() {
+            v.rescale_mods(&base, m);
+            for own in m.get_mut("byKey").and_then(Value::as_object_mut).into_iter().flat_map(|k| k.values_mut()).filter_map(Value::as_object_mut) { v.rescale_mods(&base, own); }
+        }
+    }
+    { let o = input.as_object_mut().unwrap(); o.insert("lpForBoss".into(), jn(team_lp)); o.insert("contentInfo".into(), content_info(g, kind)); }
     let hp = br["poolHp"][&bid].as_f64().unwrap();
     let hp = crate::realfix::pool_extra(hp, 1).unwrap_or(hp);
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
     json!({
         "seed": crate::rng::derive_seed(0xA11CE, &format!("fa:{}:0", g.round)), "kind": kind, "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id,
-        "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 }, "timeLimit": null, "players": [input], "spawns": sanitize_spawns(g.d, spawns, None), "routes": wave.routes,
+        "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 }, "timeLimit": null, "players": [input], "spawns": spawns, "routes": wave.routes,
         "sharedBoss": { "maxHp": jn(hp), "hp": jn(hp) }, "boss": { "poolHp": jn(hp), "poolMax": jn(hp) },
-        "flags": { "layerGainsEnabled": g.d.boss_layer_gains_enabled(), "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": boss_flag_scale(g.d, &br, g.round) },
+        "flags": { "layerGainsEnabled": g.d.boss_layer_gains_enabled(), "dpInit": dpn("init", 10.0), "dpPerSec": dpn("perSec", 1.0), "dpMax": dpn("max", 99.0), "enemyScale": summoned },
         "fieldId": "rb:ai_0", "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid,
     })
 }

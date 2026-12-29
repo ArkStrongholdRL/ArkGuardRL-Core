@@ -2,6 +2,7 @@
 //! For evaluation and real play. Training rollouts use the direct proposal: every prep here costs tens of battles.
 use crate::game::Game;
 use crate::placement::Proposal;
+use crate::rng::Rng;
 use crate::teach::{self, Eval, Plan, TeachCfg, Teacher, WaveJs};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -26,12 +27,26 @@ impl Budget {
     }
 }
 
+/// A settled candidate, its prep already ended.
 struct Entry<'d> {
     seat: Game<'d>,
     plan: Plan,
     source: String,
-    all: Eval,
-    score: f64,
+    /// Layers the layout itself earns, read before the prep ends and moves the bonds.
+    pos: f64,
+}
+
+impl<'d> Entry<'d> {
+    fn new(mut seat: Game<'d>, plan: Plan, source: String) -> Self {
+        let pos = teach::prep_positional(&seat, &teach::board_plan(&seat));
+        // The hook may draw. The match's own streams would show the candidate what is about to happen.
+        let own = seed(&seat, 1 << 16);
+        for (i, rng) in [&mut seat.rng_shop, &mut seat.rng_waves, &mut seat.rng_draft, &mut seat.rng_bots, &mut seat.rng_meta].into_iter().enumerate() {
+            *rng = Rng::new(own.wrapping_add((i as u32 + 1).wrapping_mul(0x9e37_79b9)));
+        }
+        crate::live::prep_end(&mut seat);
+        Self { seat, plan, source, pos }
+    }
 }
 
 /// Derived apart from the match's own battles, so no candidate sees the fight that follows.
@@ -63,7 +78,7 @@ impl Arena {
     }
 
     /// Battle `i` of every candidate uses the same seed and wave.
-    fn fight(&self, e: &mut Entry, i: usize) {
+    fn fight(&self, e: &mut Entry, i: usize) -> Option<[f64; 5]> {
         let sim = crate::env::sim_ctx();
         let seed = [seed(&e.seat, i)];
         let wave = &self.waves[i % self.waves.len()];
@@ -71,25 +86,63 @@ impl Arena {
         // The settled board, including the summons the layout fielded.
         let plan = teach::board_plan(&e.seat);
         let result = if self.boss {
-            teacher.eval_boss(&mut e.seat, &sim, wave, &plan, &seed, self.hidden)
+            teacher.eval_boss(&mut e.seat, &sim, wave, &plan, &seed, self.hidden)?
         } else {
-            Some(teacher.eval_normal(&mut e.seat, &sim, wave, &plan, &seed))
+            teacher.eval_normal(&mut e.seat, &sim, wave, &plan, &seed)
         };
-        let Some(result) = result else { return };
-        e.all.pos = result.pos;
-        e.all.res.extend(result.res);
-        e.score = if self.boss {
-            teach::leader_score(&e.all, self.time_scale, self.level_time)
+        result.res.first().copied()
+    }
+
+    fn score(&self, pos: f64, res: &[[f64; 5]]) -> f64 {
+        let all = Eval { v: 0.0, res: res.to_vec(), pos };
+        if self.boss {
+            teach::leader_score(&all, self.time_scale, self.level_time)
         } else {
-            teach::normal_score(&e.all, 1.0)
-        };
+            teach::normal_score(&all, 1.0)
+        }
     }
 }
 
+/// The candidate that beats number 0, or 0 itself: (winner, score gained, candidates compared).
+/// `late` is asked before every battle. A candidate cut off while screening is left out, and the final comparison uses only
+/// the battles all finalists fought. None when there was no time to compare number 0 with anything.
+fn contest(
+    count: usize, screen: usize, budget: Budget, late: &dyn Fn() -> bool,
+    fight: &mut dyn FnMut(usize, usize) -> Option<[f64; 5]>, score: &dyn Fn(usize, &[[f64; 5]]) -> f64,
+) -> Option<(usize, f64, usize)> {
+    let mut res: Vec<Vec<[f64; 5]>> = vec![vec![]; count];
+    let mut field = vec![];
+    'screen: for c in 0..count {
+        for i in 0..screen {
+            if late() { break 'screen; }
+            let Some(row) = fight(c, i) else { continue 'screen };
+            res[c].push(row);
+        }
+        field.push(c);
+    }
+    let compared = field.len();
+    if compared < 2 || field[0] != 0 { return None; }
+    field[1..].sort_by(|&a, &b| score(b, &res[b]).total_cmp(&score(a, &res[a])));
+    field.truncate(budget.finalists.max(2));
+    'confirm: for i in screen..budget.screen + budget.confirm {
+        for &c in &field {
+            if late() { break 'confirm; }
+            let Some(row) = fight(c, i) else { break 'confirm };
+            res[c].push(row);
+        }
+    }
+    let shared = field.iter().map(|&c| res[c].len()).min()?;
+    let scores: Vec<f64> = field.iter().map(|&c| score(c, &res[c][..shared])).collect();
+    let mut best = 0;
+    for i in 1..field.len() { if scores[i] > scores[best] { best = i; } }
+    Some((field[best], scores[best] - scores[0], compared))
+}
+
 /// Replace the proposal only when another layout scores strictly higher over the same battles.
-/// `gain` records the difference and `source` the winner and the number of layouts fought.
+/// `gain` records the difference and `source` the winner and the number of layouts compared.
 /// `settle` puts a layout on a copy of the seat and says whether the game accepts it.
-/// At `deadline` the best layout so far wins. Layouts are only compared over battles all of them fought.
+/// Every candidate ends the prep on its own copy before it fights, as the match does after the layout.
+/// Past `deadline` no battle starts, and the proposal stands when nothing was compared with it.
 pub(crate) fn choose(
     g: &Game, answer: &mut Proposal, start: &Plan, budget: Budget, arena: &Arena,
     settle: &dyn Fn(&mut Game, &Plan) -> bool, deadline: Option<Instant>,
@@ -100,38 +153,76 @@ pub(crate) fn choose(
     let mut offers = vec![first, ("start".to_owned(), start.clone())];
     offers.append(&mut answer.alternatives);
     let mut seen = HashSet::new();
-    let mut field: Vec<Entry> = vec![];
+    let mut entries: Vec<Entry> = vec![];
     for (source, plan) in offers {
-        if field.len() >= budget.candidates || (!field.is_empty() && late()) { break; }
+        if entries.len() >= budget.candidates || late() { break; }
         if !seen.insert(teach::sig_of(&plan)) { continue; }
         let mut seat = g.clone();
         if !settle(&mut seat, &plan) {
             // A rejected proposal keeps its usual fallback path.
-            if field.is_empty() { return; }
+            if entries.is_empty() { return; }
             continue;
         }
-        let mut e = Entry { seat, plan, source, all: Eval { v: 0.0, res: vec![], pos: 0.0 }, score: f64::NEG_INFINITY };
-        for i in 0..screen { arena.fight(&mut e, i); }
-        field.push(e);
+        entries.push(Entry::new(seat, plan, source));
     }
-    let n = field.len();
-    if n < 2 { return; }
-    let baseline = field.remove(0);
-    field.sort_by(|a, b| b.score.total_cmp(&a.score));
-    field.truncate(budget.finalists.saturating_sub(1));
-    field.insert(0, baseline);
-    for i in screen..budget.screen + budget.confirm {
-        if late() { break; }
-        for e in &mut field { arena.fight(e, i); }
-    }
-    let mut best = 0;
-    for i in 1..field.len() { if field[i].score > field[best].score { best = i; } }
-    let gain = field[best].score - field[0].score;
-    let winner = field.swap_remove(best);
+    let pos: Vec<f64> = entries.iter().map(|e| e.pos).collect();
+    let Some((best, gain, compared)) = contest(entries.len(), screen, budget, &late,
+        &mut |c, i| arena.fight(&mut entries[c], i), &|c, res| arena.score(pos[c], res)) else { return };
+    let winner = entries.swap_remove(best);
     answer.gain = if gain.is_finite() { json!(crate::jsmath::fixed_num(gain, 3)) } else { Value::Null };
-    answer.source = json!(format!("rehearsal:{}/{n}", winner.source));
+    answer.source = json!(format!("rehearsal:{}/{compared}", winner.source));
     if best > 0 {
         answer.plan = winner.plan;
         answer.fallback = Value::Null;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// `time` battles can start. Candidate `c` scores `worth[c]` in every battle.
+    fn run(worth: &[f64], budget: Budget, time: usize) -> (Option<(usize, f64, usize)>, Vec<usize>) {
+        let started = Cell::new(0);
+        let mut fought = vec![0; worth.len()];
+        let out = contest(worth.len(), budget.screen, budget, &|| started.get() >= time,
+            &mut |c, i| { assert_eq!(fought[c], i); fought[c] += 1; started.set(started.get() + 1); Some([worth[c], 0.0, 0.0, 0.0, 0.0]) },
+            &|_, res| res.iter().map(|x| x[0]).sum::<f64>() / res.len() as f64);
+        (out, fought)
+    }
+
+    #[test]
+    fn rehearsal_budget_bounds() {
+        assert!(Budget::new(1, 6).is_err() && Budget::new(65, 6).is_err());
+        assert!(Budget::new(16, 0).is_err() && Budget::new(16, 65).is_err());
+        let b = Budget::new(16, 1).unwrap();
+        assert_eq!((b.screen, b.confirm), (1, 0));
+    }
+
+    #[test]
+    fn rehearsal_picks_only_a_strictly_better_layout() {
+        let b = Budget::new(16, 6).unwrap();
+        assert_eq!(run(&[1.0, 1.0, 0.5], b, usize::MAX).0, Some((0, 0.0, 3)));
+        let (out, fought) = run(&[1.0, 0.0, 3.0, 2.0, 2.5, 0.5], b, usize::MAX);
+        assert_eq!(out, Some((2, 2.0, 6)));
+        // The proposal and the three best of the others fight on.
+        assert_eq!(fought, [6, 2, 6, 6, 6, 2]);
+    }
+
+    #[test]
+    fn rehearsal_deadline_never_compares_unequal_battles() {
+        let b = Budget::new(16, 6).unwrap();
+        assert_eq!(run(&[1.0, 2.0], b, 0), (None, vec![0, 0]));
+        // Cut off while the second or third layout is being screened.
+        assert_eq!(run(&[1.0, 2.0], b, 3), (None, vec![2, 1]));
+        assert_eq!(run(&[1.0, 2.0, 9.0], b, 5), (Some((1, 1.0, 2)), vec![2, 2, 1]));
+        // A better third battle of the proposal alone does not count.
+        let started = Cell::new(0);
+        let out = contest(2, 2, b, &|| started.get() >= 5, &mut |c, i| {
+            started.set(started.get() + 1);
+            Some([if c == 1 { 2.0 } else if i == 2 { 100.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0])
+        }, &|_, res| res.iter().map(|x| x[0]).sum::<f64>() / res.len() as f64);
+        assert_eq!((started.get(), out), (5, Some((1, 1.0, 2))));
     }
 }

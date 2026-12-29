@@ -32,12 +32,14 @@ pub type Place<'a> = &'a dyn Fn(&Value) -> Res<Value>;
 impl LiveView {
     /// the known multipliers in place of the mode table's `base`, on the spawns of a battle
     pub fn rescale(&self, base: &Map<String, Value>, spawns: &mut [Value]) {
+        for m in spawns.iter_mut().filter_map(|s| s.get_mut("mods")?.as_object_mut()) { self.rescale_mods(base, m); }
+    }
+    /// the same on one set of multipliers. A leader carries no "hpMul", its pool is the mode's
+    pub fn rescale_mods(&self, base: &Map<String, Value>, m: &mut Map<String, Value>) {
         let old = |k: &str| base.get(k).and_then(|x| x.as_f64()).unwrap_or(1.0);
-        for m in spawns.iter_mut().filter_map(|s| s.get_mut("mods")?.as_object_mut()) {
-            let mut mul = |k: &str, x: f64| if let Some(v) = m.get(k).and_then(|v| v.as_f64()) { m.insert(k.into(), json!(v * x / old(k))); };
-            if let Some((hp, speed)) = self.enemy_scale { mul("hpMul", hp); mul("speedMul", speed); }
-            if let Some((atk, aspd)) = self.enemy_attack { mul("atkMul", atk); m.insert("aspdAdd".into(), json!(aspd)); }
-        }
+        let mut mul = |k: &str, x: f64| if let Some(v) = m.get(k).and_then(|v| v.as_f64()) { m.insert(k.into(), json!(v * x / old(k))); };
+        if let Some((hp, speed)) = self.enemy_scale { mul("hpMul", hp); mul("speedMul", speed); }
+        if let Some((atk, aspd)) = self.enemy_attack { mul("atkMul", atk); m.insert("aspdAdd".into(), json!(aspd)); }
     }
 }
 
@@ -574,29 +576,36 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
 /// board is completed first (`fill`): "equips" lists the [item uid, operator uid] pairs and "summons" the summons to field after
 /// the plan, [[id, owner uid, "row,col", dir]].
 pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
+    let began = Instant::now();
     let _view = ViewGuard::new();
     let (mut g, known) = seat(sh, req)?;
     let own = &req["state"]["self"];
     let equips = if flag(req, "fill") { Some(fill(&mut g, own)) } else { None };
+    let mut whole = false;
     // an unread enemy panel is no reason to leave the prep unfinished
-    let mut out = if let Some(others) = known { let first = generated(&mut g, place, own)?; rehearsed(&g, &others, req, first, equips.is_some())? } else {
+    let mut out = if let Some(others) = known {
+        let (first, summons) = generated(&mut g, place, own, equips.is_some())?;
+        whole = summons;
+        rehearsed(&g, &others, req, first, whole, equips.is_some(), began)?
+    } else {
         let plan: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|(k, p)| json!([p.uid, key_str(*k), p.dir.unwrap_or(Dir::Right).as_str()])).collect();
         json!({ "plan": plan, "changed": false, "fallback": "no wave fits the enemies shown" })
     };
     let Some(equips) = equips else { return Ok(out) };
+    let summons = field(&mut g, &mut out, whole);
     out["equips"] = json!(equips);
-    out["summons"] = json!(field(&mut g, &out["plan"]));
+    out["summons"] = json!(summons);
     Ok(out)
 }
-/// With "rehearse": [candidates, battles], fight the layouts a native bundle offers and keep the best ("seconds" caps the time).
-/// Every wave that fits the preview is fought. Adds "gain" and "source" to the answer.
-fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, summons: bool) -> Res<Value> {
+/// With "rehearse": [candidates, battles], fight the layouts a native bundle offers and keep the best. No battle starts once
+/// "seconds" have passed since `began`. Every wave that fits the preview is fought. Adds "gain" and "source" to the answer.
+fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool, fill: bool, began: Instant) -> Res<Value> {
     let offers = out.as_object_mut().and_then(|o| o.remove("alternatives"));
     let Some(ask) = req.get("rehearse").filter(|x| !x.is_null()) else { return Ok(out) };
     let size = |i: usize| ask.get(i).and_then(Value::as_u64).map(|x| x as usize).ok_or("rehearse: [candidates, battles]");
     let budget = crate::rehearsal::Budget::new(size(0)?, size(1)?)?;
-    let deadline = num(req, "seconds").filter(|s| *s >= 0.0 && s.is_finite()).map(|s| Instant::now() + Duration::from_secs_f64(s.min(600.0)));
-    if g.deploy_count() == 0 { return Ok(out); }
+    let deadline = num(req, "seconds").filter(|s| *s >= 0.0 && s.is_finite()).map(|s| began + Duration::from_secs_f64(s.min(600.0)));
+    if g.deploy_count() == 0 || deadline.is_some_and(|t| Instant::now() >= t) { return Ok(out); }
     let boss = g.boss_wave.is_some();
     let mut waves = vec![full_wave(g)];
     for pick in others {
@@ -604,18 +613,13 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, summons: bo
         other.setup.picks[g.round as usize] = Some(pick.clone());
         waves.push(full_wave(&other));
     }
-    let start: Plan = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();
+    let start = teach::board_plan(g);
     let mut answer = crate::placement::Proposal::new(crate::placement::parse_plan(&out["plan"])?, text(&out, "source").unwrap_or("proposal"));
     answer.fallback = out["fallback"].take();
     answer.alternatives = offers.as_ref().and_then(Value::as_array).into_iter().flatten()
         .filter_map(|x| Some((x[0].as_str()?.to_owned(), crate::placement::parse_plan(&x[1]).ok()?))).collect();
-    // As `field` does once the caller has moved the operators.
-    let settle = |seat: &mut Game, plan: &Plan| {
-        let ok = teach::sig_of(plan) == teach::sig_of(&start) || teach::apply_plan(seat, &teach::plan_out(plan), 8);
-        if ok && summons { seat.place_summons(); }
-        ok
-    };
-    crate::rehearsal::choose(g, &mut answer, &start, budget, &crate::rehearsal::Arena::new(g, boss, waves), &settle, deadline);
+    crate::rehearsal::choose(g, &mut answer, &start, budget, &crate::rehearsal::Arena::new(g, boss, waves),
+        &|seat, plan| settle(seat, &start, plan, whole, fill), deadline);
     out["changed"] = json!(teach::sig_of(&answer.plan) != teach::sig_of(&start));
     out["plan"] = teach::plan_out(&answer.plan);
     out["fallback"] = answer.fallback;
@@ -623,18 +627,52 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, summons: bo
     out["source"] = answer.source;
     Ok(out)
 }
-fn generated(g: &mut Game, place: Place, own: &Value) -> Res<Value> {
-    if g.deploy_count() == 0 { return Ok(json!({ "plan": [], "changed": false, "fallback": null })); }
-    place(&generator_state(g, own))
+/// The caller's layout, and whether its rows decide the summons too ("whole", a bundle with the summon phase). The summons that
+/// wait in hand are shown only when the caller lets the board be completed: their rows make no sense to one who moves operators alone.
+fn generated(g: &mut Game, place: Place, own: &Value, fill: bool) -> Res<(Value, bool)> {
+    if g.deploy_count() == 0 { return Ok((json!({ "plan": [], "changed": false, "fallback": null }), false)); }
+    let mut state = generator_state(g, own);
+    if fill { state["summons"] = teach::summon_info(g); }
+    let mut out = place(&state)?;
+    let whole = out.as_object_mut().and_then(|o| o.remove("whole")).is_some_and(|x| x == json!(true));
+    Ok((out, whole))
 }
-/// the plan on the board, then the summons that wait in hand: those now standing where they did not, as [id, owner uid, "row,col", dir].
-/// An operator just fielded brings summons the screen has yet to show, so a uid would mean nothing to the caller.
-fn field(g: &mut Game, plan: &Value) -> Vec<Value> {
-    let summons = |g: &Game| -> Plan { g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect() };
-    let before = summons(g);
-    teach::apply_plan(g, plan, 8);
-    g.place_summons();
-    summons(g).into_iter().filter(|x| !before.contains(x)).filter_map(|(u, k, dir)| g.piece(u).map(|p| json!([g.d.token_ids[p.id as usize], p.owner_uid, key_str(k), dir.as_str()]))).collect()
+/// A layout on the seat with the game's own moves. The summons it does not decide itself take their usual places with `fill`.
+/// A `whole` layout that is refused leaves the seat as it was.
+fn settle(g: &mut Game, start: &Plan, plan: &Plan, whole: bool, fill: bool) -> bool {
+    let same = teach::sig_of(plan) == teach::sig_of(start);
+    if whole && !same { return crate::placement::apply(g, plan).is_ok(); }
+    let ok = same || teach::apply_plan(g, &teach::plan_out(plan), 8);
+    if ok && fill { g.place_summons(); }
+    ok
+}
+/// The plan on the board, then the summons: those now standing where they did not, as [id, owner uid, "row,col", dir]. An operator
+/// just fielded brings summons the screen has yet to show, so a uid would mean nothing to the caller. "plan" keeps the rows of
+/// the operators and of the summons that did not move.
+fn field(g: &mut Game, out: &mut Value, whole: bool) -> Vec<Value> {
+    type Summon = (u16, Option<u32>, Key, Dir);
+    let standing = |g: &Game| -> Vec<(u32, Summon)> {
+        g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|(k, p)| (p.uid, (p.id, p.owner_uid, *k, p.dir.unwrap_or(Dir::Right)))).collect()
+    };
+    let (before, start) = (standing(g), teach::board_plan(g));
+    let tokens: BTreeSet<u32> = before.iter().map(|x| x.0).chain(g.hand.iter().chain(&g.temp).flatten().filter(|p| p.kind == Kind::Token).map(|p| p.uid)).collect();
+    let plan = crate::placement::parse_plan(&out["plan"]);
+    if !plan.as_ref().is_ok_and(|p| settle(g, &start, p, whole, true)) {
+        if whole {
+            out["plan"] = teach::plan_out(&start);
+            out["changed"] = json!(false);
+            out["fallback"] = json!("the layout did not apply");
+        }
+        g.place_summons();
+    }
+    let after = standing(g);
+    if let Some(rows) = out["plan"].as_array_mut() {
+        if whole {
+            rows.retain(|x| x[0].as_u64().is_none_or(|u| !tokens.contains(&(u as u32))));
+            rows.extend(before.iter().filter(|b| after.iter().any(|a| a.1 == b.1)).map(|(u, (_, _, k, dir))| json!([u, key_str(*k), dir.as_str()])));
+        }
+    }
+    after.into_iter().filter(|a| !before.iter().any(|b| b.1 == a.1)).map(|(_, (id, owner, k, dir))| json!([g.d.token_ids[id as usize], owner, key_str(k), dir.as_str()])).collect()
 }
 
 /// Apply prep-end traits after placement so positional effects reach the preview.
@@ -665,8 +703,8 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     }
     let (funds, offers, lp) = (g.funds, g.offers.len(), g.lp);
     fill(&mut g, own);
-    let plan = generated(&mut g, place, own)?;
-    field(&mut g, &plan["plan"]);
+    let (mut plan, whole) = generated(&mut g, place, own, true)?;
+    field(&mut g, &mut plan, whole);
     prep_end(&mut g);
     let wave = full_wave(&g);
     let board: Plan = g.board.v.iter().map(|(k, p)| (p.uid, *k, p.dir.unwrap_or(Dir::Right))).collect();
@@ -702,6 +740,16 @@ pub fn squad(sh: &Shared, req: &Value) -> Res<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rehearsal_rescales_the_round_but_not_the_leader_pool() {
+        let live = LiveView { enemy_scale: Some((12.0, 1.3)), enemy_attack: Some((3.0, 30.0)), ..Default::default() };
+        let base = json!({ "hpMul": 8.0, "atkMul": 2.0, "speedMul": 1.0 });
+        let mut spawns = [json!({ "mods": { "hpMul": 16.0, "atkMul": 2.0, "speedMul": 1.0 } }), json!({ "mods": { "atkMul": 2.0, "speedMul": 1.0 } })];
+        live.rescale(base.as_object().unwrap(), &mut spawns);
+        assert_eq!(spawns[0]["mods"], json!({ "hpMul": 24.0, "atkMul": 3.0, "speedMul": 1.3, "aspdAdd": 30.0 }));
+        assert_eq!(spawns[1]["mods"], json!({ "atkMul": 3.0, "speedMul": 1.3, "aspdAdd": 30.0 }));
+    }
 
     #[test]
     fn multiplayer_snapshot_can_read_protect_before_its_unsupported_upgrade() {
