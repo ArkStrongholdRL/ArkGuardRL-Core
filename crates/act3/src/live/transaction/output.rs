@@ -87,19 +87,45 @@ pub(super) fn shelf(g: &Game) -> Vec<Value> {
         .collect()
 }
 
+pub(in crate::live) fn command(g: &Game) -> Option<Value> {
+    let skill = g.command_skill()?;
+    let effect = text(skill, "effectId")?;
+    let rec = g
+        .command
+        .as_ref()?
+        .records
+        .iter()
+        .find(|r| r.effect_id == effect)?;
+    let mut value = json!({"effectId":effect, "currentCost":rec.current_cost,
+        "cooldown":(rec.ready_round-g.round).max(0)});
+    let used = match text(skill, "availType") {
+        Some("ROUND_RESET") => Some(if rec.round == g.round { rec.used } else { 0 }),
+        Some("ALL_LIMIT") => Some(rec.total_used),
+        _ => None,
+    };
+    if let Some(n) = used {
+        value["usesLeft"] = json!((int(skill, "availCount").unwrap_or(0) - n).max(0));
+    }
+    Some(value)
+}
+
 /// Render the engine into the device schema. Unread fields stay absent.
 /// Do not export synthetic attachment IDs or results of hidden draws.
 pub(in crate::live) fn export(g: &Game, state: &mut Value, stats: &mut Value, op: &str) {
     let own = &mut state["self"];
-    own["funds"] = json!(g.funds as i64);
+    if own["funds"].is_number() {
+        own["funds"] = json!(g.funds as i64);
+    }
     if own["uidBase"].is_u64() {
         own["uidBase"] = json!(g.uid_seq);
     }
     let rows = holdings(g);
     for key in ["hand", "board", "temp"] {
-        if list(own, key)
-            .iter()
-            .all(|p| list(p, "items").len() == list(p, "itemUids").len())
+        if own[key].is_array()
+            && list(own, key).iter().all(|p| {
+                (p.is_null() || p["uid"].is_u64())
+                    && list(p, "items").len() == list(p, "itemUids").len()
+            })
         {
             own[key] = rows[key].clone();
         }
@@ -108,29 +134,30 @@ pub(in crate::live) fn export(g: &Game, state: &mut Value, stats: &mut Value, op
     if own["tacticUpgrades"].is_object() {
         own["tacticUpgrades"] = tactics(g);
     }
-    if let Some(effect) = g
-        .command
-        .as_ref()
-        .and_then(|c| c.current_effect_id.as_deref())
-    {
-        if text(&own["command"], "effectId") != Some(effect) {
-            own["command"] = json!({"effectId":effect});
-        }
+    if let Some(c) = command(g) {
+        own["command"] = c;
+    }
+    if !g.command_marks.is_empty() || own["commandMarks"].is_array() {
+        own["commandMarks"] = json!(g.command_marks);
     }
     let shop = &mut own["shop"];
-    shop["level"] = json!(g.shop.level);
+    if shop["level"].is_number() {
+        shop["level"] = json!(g.shop.level);
+    }
     if shop["frozen"].is_boolean() || op == "refresh" {
         shop["frozen"] = json!(g.shop.frozen);
     }
     if shop["upgradePrice"].is_number() || op == "upgrade" {
         shop["upgradePrice"] = json!(g.shop.upgrade_price as i64);
     }
-    shop["freeRefreshes"] = json!(g.shop.free_refreshes);
-    shop["refreshPrice"] = json!(if g.shop.free_refreshes > 0 {
-        0
-    } else {
-        g.d.refresh_price() as i64
-    });
+    if shop["freeRefreshes"].is_number() {
+        shop["freeRefreshes"] = json!(g.shop.free_refreshes);
+        shop["refreshPrice"] = json!(if g.shop.free_refreshes > 0 {
+            0
+        } else {
+            g.d.refresh_price() as i64
+        });
+    }
     if shop["slots"].is_array() {
         shop["slots"] = Value::Array(shelf(g));
     }
@@ -167,7 +194,7 @@ pub(in crate::live) fn export(g: &Game, state: &mut Value, stats: &mut Value, op
             *value = values[key].clone();
         }
     }
-    if op != "gain" {
+    if !matches!(op, "gain" | "prep") {
         if let Some(step) = int(stats, "steps") {
             stats["steps"] = json!(step + 1);
         }

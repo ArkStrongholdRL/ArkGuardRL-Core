@@ -12,7 +12,62 @@ pub(super) fn execute(
     slot: usize,
     price: i64,
 ) -> Res<()> {
+    let uid = |key: &str| {
+        a[key]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("invalid uid")
+    };
     match op {
+        "move" => {
+            let to = &a["to"];
+            let id = uid("uid")?;
+            match text(to, "area") {
+                Some("board") => {
+                    let coord = |k: &str| {
+                        int(to, k)
+                            .and_then(|n| i32::try_from(n).ok())
+                            .ok_or("invalid tile")
+                    };
+                    let dir = text(a, "dir")
+                        .and_then(crate::game::Dir::parse)
+                        .ok_or("invalid direction")?;
+                    g.move_to_board(id, coord("row")?, coord("col")?, dir)?;
+                }
+                Some("hand") => {
+                    g.move_to_hand(id, to["idx"].as_u64().ok_or("invalid hand index")? as usize)?
+                }
+                _ => return Err("invalid destination".into()),
+            }
+        }
+        "equip" => g.equip(uid("itemUid")?, uid("targetUid")?)?,
+        "destroy" => {
+            if !g.destroy_item(uid("uid")?) {
+                return Err("unavailable item".into());
+            }
+        }
+        "command" => {
+            if a.get("effectId")
+                .is_some_and(|id| g.command_skill().and_then(|s| s.get("effectId")) != Some(id))
+                || num(a, "price").is_some_and(|n| n != g.command_cost())
+            {
+                return Err("stale command".into());
+            }
+            let empty = serde_json::json!({});
+            let requested = a.get("target").unwrap_or(&empty);
+            let target = g
+                .command_targets()
+                .into_iter()
+                .find(|t| &t.json() == requested)
+                .ok_or("unavailable command target")?;
+            if !g.use_command(target) {
+                return Err("unavailable command".into());
+            }
+        }
+        "prep" => {
+            g.finish_round_start();
+            g.enter_prep();
+        }
         "gain" => {
             let grants = list(a, "grants");
             let source = match text(a, "source") {

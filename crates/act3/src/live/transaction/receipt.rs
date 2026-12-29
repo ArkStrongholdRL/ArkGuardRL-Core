@@ -7,6 +7,16 @@ pub(super) fn uncertain(reason: &str, observe: &[&str]) -> Value {
     json!({"status":"partial","reason":reason,"observe":observe,"patch":{}})
 }
 
+fn append_slot(result: &mut Value, key: &str, value: Value) {
+    if !result[key].is_array() {
+        result[key] = json!([]);
+    }
+    let slots = result[key].as_array_mut().unwrap();
+    if !slots.contains(&value) {
+        slots.push(value);
+    }
+}
+
 pub(super) fn describe(
     g: &Game,
     before: Value,
@@ -24,7 +34,11 @@ pub(super) fn describe(
         .retain(|k, v| before[k] != *v);
     let mut observe = Vec::new();
     let mut reasons = Vec::new();
-    if g.live.unwrap().unknown_payout {
+    let live = g.live.unwrap();
+    if live.unknown_funds {
+        observe.push("funds");
+        reasons.push("random funds");
+    } else if live.unknown_payout {
         observe.push("funds");
         reasons.push("missing paid bond tiers");
     } else {
@@ -37,7 +51,7 @@ pub(super) fn describe(
     }
     patch["freeRefreshes"] = json!(g.shop.free_refreshes);
     // A skipped random draw may allocate an additional item identity.
-    if g.live.unwrap().unknown_items == 0 {
+    if live.unknown_items == 0 && live.unknown_chess == 0 {
         patch["uidBase"] = json!(g.uid_seq);
     }
     patch["merges"] = json!({"chess":g.stats.merges-merges.0,"item":g.stats.item_merges-merges.1});
@@ -88,48 +102,100 @@ pub(super) fn describe(
             patch.as_object_mut().unwrap().remove("board");
         }
     }
-    let unknown = g.live.unwrap().unknown_items;
+    if live.unknown_command {
+        observe.push("command");
+        reasons.push("random command");
+    }
+    if let Some(i) = live.unknown_slot {
+        result["shopSlots"] = json!([i]);
+        observe.push("slots");
+        reasons.push("random shop slot");
+    }
+    if live.unknown_chess > 0 {
+        reasons.push("random operator grant");
+        observe.push("hand");
+        result["randomChess"] = json!(live.unknown_chess);
+        let mut hand: Vec<_> = (0..g.hand.len())
+            .rev()
+            .filter(|&i| g.hand[i].is_none())
+            .take(live.unknown_chess)
+            .collect();
+        let overflow = hand.len() < live.unknown_chess;
+        let may_merge = |p: &crate::game::Piece| {
+            p.kind == crate::game::Kind::Chess
+                && (live.unknown_chess > 1 || g.completes_chess_merge(p.id))
+        };
+        hand.extend(
+            g.hand
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.as_ref().filter(|p| may_merge(p)).map(|_| i)),
+        );
+        result["handSlots"] = json!(hand);
+        let tiles: Vec<_> = g
+            .board
+            .v
+            .iter()
+            .filter(|(_, p)| may_merge(p))
+            .map(|(pos, _)| json!([pos.0, pos.1]))
+            .collect();
+        if !tiles.is_empty() {
+            observe.push("board");
+            result["boardSlots"] = json!(tiles);
+        }
+        if overflow {
+            observe.push("temp");
+        }
+    }
+    let unknown = live.unknown_items;
     if unknown > 0 {
+        result["randomItems"] = json!(unknown);
         observe.push("temp");
         reasons.push("random equipment");
-        // A draw may fuse with an existing item. Only narrow a single draw
-        // when no equipped, visible or overflow item can participate.
-        if unknown == 1
-            && g.temp.iter().all(Option::is_none)
-            && g.board
-                .v
-                .iter()
-                .map(|(_, p)| p)
-                .chain(g.hand.iter().flatten())
-                .all(|p| p.items.is_empty())
-        {
-            result["rackSlots"] = json!([TEMP_SIZE - 1]);
-        } else {
-            // A worn copy can be consumed outside the ambiguous merge tiles.
-            result.as_object_mut().unwrap().remove("boardSlots");
-            // A draw can consume loose or worn copies. The resulting merges
-            // can in turn allocate identities and enqueue commander rewards.
-            for area in ["hand", "board"] {
-                let worn = list(&before, area)
+        // The same input can land in a vacancy or fuse with a loose/worn
+        // copy. Only the affected cells are unread. Hidden overflow requires
+        // a complete rack observation.
+        let mut rack: Vec<_> = (0..TEMP_SIZE)
+            .rev()
+            .filter(|&i| g.temp[i].is_none())
+            .take(unknown)
+            .collect();
+        if rack.len() == unknown && g.temp.len() == TEMP_SIZE {
+            rack.extend(
+                g.temp
                     .iter()
-                    .chain(list(&patch, area))
-                    .any(|p| !list(p, "items").is_empty());
-                if (worn || patch.get(area).is_some()) && !observe.contains(&area) {
-                    observe.push(area);
+                    .enumerate()
+                    .filter_map(|(i, p)| p.as_ref().map(|_| i)),
+            );
+            result["rackSlots"] = json!(rack);
+        }
+        for (i, p) in g.hand.iter().enumerate() {
+            if p.as_ref().is_some_and(|p| !p.items.is_empty()) {
+                if !observe.contains(&"hand") {
+                    observe.push("hand");
                 }
+                append_slot(&mut result, "handSlots", json!(i));
             }
-            patch.as_object_mut().unwrap().retain(|k, _| {
-                matches!(
-                    k.as_str(),
-                    "soldSlot" | "takenSlot" | "funds" | "fundsDelta"
-                )
-            });
-            observe.extend(["rewardOffer", "freeRefreshes"]);
+        }
+        for (pos, p) in &g.board.v {
+            if !p.items.is_empty() {
+                if !observe.contains(&"board") {
+                    observe.push("board");
+                }
+                append_slot(&mut result, "boardSlots", json!([pos.0, pos.1]));
+            }
         }
     }
     if (!added.is_empty() || (op == "reward" && !retained)) && !observe.contains(&"rewardOffer") {
         observe.push("rewardOffer");
         reasons.push("observe next offer");
+    }
+    if live.unknown_items > 0 || live.unknown_chess > 0 {
+        for area in ["hand", "temp", "board"] {
+            if observe.contains(&area) {
+                patch.as_object_mut().unwrap().remove(area);
+            }
+        }
     }
     if !reasons.is_empty() {
         result["reason"] = json!(reasons.join(", "));
@@ -175,6 +241,7 @@ pub(super) fn random_draw(g: &Game, op: &str, a: &Value, session: bool, slot: us
         &["hand", "temp", "board", "funds", "shop"],
     );
     if session {
+        result["draw"] = json!(true);
         result["observe"] = json!([
             "hand",
             "temp",
@@ -238,6 +305,14 @@ pub(super) fn session_patch(
         if observe_slots.is_none() {
             patch["slots"] = Value::Array(shelf(g));
         }
+    }
+    for (key, source) in [("funds", own), ("level", shop), ("freeRefreshes", shop)] {
+        if !source[key].is_number() {
+            patch.as_object_mut().unwrap().remove(key);
+        }
+    }
+    if !shop["slots"].is_array() {
+        patch.as_object_mut().unwrap().remove("slots");
     }
     if patch.get("stats").is_some() {
         if let Some(effect) = g

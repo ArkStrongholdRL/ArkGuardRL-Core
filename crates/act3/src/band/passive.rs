@@ -4,7 +4,7 @@ use super::action::chess_slots;
 use super::registry::{passive, Passive};
 use super::{buffs, st, Params, DISCOUNTS};
 use crate::ev::{Ev, Hook};
-use crate::game::{Game, Kind};
+use crate::game::{Draw, Game, Kind};
 use crate::jsv;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -209,6 +209,7 @@ impl<'d> Game<'d> {
             }
             Passive::GrantItem => {
                 if hook == Hook::PrepStart && self.round == p.int("round", -1) {
+                    if self.defer_draw(Draw::Items(1)) { return; }
                     if let Some(id) = self.roll_item_id(None, Some(level), level, level, &[]) {
                         self.grant_item(id, true, "command");
                     }
@@ -335,6 +336,7 @@ impl<'d> Game<'d> {
             return;
         }
         let Some(bi) = p.bond(self) else { return };
+        if self.defer_draw(Draw::Chess(p.count(1) as usize)) { return; }
         let any_tier = !self.d.regulation_layers();
         for _ in 0..p.count(1) {
             if let Some(id) = roll_bond(self, bi, any_tier) {
@@ -402,10 +404,7 @@ impl<'d> Game<'d> {
         let bought = self.inc_counter(&format!("command:buy:{effect}"), 1.0);
         let every = p.num("count", 0.0);
         if every > 0.0 && bought % every == 0.0 {
-            if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-                view.unknown_items += p.int("count2", 0).max(0) as usize;
-                return;
-            }
+            if self.defer_draw(Draw::Items(p.int("count2", 0).max(0) as usize)) { return; }
             for _ in 0..p.int("count2", 0) {
                 if let Some(id) = self.roll_item_id(None, None, level, level, &[]) {
                     self.grant_item(id, true, "command");
@@ -452,10 +451,7 @@ impl<'d> Game<'d> {
             return;
         }
         let Some(bi) = p.bond(self) else { return };
-        if let Some(view) = self.live.as_mut().filter(|v| v.projecting) {
-            view.unknown_chess = true;
-            return;
-        }
+        if self.defer_draw(Draw::Chess(1)) { return; }
         if let Some(id) = roll_bond(self, bi, false) {
             if self.grant_chess(id, false, true, "band").is_some() {
                 bump(self, CHIAVE);

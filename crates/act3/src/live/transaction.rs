@@ -8,7 +8,7 @@ mod output;
 mod receipt;
 
 pub(super) use input::import;
-pub(super) use output::export;
+pub(super) use output::{command, export};
 use receipt::uncertain;
 
 pub(super) const VERSION: &str = "act3autochess@V3_1_2";
@@ -50,7 +50,8 @@ pub(super) fn run<'d>(
     let op = text(a, "op").ok_or("missing op")?;
     let shop_action = session && matches!(op, "refresh" | "freeze" | "upgrade");
     let gain = session && op == "gain";
-    let (id, price, slot) = if shop_action || gain {
+    let direct = session && matches!(op, "move" | "equip" | "destroy" | "command" | "prep");
+    let (id, price, slot) = if shop_action || gain || direct {
         ("", 0, 0)
     } else {
         let id = text(a, "id").ok_or("missing target id")?;
@@ -66,16 +67,18 @@ pub(super) fn run<'d>(
     {
         return Err("unsupported mode or data version".into());
     }
-    if !shop_action && !gain && !matches!(op, "buy" | "sell" | "reward") {
+    if !direct && !shop_action && !gain && !matches!(op, "buy" | "sell" | "reward") {
         return Err("unsupported action".into());
     }
     if !int(&state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
-        || !int(shop, "level").is_some_and(|l| (1..=sh.d.max_shop_level()).contains(&l))
-        || !int(own, "funds").is_some_and(|n| n >= 0)
-        || !int(shop, "freeRefreshes").is_some_and(|n| n >= 0)
-        || list(own, "hand").len() != HAND_SIZE
-        || list(own, "temp").len() < TEMP_SIZE
-        || !own["board"].is_array()
+        || int(shop, "level").is_some_and(|l| !(1..=sh.d.max_shop_level()).contains(&l))
+        || !session
+            && (int(shop, "level").is_none()
+                || !int(own, "funds").is_some_and(|n| n >= 0)
+                || !int(shop, "freeRefreshes").is_some_and(|n| n >= 0)
+                || list(own, "hand").len() != HAND_SIZE
+                || list(own, "temp").len() < TEMP_SIZE
+                || !own["board"].is_array())
     {
         return unavailable(uncertain(
             "incomplete seat",
@@ -83,12 +86,12 @@ pub(super) fn run<'d>(
         ));
     }
     let reward = &shop["rewardOffer"];
-    if shop_action && (reward.is_object() || flag(shop, "rewardPending")) {
+    if (shop_action || op == "command") && (reward.is_object() || flag(shop, "rewardPending")) {
         return Err("outstanding reward".into());
     }
     let target = if gain {
         list(a, "grants").first().ok_or("empty observed grant")?
-    } else if shop_action {
+    } else if shop_action || direct {
         &Value::Null
     } else {
         let row = if op == "sell" {
@@ -118,16 +121,17 @@ pub(super) fn run<'d>(
         }
         target
     };
-    if ["hand", "temp", "board"]
-        .iter()
-        .flat_map(|k| list(own, k))
-        .any(|p| {
-            !p.is_null()
-                && (!p["uid"]
-                    .as_u64()
-                    .is_some_and(|n| (1..=1_000_000_000).contains(&n))
-                    || (!shop_action && list(p, "items").len() != list(p, "itemUids").len()))
-        })
+    if !session
+        && ["hand", "temp", "board"]
+            .iter()
+            .flat_map(|k| list(own, k))
+            .any(|p| {
+                !p.is_null()
+                    && (!p["uid"]
+                        .as_u64()
+                        .is_some_and(|n| (1..=1_000_000_000).contains(&n))
+                        || (!shop_action && list(p, "items").len() != list(p, "itemUids").len()))
+            })
     {
         return unavailable(uncertain(
             "missing piece or equipment identity",
@@ -207,7 +211,7 @@ pub(super) fn run<'d>(
     if gain {
         g.funds = funds;
     }
-    if g.live.unwrap().unknown_chess {
+    if !session && g.live.unwrap().unknown_chess > 0 {
         return unavailable(receipt::unknown_chess(g, op, a, shop));
     }
     if streams(g) != rng {
@@ -258,12 +262,20 @@ pub(super) fn run<'d>(
             && g.shop.slots[expected_shop.len() - 1].is_none();
         let observe_slots = match op {
             "refresh" => Some("refresh draw"),
+            _ if g.live.unwrap().unknown_shop => Some("random shelf"),
             "upgrade" if expanded && !mapped => Some("unknown shop layout"),
             _ => None,
         };
         if shop_action && observe_slots.is_none() && mapped {
             // The live seat and subsequent requests use device order.
             g.shop.slots.rotate_right(1);
+        }
+        if g.live.unwrap().unknown_shop {
+            g.shop.slots.fill(None);
+        } else if let Some(slot) = g.live.unwrap().unknown_slot {
+            if let Some(card) = g.shop.slots.get_mut(slot) {
+                *card = None;
+            }
         }
         receipt::session_patch(
             g,

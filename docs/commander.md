@@ -140,11 +140,24 @@ checkpoint = session.save()
 session = engine.restore_session(checkpoint)
 ```
 
-- 仅在第一回合首个动作前使用 `opening=True`。中途接管传已知的 `stats`、`self.uidBase` 和装备身份。动作序号和观测帧号独立递增。只有 `applied=True` 才消耗动作序号。该标志只说明引擎接受了输入。
-- `buy`、`sell`、`reward` 沿用单笔格式。道具招募传 `sourceItemUid`，效果明确消耗目标时再传 `consumeUid`。支持 `refresh`、`freeze`、`upgrade` 和已观测的 `gain`。赠送传 `source`（prep 或 choice）和 `grants` 数组。
-- 以 `view()` 为准，不重复叠加 patch。随机结果和未读槽位见 `needs`。观察后传入实际读数，省略未读字段。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。空格传 None，已知 UID 和装备 UID 随实体传入。
-- 只修正余额会保留已推演的持仓和计数。需要一起纠正时在同一帧传入相应行及 `stats`。新回合传 `match.round`，确认处于紧邻回合开始时传 `round_start=True`。布阵通过 `sync_layout` 同步。
-- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 3 存档。旧版本需要从观测重新接管。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
+- 仅在第一回合首个动作前使用 `opening=True`。中途接管传已知的持仓、装备身份和 `stats`。动作序号和观测帧号独立递增，只有 `applied=True` 才消耗动作序号。它表示引擎接受了输入，实机结果以观测为准。
+- 策略使用 `view()` 或 `inputs()`。同一动作中已知变化立即生效，`needs` 用路径和原因标出需要补读的部分。刷新已经扣费时，等观测到货架再买。装备待识别不影响已知费用的刷新。
+- `observe` 只传本帧读到的值。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。省略表示没读，`None` 表示空，`{"occupied": True}` 表示占用但身份未知。会话分配新 UID，局部补读无需另传 `uidBase`。
+- 正常进入紧邻的下一回合时传 `match.round` 和 `round_start=True`，返回的 `prep` 描述本轮效果。同帧实测值优先。中途接管不传该标志。只读到合成或补位结果时直接 `observe`，不再发 `gain`。
+- 只修正余额会保留计数。已知计数用 `stats` 覆盖，无法确认的用 `stats={"buys": None, "spent": None, "gold": None}` 等显式置为未知。Core 不根据余额差推断历史。
+- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 3 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
+
+布阵计划本身不改变实局。调用方按实际执行顺序逐步 `issue`，中断后只保留已提交的步骤。
+
+| `op` | 动作参数 |
+| --- | --- |
+| `buy`、`sell`、`reward` | 沿用单笔格式，奖励使用物理槽位。换组经实际观测确认再传入新的 `rewardOffer`。道具尚未消耗时可传 `sourceItemUid`，明确消耗目标时传 `consumeUid`。 |
+| `refresh`、`freeze`、`upgrade` | 刷新、冻结和升级由引擎处理。 |
+| `gain` | 只在看到原始赠品时提交一次，传 `source`（prep 或 choice）和 `grants`。 |
+| `move` | `uid` 和 `to={"area":"board","row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","idx":4}`。 |
+| `equip`、`destroy` | 穿戴、替换、使用消耗品传 `itemUid` 与 `targetUid`。销毁传 `uid`。 |
+| `command` | 从 `view()["command"]` 读取 `currentCost`、`usable`、`reason` 和 `targets`。传选中的 `target`，可带 `effectId` 和 `price`。 |
+
 - 旧 Harness 读取的 `pending` 和 `pendingAreas` 始终为空，`confirm` 不再改变状态。已移除 `missed`、`confirm_through` 和 `settled_seq`。调用方直接提交观测，不再等待冲突或回滚报告。
 
 设置 `ACT3_LIVE_DATA` 指向 Harness 的 `assets/static` 或 Core 数据包，单独运行 `python tests/test_live_session.py` 和 `python tools/live_replay.py "$ACT3_LIVE_DATA" game*/decisions.jsonl`。回放按日志中的状态纠正，未标版本的日志单列在 `unversioned`。历史快照可能含缓存值，不能用作独立实机准确率。

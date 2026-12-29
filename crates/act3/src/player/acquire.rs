@@ -125,6 +125,11 @@ impl<'d> Game<'d> {
         if matches!(self.find(uid), Some(Loc::Board(_))) { self.grant_tokens_for(uid); }
         true
     }
+    pub(crate) fn defer_offer(&mut self, source: &str, tier: Option<i64>, picks: Option<i64>) -> bool {
+        if !self.live.is_some_and(|v| v.projecting) { return false; }
+        self.push_reward_offer(source, tier, None, None, picks);
+        true
+    }
     /// pushRewardOffer(source, { tier, ids, label, picks })
     /// pushRewardOffer (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
     pub fn push_reward_offer(&mut self, source: &str, tier: Option<i64>, ids: Option<Vec<CId>>, label: Option<String>, picks: Option<i64>) -> bool { self.jsf_in(1, false); let r = self.push_reward_offer_js(source, tier, ids, label, picks); self.jsf_out(1, false); r }

@@ -84,41 +84,95 @@ impl View {
         Ok(())
     }
 
-    pub(super) fn missing(&self, op: &str) -> Vec<String> {
+    pub(super) fn resolve_grant(&mut self, action: &Value, high: u64) {
+        let grants = list(action, "grants");
+        let (area, reason) = match grants.first().and_then(|v| text(v, "kind")) {
+            Some("item") => ("temp", "random equipment"),
+            Some("chess") => ("hand", "random operator grant"),
+            _ => return,
+        };
+        let prefix = format!("/self/{area}/");
+        if !self
+            .needs
+            .iter()
+            .any(|(p, r)| p.starts_with(&prefix) && r.contains(reason))
+        {
+            return;
+        }
+        // Reuse identity hints from the affected cells. A final observation
+        // removes its hint, so it is never replayed as a second grant.
+        let slots: Vec<_> = self
+            .needs
+            .iter()
+            .filter(|(p, why)| {
+                why.contains(reason) && AREAS.iter().any(|a| p.starts_with(&format!("/self/{a}/")))
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in slots {
+            if let Some(piece) = self.slot_hints.remove(&p) {
+                if p.starts_with("/self/board/") {
+                    if let Some(row) = self.state["self"]["board"].as_array_mut() {
+                        row.push(piece);
+                    }
+                } else if let Some(cell) = self.state.pointer_mut(&p) {
+                    *cell = piece;
+                }
+            }
+            self.needs.remove(&p);
+        }
+        self.needs.remove("/self/uidBase");
+        self.state["self"]["uidBase"] = json!(high);
+    }
+
+    pub(super) fn missing(&self, action: &Value) -> Vec<String> {
+        let op = text(action, "op").unwrap();
         let own = &self.state["self"];
         let shop = &own["shop"];
-        let mut missing = self
-            .needs
-            .keys()
-            .filter(|p| AREAS.iter().any(|a| p.starts_with(&format!("/self/{a}/"))))
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in ["level", "freeRefreshes", "funds"] {
-            if self
-                .state
-                .pointer(&path(key))
-                .and_then(Value::as_u64)
-                .is_none()
-            {
-                missing.push(path(key));
-            }
+        let mut missing = Vec::new();
+        let shop_only = matches!(op, "freeze" | "refresh" | "upgrade");
+        if matches!(op, "refresh" | "upgrade" | "buy" | "command") && !own["funds"].is_u64() {
+            missing.push(path("funds"));
         }
-        for area in AREAS {
-            let row = list(own, area);
-            if self.needs.contains_key(&path(area))
-                || !complete_row(area, &own[area])
-                || row.iter().any(|p| {
-                    !p.is_null()
-                        && (!p["uid"].is_u64()
-                            || (!matches!(op, "freeze" | "upgrade" | "refresh")
-                                && list(p, "items").len() != list(p, "itemUids").len()))
-                })
-            {
-                missing.push(path(area));
-            }
+        if op == "refresh" && !shop["freeRefreshes"].is_u64() {
+            missing.push(path("freeRefreshes"));
         }
-        if !own["uidBase"].is_u64() && !matches!(op, "freeze" | "refresh" | "upgrade") {
-            missing.push(path("uidBase"));
+        if !matches!(op, "freeze" | "move" | "destroy") && !shop["level"].is_u64() {
+            missing.push(path("level"));
+        }
+        if !shop_only {
+            for area in AREAS {
+                if area == "temp" && op == "move" {
+                    continue;
+                }
+                if !complete_row(area, &own[area]) {
+                    missing.push(path(area));
+                    continue;
+                }
+                let prefix = format!("/self/{area}/");
+                missing.extend(
+                    self.needs
+                        .keys()
+                        .filter(|p| p.starts_with(&prefix))
+                        .cloned(),
+                );
+                for (i, p) in list(own, area).iter().enumerate() {
+                    if p.is_null()
+                        || (p["uid"].is_u64()
+                            && list(p, "items").len() == list(p, "itemUids").len())
+                    {
+                        continue;
+                    }
+                    let key = if area == "board" {
+                        format!("{prefix}{},{}", p["row"], p["col"])
+                    } else {
+                        format!("{prefix}{i}")
+                    };
+                    if !missing.contains(&key) {
+                        missing.push(key);
+                    }
+                }
+            }
         }
         if op == "buy" && self.needs.contains_key("/self/tacticUpgrades") {
             missing.push(path("tacticUpgrades"));
@@ -129,8 +183,22 @@ impl View {
         if matches!(op, "freeze" | "upgrade") && !shop["frozen"].is_boolean() {
             missing.push(path("frozen"));
         }
-        if matches!(op, "buy" | "freeze" | "upgrade") && !shop["slots"].is_array() {
+        if (op == "buy" || action["target"]["slot"].is_u64()) && !shop["slots"].is_array() {
             missing.push(path("slots"));
+        }
+        if op == "command" && self.needs.contains_key("/self/command") {
+            missing.push(path("command"));
+        }
+        let slot = if op == "buy" {
+            &action["slot"]
+        } else {
+            &action["target"]["slot"]
+        };
+        if let Some(slot) = slot.as_u64() {
+            let key = format!("/self/shop/slots/{slot}");
+            if self.needs.contains_key(&key) {
+                missing.push(key);
+            }
         }
         if op == "reward" && !shop["rewardOffer"].is_object() {
             missing.push(path("rewardOffer"));
@@ -156,6 +224,7 @@ impl View {
         {
             m.remove(field);
         }
+        self.needs.retain(|k, _| !k.starts_with(&format!("{p}/")));
         self.needs.insert(p, reason.to_string());
     }
 
@@ -197,21 +266,36 @@ impl View {
                 }
                 self.state["self"]["shop"]["rewardPending"] = json!(true);
             }
+            let cells = match key {
+                "hand" => "handSlots",
+                "temp" => "rackSlots",
+                "slots" => "shopSlots",
+                _ => "",
+            };
+            if !cells.is_empty() && !list(result, cells).is_empty() {
+                for slot in list(result, cells) {
+                    let p = format!("{}/{slot}", path(key));
+                    if let Some(v) = self.state.pointer_mut(&p) {
+                        if v["uid"].is_u64() {
+                            self.slot_hints.insert(p.clone(), v.clone());
+                        }
+                        *v = Value::Null;
+                    }
+                    self.needs.insert(p, reason.into());
+                }
+                continue;
+            }
             if key == "board" && !list(result, "boardSlots").is_empty() {
                 for pos in list(result, "boardSlots") {
                     let (r, c) = (&pos[0], &pos[1]);
                     self.needs
                         .insert(format!("/self/board/{r},{c}"), reason.into());
                     if let Some(row) = self.state["self"]["board"].as_array_mut() {
-                        row.retain(|p| &p["row"] != r || &p["col"] != c);
+                        if let Some(i) = row.iter().position(|p| &p["row"] == r && &p["col"] == c) {
+                            self.slot_hints
+                                .insert(format!("/self/board/{r},{c}"), row.remove(i));
+                        }
                     }
-                }
-                continue;
-            }
-            if key == "temp" && !list(result, "rackSlots").is_empty() {
-                for slot in list(result, "rackSlots") {
-                    self.needs
-                        .insert(format!("/self/temp/{slot}"), reason.into());
                 }
                 continue;
             }

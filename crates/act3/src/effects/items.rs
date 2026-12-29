@@ -2,7 +2,7 @@
 use super::{context::bint, dispatch::MAX_DEPTH};
 use crate::data::{CId, IId};
 use crate::ev::{Ev, Hook};
-use crate::game::{Game, Kind, Piece};
+use crate::game::{Draw, Game, Kind, Piece};
 use crate::jsv;
 use serde_json::json;
 
@@ -68,8 +68,7 @@ impl Game<'_> {
                 "equip_destory_gain_random_coin" => {
                     let lo = bint(params.get("min"), 1.0);
                     let hi = lo.max(bint(params.get("max"), lo));
-                    let r = self.rng_meta.int(hi - lo + 1.0);
-                    self.add_funds(lo + r);
+                    if let Some(n) = self.draw_amount(lo, hi, Draw::Funds) { self.add_funds(n); }
                 }
                 "use_equip_bond_layer" => {
                     let n = bint(params.get("layer"), 3.0);
@@ -83,6 +82,7 @@ impl Game<'_> {
                     while k < n {
                         let idx: Vec<usize> = (0..self.shop.slots.len()).filter(|&i| !tried.contains(&i) && matches!(&self.shop.slots[i], Some(s) if s.kind == Kind::Chess && !s.sold)).collect();
                         if idx.is_empty() { break; }
+                        if self.defer_draw(Draw::Take((n as usize).min(idx.len()))) { break; }
                         let i = idx[self.rng_meta.pick_idx(idx.len()).unwrap()];
                         let id = self.shop.slots[i].as_ref().unwrap().id;
                         if self.grant_chess(id, false, true, "item:chess_item_2_02_e").is_some() { self.set_shop_slot(i, None); k += 1.0; }
@@ -105,6 +105,7 @@ impl Game<'_> {
                 "equip_destory_first_bond_char" => {
                     let n = 1f64.max(bint(params.get("count"), 1.0));
                     if let Some(&first) = self.meta_bonds_uid(target, None).first() {
+                        if self.defer_draw(Draw::Chess(n as usize)) { continue; }
                         let tid = self.piece(target).map(|p| p.id).unwrap_or(0);
                         let exempt = vec![self.d.base_chess(tid)];
                         // Try other operators first. An empty pool consumes no RNG (upstream 296bcc21).
@@ -134,6 +135,7 @@ impl Game<'_> {
                     let n = 1f64.max(bint(params.get("option_count"), 3.0));
                     let picks = 1f64.max(bint(params.get("select_count"), 1.0));
                     let first = match self.meta_bonds_uid(target, None).first() { Some(&f) => f, None => continue };
+                    if self.defer_offer("item", None, Some(picks as i64)) { continue; }
                     let mut list: Vec<CId> = vec![];
                     let mut k = 0.0;
                     while k < n {
@@ -147,6 +149,7 @@ impl Game<'_> {
                 "use_equip_spe_goods_equip" => {
                     let n = 1f64.max(bint(params.get("option_count"), 3.0));
                     let picks = 1f64.max(bint(params.get("select_count"), 1.0));
+                    if self.defer_offer("item", None, Some(picks as i64)) { continue; }
                     let mut list: Vec<IId> = vec![];
                     let mut k = 0.0;
                     while k < n {
@@ -167,6 +170,7 @@ impl Game<'_> {
                     let picks = 1f64.max(bint(params.get("choice_cnt"), 1.0));
                     let bonds = self.meta_bonds_uid(target, None);
                     self.destroy_piece(target);
+                    if self.defer_offer("item", Some(tier), Some(picks as i64)) { continue; }
                     let mut list: Vec<CId> = vec![];
                     let mut k = 0.0;
                     while k < n {
@@ -191,6 +195,7 @@ impl Game<'_> {
                     for v in self.board_views() { if v.kind == Kind::Chess && !self.d.ch(v.id).is_golden && self.d.base_chess(v.id) == base { owned += 1; } }
                     for p in self.hand.iter().chain(self.temp.iter()).flatten() { if p.kind == Kind::Chess && !self.d.ch(p.id).is_golden && self.d.base_chess(p.id) == base { owned += 1; } }
                     if owned >= 2 { self.grant_chess(base, false, false, "item:chess_item_5_03_e"); continue; }
+                    if self.defer_draw(Draw::Chess(1)) { continue; }
                     let tier = self.d.chess_tier(tid);
                     let d = self.d;
                     let f = move |c: CId| d.chess_tier(c) == tier;
@@ -208,9 +213,11 @@ impl Game<'_> {
                 }
                 "equip_destory_skill_pool" => {
                     let name = params.get("choice_event").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("skill_change_1").to_string();
+                    if self.defer_draw(Draw::Command) { continue; }
                     self.open_skill_change_draft(&name);
                 }
                 "equip_use_main_bond" => {
+                    if self.defer_draw(Draw::Shop) { continue; }
                     let first = self.meta_bonds_uid(target, None).first().copied();
                     let max_tier = self.shop.level;
                     let n = self.shop.slots.len();

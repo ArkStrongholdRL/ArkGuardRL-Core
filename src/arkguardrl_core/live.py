@@ -197,4 +197,5 @@ class LiveSession:
     def inputs(self, phase, **options):
         view = self.view()
         options.setdefault('stats', view['stats'])
+        options['needs'] = view['needs']
         return self._engine.inputs(view['state'], phase, **options)

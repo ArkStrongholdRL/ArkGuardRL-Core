@@ -50,6 +50,8 @@ impl<'d> Session<'d> {
             return Err("stale round".into());
         }
         let mut next = self.current.clone();
+        let mut high = self.high_water;
+        let mut prep = Value::Null;
         if round > old_round {
             next.stats
                 .as_object_mut()
@@ -60,6 +62,33 @@ impl<'d> Session<'d> {
                     next.stats[k] = json!(0);
                 }
                 next.stats["extra"] = json!({});
+                next.needs.retain(|p, _| {
+                    !ROUND_STATS
+                        .iter()
+                        .chain([&"extra"])
+                        .any(|k| p == &format!("/stats/{k}"))
+                });
+                next.state["match"]["round"] = json!(round);
+                self.validate(sh, &next)?;
+                let _guard = ViewGuard::new();
+                let mut candidate = self.game.clone();
+                if let Some(g) = &mut candidate {
+                    g.round = round;
+                    g.rc = Default::default();
+                }
+                let action = json!({"op":"prep"});
+                let missing = next.missing(&action);
+                if missing.is_empty() {
+                    (prep, next) = Self::advance(sh, &next, &mut candidate, &action)?;
+                    high = high.max(prep["allocatedThrough"].as_u64().unwrap_or(0));
+                    if let Some(patch) = prep["patch"].as_object_mut() {
+                        patch.retain(|k, _| {
+                            !matches!(k.as_str(), "funds" | "freeRefreshes" | "upgradePrice")
+                        });
+                    }
+                } else {
+                    prep = json!({"status":"partial","observe":missing,"reason":"incomplete prep input"});
+                }
             }
             for k in [
                 "funds",
@@ -72,8 +101,9 @@ impl<'d> Session<'d> {
             ] {
                 next.invalidate(k, "new round");
             }
-            next.state["self"]["shop"]["rewardQueue"] = json!([]);
-            next.state["self"]["shop"]["rewardPending"] = json!(false);
+            let rewards = list(&prep["patch"]["rewards"], "added");
+            next.state["self"]["shop"]["rewardQueue"] = json!(rewards);
+            next.state["self"]["shop"]["rewardPending"] = json!(!rewards.is_empty());
         }
         // A screen often omits identities of attached items and per-piece
         // counters. Only carry them over for the same observed entity.
@@ -106,7 +136,6 @@ impl<'d> Session<'d> {
                 }
             }
         }
-        let mut high = self.high_water;
         slots::resolve_frame(&next, &mut observed_state, &mut reads, &mut high)?;
         let overflow = list(&next.state["self"], "temp")
             .get(TEMP_SIZE..)
@@ -139,6 +168,13 @@ impl<'d> Session<'d> {
         merge(&mut next.state, &observed_state)?;
         if let Some(stats) = req.get("stats") {
             merge(&mut next.stats, stats)?;
+            for (key, value) in stats.as_object().unwrap() {
+                if value.is_null() {
+                    next.stats.as_object_mut().unwrap().remove(key);
+                    next.needs
+                        .insert(format!("/stats/{key}"), "counter unknown".into());
+                }
+            }
         }
         if !next.state["self"]["shop"].is_object() {
             return Err("invalid observed shop".into());
@@ -174,21 +210,6 @@ impl<'d> Session<'d> {
             next.reconcile_overflow(&overflow);
         }
         next.normalize(&mut high)?;
-        // A full identified roster closes a random grant. The session owns
-        // the allocator, including IDs of pieces that have since disappeared.
-        // A takeover without allocation history still requires an explicit base.
-        if !flag(req, "layout")
-            && next.needs.contains_key("/self/uidBase")
-            && AREAS
-                .iter()
-                .all(|&area| complete_row(area, &observed_state["self"][area]))
-            && AREAS
-                .iter()
-                .flat_map(|a| list(&next.state["self"], a))
-                .all(|p| list(p, "items").len() == list(p, "itemUids").len())
-        {
-            next.state["self"]["uidBase"] = json!(high);
-        }
         self.validate(sh, &next)?;
         next.needs.retain(|p, _| {
             if flag(req, "layout") {
@@ -201,12 +222,38 @@ impl<'d> Session<'d> {
             {
                 return !complete_row(area, &observed_state["self"][area]);
             }
+            if p.starts_with("/self/shop/slots/") {
+                return next.state.pointer(p).is_none_or(Value::is_null);
+            }
+            if let Some(key) = p.strip_prefix("/stats/") {
+                return next.stats.get(key).is_none();
+            }
             if p == "/stats" {
                 req.get("stats").is_none()
             } else {
                 next.state.pointer(p).is_none()
             }
         });
+        // Sparse final observations are sufficient once the last affected
+        // cell is identified. Never infer the allocator of a fresh takeover.
+        if !flag(req, "layout")
+            && next.needs.contains_key("/self/uidBase")
+            && AREAS.iter().all(|a| {
+                complete_row(a, &next.state["self"][a])
+                    && !next
+                        .needs
+                        .keys()
+                        .any(|p| p.starts_with(&format!("/self/{a}/")))
+                    && list(&next.state["self"], a).iter().all(|p| {
+                        p.is_null()
+                            || p["uid"].is_u64()
+                                && list(p, "items").len() == list(p, "itemUids").len()
+                    })
+            })
+        {
+            next.state["self"]["uidBase"] = json!(high);
+            next.needs.remove("/self/uidBase");
+        }
         next.slot_hints
             .retain(|key, _| next.needs.contains_key(key));
         // Simple screen updates keep the engine's hidden state. Rebind a
@@ -237,7 +284,11 @@ impl<'d> Session<'d> {
         self.current = next;
         self.high_water = high;
         self.frame = frame;
-        Ok(json!({"status":"observed","needs":self.current.needs}))
+        let mut response = json!({"status":"observed","needs":self.current.needs});
+        if !prep.is_null() {
+            response["prep"] = prep;
+        }
+        Ok(response)
     }
 }
 

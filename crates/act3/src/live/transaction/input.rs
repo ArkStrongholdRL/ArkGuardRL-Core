@@ -10,6 +10,9 @@ pub(super) fn restore_ids(g: &mut Game, own: &Value, shop_action: bool) -> Res<(
     let mut tiles = BTreeSet::new();
     for area in ["hand", "temp", "board"] {
         for v in list(own, area).iter().filter(|v| !v.is_null()) {
+            if shop_action && super::flag(v, "occupied") && text(v, "id").is_none() {
+                continue;
+            }
             let uid = |v: &Value| {
                 v.as_u64()
                     .filter(|n| (1..=1_000_000_000).contains(n))

@@ -3,9 +3,9 @@ mod checkpoint;
 mod observe;
 mod slots;
 mod view;
-use view::{complete_row, path};
 use super::*;
 use serde::{Deserialize, Serialize};
+use view::{complete_row, path};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct View {
@@ -122,10 +122,40 @@ impl<'d> Session<'d> {
                 }
                 Ok(save)
             }
-            Some("view") => Ok(
-                json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
-                "seq":self.seq,"frame":self.frame,"highWater":self.high_water}),
-            ),
+            Some("view") => {
+                let _guard = ViewGuard::new();
+                let mut view = json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
+                    "seq":self.seq,"frame":self.frame,"highWater":self.high_water});
+                let imported;
+                let game = if let Some(g) = &self.game {
+                    Some(g)
+                } else {
+                    imported = transaction::import(sh, &view).ok();
+                    imported.as_ref()
+                };
+                if let Some(g) = game.filter(|_| !self.current.needs.contains_key("/self/command"))
+                {
+                    if let Some(mut c) = transaction::command(g) {
+                        let blocked = flag(&view["state"]["self"]["shop"], "rewardPending")
+                            || view["state"]["self"]["shop"]["rewardOffer"].is_object();
+                        let reason = if blocked {
+                            Some("specialRecruit")
+                        } else {
+                            g.command_skill().and_then(|s| g.command_reason(s))
+                        };
+                        c["reason"] = json!(reason);
+                        c["usable"] = json!(!blocked && g.command_usable());
+                        c["targets"] = json!(g
+                            .command_targets()
+                            .iter()
+                            .filter(|_| !blocked)
+                            .map(|t| t.json())
+                            .collect::<Vec<_>>());
+                        view["command"] = c;
+                    }
+                }
+                Ok(view)
+            }
             Some("invest_repeat") => {
                 let layers = req["layers"].as_u64().ok_or("invalid investor layers")?;
                 let id = sh.d.bid("investShip").ok_or("missing investor bond")?;
@@ -155,31 +185,45 @@ impl<'d> Session<'d> {
         let op = text(a, "op").ok_or("missing op")?;
         if !matches!(
             op,
-            "buy" | "sell" | "reward" | "refresh" | "upgrade" | "freeze" | "gain"
+            "buy"
+                | "sell"
+                | "reward"
+                | "refresh"
+                | "upgrade"
+                | "freeze"
+                | "gain"
+                | "move"
+                | "equip"
+                | "destroy"
+                | "command"
         ) {
             return Err("unsupported action".into());
         }
-        let missing = self.current.missing(op);
+        let mut input = std::borrow::Cow::Borrowed(&self.current);
+        if op == "gain" {
+            input.to_mut().resolve_grant(a, self.high_water);
+        }
+        if !matches!(op, "freeze" | "upgrade" | "refresh")
+            && !input.state["self"]["uidBase"].is_u64()
+            && !input.needs.contains_key("/self/uidBase")
+        {
+            input.to_mut().state["self"]["uidBase"] = json!(self.high_water);
+        }
+        let missing = input.missing(a);
         if !missing.is_empty() {
             return Ok(
-                json!({"status":"partial","applied":false,"observe":missing,"reason":"missing input"}),
+                json!({"status":"partial","applied":false,"observe":missing,"needs":self.current.needs,"reason":"missing input"}),
             );
         }
         let _view = ViewGuard::new();
         let mut candidate = self.game.clone();
-        let (mut result, mut next) = match Self::advance(sh, &self.current, &mut candidate, a) {
+        let (mut result, mut next) = match Self::advance(sh, &input, &mut candidate, a) {
             Ok(r) => r,
             Err(reason) => return Ok(json!({"status":"rejected","applied":false,"reason":reason})),
         };
-        if result["patch"].as_object().is_none_or(|m| m.is_empty()) {
+        if result["patch"].as_object().is_none_or(|m| m.is_empty()) && result.get("draw").is_none()
+        {
             result["applied"] = json!(false);
-            return Ok(result);
-        }
-        if op == "gain" && text(a, "source") == Some("prep") && result["status"] != "exact" {
-            // A scheduled batch is optional. The reader can still resolve it
-            // normally, but must never apply half of it and then read it again.
-            result["applied"] = json!(false);
-            result["patch"] = json!({});
             return Ok(result);
         }
         if op == "gain" {
@@ -198,6 +242,7 @@ impl<'d> Session<'d> {
         self.game = candidate;
         self.current = next;
         self.seq = seq;
+        result["needs"] = json!(self.current.needs);
         result["applied"] = json!(true);
         result["seq"] = json!(seq);
         Ok(result)
@@ -215,14 +260,32 @@ impl<'d> Session<'d> {
             *game = Some(transaction::import(sh, &req)?);
         }
         let g = game.as_mut().unwrap();
+        if let Some(uid) = view.state["self"]["uidBase"].as_u64() {
+            g.uid_seq = g.uid_seq.max(uid as u32);
+        }
         let (result, observable) = transaction::run(sh, &req, Some(g))?;
         let mut next = view.clone();
-        if result["patch"].as_object().is_some_and(|m| !m.is_empty()) {
+        if result["patch"].as_object().is_some_and(|m| !m.is_empty()) || flag(&result, "draw") {
             if !observable {
                 // A drawn result cannot be trusted, including its side effects.
                 *game = None;
             } else {
                 transaction::export(g, &mut next.state, &mut next.stats, op);
+                // Unrelated actions must not reveal the pre-draw contents.
+                for key in ["hand", "temp", "board", "command"] {
+                    if result["patch"].get(key).is_none()
+                        && view
+                            .needs
+                            .keys()
+                            .any(|p| p == &path(key) || p.starts_with(&format!("/self/{key}/")))
+                    {
+                        if let Some(row) = view.state["self"].get(key) {
+                            next.state["self"][key] = row.clone();
+                        } else {
+                            next.state["self"].as_object_mut().unwrap().remove(key);
+                        }
+                    }
+                }
             }
             if op == "upgrade" {
                 next.remap_expanded_shelf(list(&view.state["self"]["shop"], "slots").len());

@@ -21,7 +21,7 @@ pub(super) fn kind_id(d: &Data, v: &Value) -> Res<(Kind, u16)> {
 }
 
 fn piece(d: &Data, v: &Value, item_uid: &mut u32) -> Res<Option<Piece>> {
-    if v.is_null() { return Ok(None); }
+    if v.is_null() || (flag(v, "occupied") && text(v, "id").is_none()) { return Ok(None); }
     let (kind, id) = kind_id(d, v)?;
     let blank = |uid: u32, kind: Kind, id: u16, bought_round: i64| Piece { uid, kind, id, items: vec![], count: None, owner_uid: None, pool_copies: 0,
         bought_round, meta: Default::default(), dir: None, defer_merge: false, pending_fusion: false, merged_into: None };

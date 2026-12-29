@@ -47,8 +47,13 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
         p => return Err(format!("unknown phase {p}")),
     };
     // ---- the candidates a player can carry out now, with where a moved piece goes
-    let tiles = tiles_of(own).unwrap_or_default();
-    let bench = g.hand.iter().position(|x| x.is_none());
+    let unread = |area: &str, cell: &str| req["needs"].get(format!("/self/{area}")).is_some()
+        || req["needs"].get(format!("/self/{area}/{cell}")).is_some();
+    let tiles: Vec<_> = tiles_of(own).unwrap_or_default().into_iter().filter(|(r,c)|
+        !unread("board", &format!("{r},{c}")) && !list(own,"board").iter().any(|p|
+            flag(p,"occupied") && int(p,"row") == Some(*r as i64) && int(p,"col") == Some(*c as i64))).collect();
+    let known_free = |area: &str, i: usize| !unread(area, &i.to_string()) && own[area][i].is_null();
+    let bench = g.hand.iter().enumerate().position(|(i,x)| x.is_none() && known_free("hand",i));
     let level = own.get("shop").and_then(|s| num(s, "upgradePrice")).is_some();
     let mut acts = vec![];
     cands.retain(|c| {
@@ -57,7 +62,7 @@ pub fn decision(sh: &Shared, req: &Value) -> Res<Decision> {
         let ok = match c.act {
             Act::Link(..) | Act::SkipOffer | Act::Command(_) | Act::Destroy(_) => false,
             // the game wants a free slot even when the copy would merge at once
-            Act::Buy(i) => g.shop.slots[i].as_ref().is_some_and(|s| s.base_price.is_finite() && g.hand_slot(s.kind).is_some() && (s.kind != Kind::Item || !excluded(&g.d.it(s.id).id))),
+            Act::Buy(i) => g.shop.slots[i].as_ref().is_some_and(|s| s.base_price.is_finite() && g.hand_slot(s.kind).is_some_and(|i| known_free(if s.kind == Kind::Item { "temp" } else { "hand" },i)) && (s.kind != Kind::Item || !excluded(&g.d.it(s.id).id))),
             Act::Offer(i) => { let s = &g.offers[0].slots[i]; s.kind != Kind::Item || !excluded(&g.d.it(s.id).id) }
             Act::Equip(i, _) => item_ok(&g, i),
             Act::Level => level,
