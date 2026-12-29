@@ -192,7 +192,7 @@ fn bounties(v: &Value) -> Vec<Bounty> {
 /// nothing fits.
 pub fn preview(sh: &Shared, req: &Value) -> Res<Value> {
     let d = &sh.d;
-    let round = int(req, "round").ok_or("round")?;
+    let round = int(req, "round").filter(|&r| d.supports_round(r)).ok_or("round")?;
     let boss = (round == d.boss_round() || Some(round) == d.hidden_round()).then(|| text(req, "bossId").unwrap_or(""));
     let bounties = bounties(req);
     let seen = Seen { boss, kinds: seen_kinds(list(req, "kinds")), bounties: &bounties };
@@ -273,7 +273,7 @@ fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, bool)> {
     g.live = Some(LiveView { right_half: text(own, "deployField") == Some("bossRight"),
         enemy_scale: scale(0), enemy_attack: scale(2), ..Default::default() });
     // ---- match
-    g.round = int(m, "round").ok_or("match.round")?;
+    g.round = int(m, "round").filter(|&r| d.supports_round(r)).ok_or("match.round")?;
     g.phase = Phase::Prep;
     g.stage_id = text(m, "stageId").map(|s| s.to_string());
     if let Some(b) = text(m, "bossId") { g.boss_id = Some(b.into()); }

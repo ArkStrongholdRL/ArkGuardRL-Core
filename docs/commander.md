@@ -106,6 +106,8 @@ AFTER=/path/to/candidate/bin/python
 
 ## 实战单笔交易
 
+实战入口统一用 `Data::supports_round` 判断回合。模式表的 `lastRound` 只表示常规末回合，另有 `hiddenRound` 的模式也接受该回合。例如常规第 14 回合后可以进入隐藏第 15 回合。是否实际触发隐藏首领由对局状态决定。
+
 `LiveEngine.transaction(state, action, version="act3autochess@V3_1_2", stats=stats)` 使用引擎加载的模式规则。若提供 `state.config.modeId`，它必须与引擎模式一致。每次从独立的 ScreenState 推演一次已选动作，不执行设备输入，也不修改调用方的状态。交易只检查当前指挥官身份和交易前后生效的效果。后续未解锁的技能和需要手动施放的「保护」技能不阻断普通交易，未知被动效果返回 `partial`。整局模拟仍校验完整技能链。
 
 - `state.match` 提供回合、关卡和禁用盟约等信息。`self` 提供余额、指挥官、手牌 10 格、装备栏 5 格及溢出队列、棋盘和商店。商店需要等级和 `freeRefreshes`。每件装备在持有者的 `itemUids` 中与 `items` 一一对应。`self.uidBase` 是已经分配过的最大 UID，包括已经离场的实体。

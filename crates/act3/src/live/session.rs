@@ -364,7 +364,7 @@ impl Session {
     fn validate(&self, sh: &Shared, v: &View) -> Res<()> {
         if text(&v.state["config"], "modeId").is_some_and(|m| m != self.mode)
             || !int(&v.state["match"], "round")
-                .is_some_and(|n| (1..=sh.d.last_round()).contains(&n))
+                .is_some_and(|r| sh.d.supports_round(r))
         {
             return Err("invalid mode or round".into());
         }

@@ -372,7 +372,7 @@ pub(super) fn simulate(sh: &Shared, req: &Value, session: bool) -> Res<Value> {
     if !shop_action && !gain && !matches!(op, "buy" | "sell" | "reward") {
         return Err("unsupported action".into());
     }
-    if !int(&state["match"], "round").is_some_and(|r| (1..=sh.d.last_round()).contains(&r))
+    if !int(&state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
         || !int(shop, "level").is_some_and(|l| (1..=sh.d.max_shop_level()).contains(&l))
         || !int(own, "funds").is_some_and(|n| n >= 0)
         || !int(shop, "freeRefreshes").is_some_and(|n| n >= 0)
