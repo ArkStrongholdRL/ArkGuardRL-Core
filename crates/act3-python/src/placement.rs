@@ -10,6 +10,7 @@ use stronghold_rs::env::Cfg;
 #[cfg(feature = "native-placement")]
 use stronghold_rs::gen::{GenRs, ScorerRs};
 use stronghold_rs::placement::{recorded_plans, PlacementProvider, Proposal, Request};
+use stronghold_rs::rehearsal::Budget;
 use stronghold_rs::teach::{self, plan_out, Generator, Plan};
 #[cfg(feature = "native-placement")]
 use stronghold_rs::teach::GenCfg;
@@ -47,10 +48,25 @@ impl Act3Formation {
 }
 
 #[cfg(feature = "native-placement")]
+impl Act3Formation {
+    /// A live seat's layout and the runners-up, as `live::layout` reads them.
+    pub(super) fn respond(&self, state: &Value) -> Result<Value, String> {
+        let want = stronghold_rs::version::version();
+        if self.model.version != want {
+            return Err(format!("formation weights are for {}, this engine runs {want}", self.model.version));
+        }
+        let mut r = self.model.respond(&json!({ "state": state, "mode": "b", "alternatives": true }))?;
+        Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"], "fallback": r["fallback"].take(),
+                   "source": r["src"].take(), "alternatives": r["alternatives"].take() }))
+    }
+}
+
+#[cfg(feature = "native-placement")]
 pub(super) struct Models {
     leader: Arc<GenRs>,
     normal: Arc<GenRs>,
     scorer: Option<Arc<ScorerRs>>,
+    rehearsal: Option<Budget>,
 }
 
 #[cfg(feature = "native-placement")]
@@ -61,6 +77,7 @@ impl Models {
         leader: &str,
         normal: Option<&str>,
         scorer: Option<&str>,
+        rehearsal: Option<Budget>,
     ) -> Result<Self, String> {
         let generator = |path: &str| {
             registered.values().flat_map(|m| [&m.leader, &m.normal])
@@ -77,7 +94,7 @@ impl Models {
                 .find(|m| m.path == path).cloned()
                 .map_or_else(|| ScorerRs::load(path).map(Arc::new), Ok)
         }).transpose()?;
-        Ok(Self { leader, normal, scorer })
+        Ok(Self { leader, normal, scorer, rehearsal })
     }
 }
 
@@ -119,6 +136,14 @@ impl PlacementProvider for Driver<'_> {
         }
     }
 
+    fn rehearsal(&self, _boss: bool) -> Option<Budget> {
+        match &self.job.policy {
+            #[cfg(feature = "native-placement")]
+            Policy::Native(models) => models.rehearsal,
+            _ => None,
+        }
+    }
+
     fn keep_current(&self, boss: bool) -> bool {
         match &self.job.policy {
             Policy::Builtin => true,
@@ -142,7 +167,9 @@ impl PlacementProvider for Driver<'_> {
                 } else {
                     (models.normal.as_ref(), models.scorer.as_deref())
                 };
-                Generator::native(&cfg, model, scorer).propose(request)
+                let mut generator = Generator::native(&cfg, model, scorer);
+                generator.alternatives = models.rehearsal.is_some();
+                generator.propose(request)
             }
             Policy::Recorded(plans) => {
                 let plan = plans.get(&request.round)

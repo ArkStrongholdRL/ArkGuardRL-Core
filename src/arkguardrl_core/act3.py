@@ -94,10 +94,13 @@ class Act3Env:
             return {'placement': request}, None
         return (None, json.loads(done[0][1])) if done else (batch, None)
 
-    def register_placement(self, name, leader, normal=None, scorer=None):
-        """Load weights once. Pass the registered name to reset(placement=...)."""
+    def register_placement(self, name, leader, normal=None, scorer=None, rehearse=None):
+        """Load weights once. Pass the registered name to reset(placement=...).
+
+        rehearse=(candidates, battles): fight the candidate layouts before each choice.
+        """
         self.pool.register_placement(name, str(leader), str(normal) if normal else None,
-                                     str(scorer) if scorer else None)
+                                     str(scorer) if scorer else None, rehearse)
 
     def reset(self, seed, band='band_bonus', core=None, start=None, *, placement=None, layouts=None):
         """Choose builtin, external, recorded, a registered name, or the default V2 model."""

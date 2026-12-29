@@ -60,9 +60,17 @@ class Placement:
         self._placement = _act3.Act3Placement(vocabulary, decode)
 
 
+class Formation:
+    """A direct layout bundle for `LiveEngine.layout` and `evaluate`, run inside the engine without the GIL."""
+
+    def __init__(self, path):
+        from . import _act3
+        self._placement = _act3.Act3Formation(str(path))
+
+
 class LiveEngine:
     """The engine's answers to a state. It runs no network: `inputs` gives what a decision net reads, and `layout` and
-    `evaluate` take a `Placement`.
+    `evaluate` take a `Placement` or a `Formation`.
 
     `mode`: the match's mode, `mode_single_*` or `mode_multi_*`. Engines of one mode share its data. A call that cannot be
     answered raises RuntimeError.
@@ -109,6 +117,9 @@ class LiveEngine:
         Without a legal layout `plan` is the board as it stands and `fallback` says why. With `fill` the board is
         completed first: benched operators take the free places, `equips` lists the [item uid, operator uid] pairs of the
         passive equipment, and `summons` the summons to field after the plan, [id, owner uid, "row,col", facing].
+
+        rehearse=(candidates, battles) fights the layouts a `Formation` offers and keeps the best, over every wave that fits
+        the preview. seconds=S stops the comparison in time and keeps the best so far. `source` and `gain` tell the choice.
         """
         return self._ask('layout', dict(options, state=state, fill=fill), placement._placement)
 

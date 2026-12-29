@@ -63,11 +63,13 @@ pub struct Proposal {
     pub mode: Value,
     pub source: Value,
     pub fallback: Value,
+    /// Other layouts worth fighting, best first. Only read when the provider asks for a rehearsal.
+    pub alternatives: Vec<(String, Plan)>,
 }
 
 impl Proposal {
     pub fn new(plan: Plan, source: &str) -> Self {
-        Self { plan, source: json!(source), gain: Value::Null, mode: Value::Null, fallback: Value::Null }
+        Self { plan, source: json!(source), gain: Value::Null, mode: Value::Null, fallback: Value::Null, alternatives: vec![] }
     }
 }
 
@@ -78,6 +80,8 @@ pub trait PlacementProvider {
     /// Log the initial layout directly when this round needs no inference.
     fn keep_current(&self, _boss: bool) -> bool { false }
 
+    /// Fight the candidate layouts before committing one. None commits the proposal as it is.
+    fn rehearsal(&self, _boss: bool) -> Option<crate::rehearsal::Budget> { None }
 
     fn propose(&mut self, request: Request<'_>) -> Result<Proposal, String>;
 
@@ -132,7 +136,7 @@ fn validate_sources<'a>(board: &Board, stacks: impl Iterator<Item = &'a Piece>, 
 }
 
 // A plan may involve several swaps or splitting summon stacks. Never expose a partial move.
-fn apply(g: &mut Game, plan: &Plan) -> Result<(), String> {
+pub(crate) fn apply(g: &mut Game, plan: &Plan) -> Result<(), String> {
     validate_sources(&g.board, g.hand.iter().chain(&g.temp).flatten(), plan)?;
     let mut next = g.clone();
     if teach::summon_change(&next, plan) {
@@ -181,6 +185,13 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
             return Err(reason);
         }
     };
+    if let Some(budget) = provider.rehearsal(boss) {
+        let wave = if boss { teach::selected_boss_wave(g) } else { teach::normal_wave(g.d, &g.setup, g.round) };
+        let arena = crate::rehearsal::Arena::new(g, boss, vec![wave]);
+        // The game's own moves settle summons and reject anything it would not allow.
+        let settle = |seat: &mut Game, plan: &Plan| teach::sig_of(plan) == teach::sig_of(&start) || apply(seat, plan).is_ok();
+        crate::rehearsal::choose(g, &mut answer, &start, budget, &arena, &settle, None);
+    }
     let changed = teach::sig_of(&answer.plan) != teach::sig_of(&start);
     let mut applied = false;
     if changed {

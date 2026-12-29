@@ -66,6 +66,32 @@ plan = json.loads(policy.place(json.dumps(snapshot)))["plan"]
 
 `snapshot` 可以直接传入 `external` 返回的 `obs["placement"]`，也可以传入带 `summons` 的备战盘面。两处都提供召唤物时，优先使用 `state.summons`。返回的 `plan` 格式同上。`policy.version` 是权重对应的数据版本，独立调用时，仅当盘面带 `version` 才检查两者是否一致。目前只支持单人规程的 1–15 回合，14、15 回合须为 `boss=true`。权重不随仓库分发。
 
+### 预演选阵
+
+注册时传 `rehearse=(候选数, 场数)`，引擎会在提交前让候选阵各打几场模拟战，再用得分最高的一个。默认关闭。
+
+```python
+env.register_placement("rehearsed", "formation-v2.genrs", rehearse=(16, 6))
+obs, result = env.reset(1, placement="rehearsed")
+```
+
+- 候选依次为权重给出的阵型、引擎的初始阵型，以及直接布阵权重内部排在后面的阵型。不合法的候选直接跳过。
+- 每个候选先打 2 场，前 4 名（含权重给出的阵型）打满设定的场数。只有得分严格更高时才替换权重给出的阵型。
+- 普通回合按漏怪扣血、层数和击杀计分，首领回合按伤害占比和击杀时间计分。
+- 预演使用单独的种子，在盘面副本上进行，不改动对局的随机数和状态。结果可以照常用 `recorded` 回放。
+- 每回合多打约 46 场战斗，适合评测和实战。训练采样请用不带 `rehearse` 的注册名。
+
+实战接口由引擎完成预演，调用方只传盘面、权重和时间上限：
+
+```python
+from arkguardrl_core.live import Formation
+
+formation = Formation("formation-v2.genrs")
+answer = engine.layout(state, formation, fill=True, rehearse=(16, 6), seconds=5)
+```
+
+敌人预览对应多种波次时，各场依次轮换这些波次。到达 `seconds` 后返回当时最好的阵型。`source` 是选中的来源，`gain` 是得分提升。需要按真机数值预演时，另传 `enemyScale`。
+
 ### 多人布阵（Rust）
 
 启用 `legacy-tools` 后，`coop::run_coop_with_placement` 按座位接受四个 `CoopPlacement`。每席可以沿用旧配置（`Legacy`）、保留初始布阵（`Builtin`）、传入实现 `PlacementProvider` 的原生或外部策略（`Provider`），或用 `CoopPlacement::recorded` 导入该席的布阵记录。经济决策仍由多人策略提供。

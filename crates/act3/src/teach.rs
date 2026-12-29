@@ -1730,6 +1730,8 @@ pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
 
 pub struct Generator<'a> {
     cfg: &'a GenCfg,
+    /// Also return the layouts a direct bundle ranked below its choice.
+    pub alternatives: bool,
     #[cfg(feature = "native-placement")]
     backend: NativeGenerator<'a>,
 }
@@ -1745,20 +1747,20 @@ struct NativeGenerator<'a> {
 
 impl<'a> Generator<'a> {
     #[cfg(not(feature = "native-placement"))]
-    pub fn legacy(cfg: &'a GenCfg, _boss: bool) -> Self { Self { cfg } }
+    pub fn legacy(cfg: &'a GenCfg, _boss: bool) -> Self { Self { cfg, alternatives: false } }
 
     #[cfg(feature = "native-placement")]
     pub fn legacy(cfg: &'a GenCfg, boss: bool) -> Self {
         let model = legacy_model(boss);
         let scorer = if model.is_some_and(|m|m.is_formation()) || (boss && !scorer_leader()) { None } else { crate::gen::scorer() };
         let scoring_model = scorer.and_then(|_| crate::gen::rs_normal().or_else(crate::gen::rs));
-        Self { cfg, backend: NativeGenerator { model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() } }
+        Self { cfg, alternatives: false, backend: NativeGenerator { model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() } }
     }
 
     #[cfg(feature = "native-placement")]
     pub fn native(cfg: &'a GenCfg, model: &'a crate::gen::GenRs, scorer: Option<&'a crate::gen::ScorerRs>) -> Self {
         let scorer = if model.is_formation() { None } else { scorer };
-        Self { cfg, backend: NativeGenerator { model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 } }
+        Self { cfg, alternatives: false, backend: NativeGenerator { model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 } }
     }
 }
 
@@ -1770,6 +1772,7 @@ impl crate::placement::PlacementProvider for Generator<'_> {
         let mut body = json!({ "state": request.state, "seed": request.seed });
         if let Some(m) = &gc.mode { body["mode"] = json!(m); }
         if let Some(k) = gc.k { body["K"] = jn(k); }
+        if self.alternatives { body["alternatives"] = json!(true); }
         // ECON_GEN_SCORER=<bundle> (2026-12-13, placement plan; stronghold-rl serve_gen.py mode a with --a-leader greedy): at a
         // normal prep the scorer picks among the built-in layout, the generator's greedy and ECON_GEN_SCORER_K (16) of its samples —
         // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
@@ -1829,6 +1832,8 @@ impl crate::placement::PlacementProvider for Generator<'_> {
         }else{gain};
         Ok(crate::placement::Proposal {
             plan, gain, mode, source: src, fallback: truthy(r.get("fallback")).unwrap_or(Value::Null),
+            alternatives: r["alternatives"].as_array().into_iter().flatten()
+                .filter_map(|x| Some((x[0].as_str()?.to_owned(), crate::placement::parse_plan(&x[1]).ok()?))).collect(),
         })
     }
 }
@@ -1928,11 +1933,11 @@ fn gen_candidates(g: &mut Game, gc: &GenCfg, start: &Plan, state: &Value, seed: 
     Ok(cands)
 }
 
-fn leader_score(e: &Eval, ts: f64, lt: f64) -> f64 {
+pub(crate) fn leader_score(e: &Eval, ts: f64, lt: f64) -> f64 {
     e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64
 }
 
-fn normal_score(e: &Eval, w: f64) -> f64 {
+pub(crate) fn normal_score(e: &Eval, w: f64) -> f64 {
     e.res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + e.pos) + 0.001 * x[3]).sum::<f64>() / e.res.len().max(1) as f64
 }
 

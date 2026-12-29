@@ -268,6 +268,7 @@ impl Model {
         ctx: &Ctx<'_>,
         base: &[Value],
         training: Option<u64>,
+        runners: Option<&mut Vec<(&'static str, Vec<Value>)>>,
     ) -> Option<(&'static str, Vec<Value>, Option<Value>)> {
         let policy = self.policy.as_ref()?;
         if policy.nets.is_empty()
@@ -325,7 +326,18 @@ impl Model {
         if options.len() <= 1 {
             return None;
         }
-        let (chosen, mut trace) = policy.rank(g, rule, &field, &options, training)?;
+        let (chosen, scores, mut trace) = policy.rank(g, rule, &field, &options, training)?;
+        if let Some(out) = runners {
+            // Best score first, for a caller that compares them by battle.
+            let mut order: Vec<_> = (0..options.len()).filter(|&j| j != chosen).collect();
+            order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+            for j in order {
+                let plan = field.to_plan(base, &options[j].1);
+                if g.tab.plan_legal(s, &plan).is_none() {
+                    out.push((options[j].0, plan));
+                }
+            }
+        }
         if let Some(item) = &mut trace {
             item["state"] = s.clone();
             item["base"] = json!(base);
@@ -376,7 +388,7 @@ impl Policy {
         field: &Field,
         options: &[(&str, Vec<usize>)],
         training: Option<u64>,
-    ) -> Option<(usize, Option<Value>)> {
+    ) -> Option<(usize, Vec<f32>, Option<Value>)> {
         let constraints = rule.require_feasible || rule.penalty.iter().any(|&a| a != 0.);
         let violations: Vec<_> = if constraints {
             options.iter().map(|(_, p)| field.violations(p)).collect()
@@ -435,21 +447,15 @@ impl Policy {
             }
             (0..3).fold(v, |x, k| x - rule.penalty[k] * violations[j][k] as f32)
         };
-        let mut scores = if training.is_some() {
-            vec![adjust(0, rule.threshold)]
-        } else {
-            vec![]
-        };
         let mut best = (adjust(0, rule.threshold), 0);
+        let mut scores = vec![best.0];
         for (j, (s, q, change)) in sums.into_iter().enumerate().skip(1) {
             let mean = s / k;
             let v = adjust(
                 j,
                 mean - rule.caution * (q / k - mean * mean).max(0.).sqrt() + change,
             );
-            if training.is_some() {
-                scores.push(v);
-            }
+            scores.push(v);
             if v > best.0 {
                 best = (v, j);
             }
@@ -483,7 +489,7 @@ impl Policy {
             trace = Some(json!({"actions":actions,"choice":k,"prob":probability,"scores":scores}));
             best.1 = k;
         }
-        Some((best.1, trace))
+        Some((best.1, scores, trace))
     }
 }
 impl GenRs {
@@ -512,7 +518,7 @@ impl GenRs {
                 p,
             ));
         }
-        let (_, trace) = policy.rank(self, rule, &field, &options, Some(0))?;
+        let (_, _, trace) = policy.rank(self, rule, &field, &options, Some(0))?;
         Some(json!({"x":features,"prior":trace?["scores"]}))
     }
     /// Offline comparison with a fixed list of supplied operator placements.
@@ -539,7 +545,7 @@ impl GenRs {
             options.push((name, p));
             indices.push(i);
         }
-        let (best, _) = policy.rank(self, rule, &field, &options, None)?;
+        let (best, _, _) = policy.rank(self, rule, &field, &options, None)?;
         indices.get(best).copied()
     }
 }
