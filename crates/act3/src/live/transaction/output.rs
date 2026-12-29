@@ -121,7 +121,9 @@ pub(in crate::live) fn own(g: &Game) -> Value {
         "freeRefreshes":shop.free_refreshes,"refreshPrice":g.refresh_cost() as i64,
         "slots":slots,"rewardQueue":g.offers.iter().map(summary).collect::<Vec<_>>()});
     if let Some(o) = g.offers.first().filter(|o| !o.slots.is_empty()) {
-        let slots: Vec<_> = o.slots.iter().map(|s| card(g.d, s.kind, s.id, s.price, s.sold)).collect();
+        let slots: Vec<_> = o.slots.iter().map(|s| {
+            (!s.sold).then(|| card(g.d, s.kind, s.id, s.price, false))
+        }).collect();
         own["shop"]["rewardOffer"] = json!({"slots":slots,"picks":o.picks.unwrap_or(1),"taken":o.taken});
     }
     own

@@ -109,8 +109,11 @@ impl Session<'_> {
         if let Some(m) = delta.get_mut("match").and_then(Value::as_object_mut) {
             m.remove("round");
         }
+        let bans_changed = old != 0 && ["disabledBonds", "drawnDisabledBonds"].iter().any(|k| {
+            delta["match"].get(k).is_some_and(|v| v != &screen.context["match"][*k])
+        });
         merge(&mut screen.context, &delta)?;
-        if old != 0 && ["disabledBonds", "drawnDisabledBonds"].iter().any(|k| delta["match"].get(k).is_some()) {
+        if bans_changed {
             import::bans(g, &screen.context["match"])?;
             import::stock(g);
         }

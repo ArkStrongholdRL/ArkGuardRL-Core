@@ -38,14 +38,15 @@ class SessionTest(unittest.TestCase):
         tile = dict(row=9, col=3)
         for action in [
             dict(op='choice', card=dict(kind='tactic', id='allybuff_select_4')),
-            dict(op='buy', **{'from': dict(area='shop', slot=0)}),
-            dict(op='move', **{'from': dict(area='hand', slot=9)}, to=tile, dir='RIGHT'),
+            {'op': 'buy', 'from': dict(area='shop', slot=0)},
+            {'op': 'move', 'from': dict(area='hand', slot=9), 'to': tile, 'dir': 'RIGHT'},
             dict(op='buy', area='shop', slot=3),
-            dict(op='equip', **{'from': dict(area='temp', slot=4)}, target=tile),
-            dict(op='sell', **{'from': tile}),
+            {'op': 'equip', 'from': dict(area='temp', slot=4), 'target': tile},
+            {'op': 'sell', 'from': tile},
             dict(op='refresh', price=0),
         ]:
             checkpoint = json.loads(json.dumps(s.save()))
+            self.assertTrue({'hand', 'temp', 'board'}.isdisjoint(checkpoint['screen']['context']['self']))
             s = self.engine.restore_session(checkpoint)
             view = s.view()
             self.assertEqual(view['enemyScale'], self.engine.enemy_scale(view['state']['match']['round']))
@@ -57,6 +58,18 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.view()['state']['self']['temp'][4]['id'], ITEM)
         self.assertEqual(self.engine.enemy_scale(14), [12.28, 1.3, 2.14, 30])
         self.assertIsNone(self.engine.enemy_scale(16))
+
+    def test_policy_reads_game_after_restore(self):
+        from unittest.mock import patch
+        s = self.start()
+        s.issue(1, BUY)
+        s = self.engine.restore_session(json.loads(json.dumps(s.save())))
+        with patch.object(s, 'view', side_effect=AssertionError), patch.object(self.engine, 'inputs', side_effect=AssertionError):
+            _, actions = s.inputs('econ')
+        self.assertEqual([a['idx'] for a in actions if a['kind'] == 'buy'], [1, 2])
+        v = s.view()
+        uid = v['state']['self']['hand'][9]['uid']
+        self.assertTrue(s.issue(v['seq'] + 1, dict(op='sell', uid=uid))['applied'])
 
     def test_checkpoint_and_correction(self):
         s = self.start()
@@ -772,6 +785,7 @@ class SessionTest(unittest.TestCase):
         a = dict(CARD, price=0)
         b = dict(a, id='chess_char_1_02_a')
         show(1, [a, None])
+        self.assertIsNone(s.view()['state']['self']['shop']['rewardOffer']['slots'][1])
         take = dict(BUY, op='reward', price=0)
         self.assertTrue(s.issue(1, take)['applied'])
         s = self.engine.restore_session(s.save())

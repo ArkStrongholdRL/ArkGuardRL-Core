@@ -35,7 +35,9 @@ pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Val
         if matches!(op, "buy" | "reward") && field == "from" {
             continue;
         }
-        let pos = action.get(field).or_else(|| (field == "from" && op == "sell").then_some(action));
+        let pos = action.get(field).or_else(|| {
+            (field == "from" && (op == "sell" || area(action).is_some())).then_some(action)
+        });
         let Some(pos) = pos else {
             continue;
         };
@@ -57,7 +59,7 @@ pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Val
             Some("board") if pos.get("row").is_some() || pos.get("col").is_some() => {
                 ("board", list(own, "board").iter().position(|p| p["row"] == pos["row"] && p["col"] == pos["col"]))
             }
-            Some("board") if op == "sell" && pos["uid"].is_u64() => ("board", index(pos)),
+            Some("board") if op == "sell" => ("board", index(pos)),
             None if op == "sell" && pos["uid"].is_u64() => ["hand", "board"]
                 .into_iter()
                 .find_map(|k| list(own, k).iter().position(|p| p["uid"] == pos["uid"]).map(|i| (k, Some(i))))

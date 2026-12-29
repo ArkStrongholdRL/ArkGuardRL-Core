@@ -179,9 +179,6 @@ pub(super) fn run(
     if let Err(reason) = g.validate_trade_buffs() {
         return unavailable(uncertain(&reason, &["hand", "temp", "board", "shop", "funds"]));
     }
-    if gain {
-        g.funds = funds;
-    }
     if !session && g.live.unwrap().unknown_chess > 0 {
         return unavailable(receipt::unknown_chess(g, op, a, shop));
     }
