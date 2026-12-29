@@ -4,7 +4,8 @@
     python tools/episode_parity.py check before.json.gz --data DATA
 
 --leaders adds two fixed seed-137 matches from Final Assault through Hidden Core,
-keeping or rearranging the imported board. Check reuses the recorded cases and
+keeping or rearranging the imported board, plus a direct Hidden Core start.
+Check reuses the recorded cases and
 candidate indices, including for baselines recorded without --leaders.
 
 The default test policy is builtin. --placement default uses Core's normal
@@ -204,7 +205,7 @@ def play(env, case, expected, *, placements, baseline_placements, policy):
     if placements and not game.get('placements'):
         raise ValueError('missing placements')
     if case.get('leader'):
-        require([14, 15], [r['r'] for r in game['rounds']], 'leader rounds')
+        require(list(range(case['start']['round'], 16)), [r['r'] for r in game['rounds']], 'leader rounds')
         require(15, game['result']['round'], 'final round')
         require(True, game['result']['hid'], 'reached Hidden Core')
     strip_timing(game)
@@ -290,6 +291,8 @@ def leader_cases():
     for keep in (True, False):
         yield dict(seed=137, band='band_bonus', core='ursusShip',
                    start=dict(start, keep=keep), restore=False, leader=True)
+    yield dict(seed=137, band='band_bonus', core='ursusShip',
+               start=dict(start, round=15, hidden='boss_8'), restore=False, leader=True)
 
 
 def read_row(stream, label):
@@ -318,7 +321,7 @@ def main():
                         help='record only, use builtin (no model) or default (native model)')
     parser.add_argument('--model', help='record only, override the default model with NAME.genrs under DATA/models')
     parser.add_argument('--leaders', action='store_true',
-                        help='record only, append two fixed R14–15 cases with lineup and layout details')
+                        help='record only, append R14–15 matches and a direct R15 start with layout details')
     args = parser.parse_args()
     recording = args.mode == 'record'
     if recording and args.allow_data_change:
