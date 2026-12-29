@@ -8,6 +8,9 @@ struct View {
     state: Value,
     stats: Value,
     needs: std::collections::BTreeMap<String, String>,
+    // Identity hints survive split observations and checkpoints, never a location.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    identities: Vec<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +69,58 @@ fn merge(dst: &mut Value, src: &Value) -> Res<()> {
     Ok(())
 }
 
+fn complete_row(area: &str, row: &Value) -> bool {
+    row.as_array().is_some_and(|pieces| match area {
+        "hand" => pieces.len() == HAND_SIZE,
+        "temp" => pieces.len() >= TEMP_SIZE,
+        "board" => true,
+        _ => false,
+    })
+}
+
 impl View {
+    fn invalidate_layout(&mut self, areas: &BTreeSet<String>) {
+        // Read only the rollback baseline. A failed purchase may have allocated
+        // new items or changed the equipment of a surviving operator.
+        for &area in &AREAS {
+            if !areas.contains(area) {
+                continue;
+            }
+            for piece in list(&self.state["self"], area)
+                .iter()
+                .filter(|p| p["uid"].is_u64())
+            {
+                let mut identity = json!({});
+                for key in ["uid", "id", "items", "itemUids", "meta", "boughtRound"] {
+                    if let Some(value) = piece.get(key) {
+                        identity[key] = value.clone();
+                    }
+                }
+                self.identities.push(identity);
+            }
+            self.invalidate(area, "layout depended on rolled back input");
+        }
+    }
+
+    fn carry_identity(&self, piece: &mut Value) {
+        let Some(old) = AREAS
+            .iter()
+            .flat_map(|a| list(&self.state["self"], a))
+            .chain(&self.identities)
+            .find(|p| p["uid"] == piece["uid"] && p["id"] == piece["id"])
+        else {
+            return;
+        };
+        for key in ["meta", "boughtRound", "itemUids"] {
+            if piece.get(key).is_none()
+                && old.get(key).is_some()
+                && (key != "itemUids" || old["items"] == piece["items"])
+            {
+                piece[key] = old[key].clone();
+            }
+        }
+    }
+
     fn normalize(&mut self, high: &mut u64) -> Res<()> {
         if !self.state.is_object() {
             return Err("invalid live state".into());
@@ -132,9 +186,8 @@ impl View {
         }
         for area in AREAS {
             let row = list(own, area);
-            if !own[area].is_array()
-                || (area == "hand" && row.len() != HAND_SIZE)
-                || (area == "temp" && row.len() < TEMP_SIZE)
+            if self.needs.contains_key(&path(area))
+                || !complete_row(area, &own[area])
                 || row.iter().any(|p| {
                     !p.is_null()
                         && (!p["uid"].is_u64()
@@ -334,6 +387,7 @@ impl Session {
                     state,
                     stats,
                     needs: Default::default(),
+                    identities: Vec::new(),
                 },
                 pending: vec![],
             }
@@ -363,8 +417,7 @@ impl Session {
 
     fn validate(&self, sh: &Shared, v: &View) -> Res<()> {
         if text(&v.state["config"], "modeId").is_some_and(|m| m != self.mode)
-            || !int(&v.state["match"], "round")
-                .is_some_and(|r| sh.d.supports_round(r))
+            || !int(&v.state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
         {
             return Err("invalid mode or round".into());
         }
@@ -641,9 +694,7 @@ impl Session {
         let rollback = self.pending.get(rollback_from);
         let mut next = rollback.map_or(&self.current, |p| &p.before).clone();
         if let Some(p) = rollback {
-            for area in &p.layout_needs {
-                next.invalidate(area, "layout depended on rolled back input");
-            }
+            next.invalidate_layout(&p.layout_needs);
         }
         if round > old_round {
             next.stats
@@ -681,26 +732,22 @@ impl Session {
                 shop.remove("freeRefreshes");
             }
         }
-        for area in AREAS {
-            if let Some(row) = observed_state
-                .get_mut("self")
-                .and_then(|o| o.get_mut(area))
-                .and_then(Value::as_array_mut)
-            {
-                for piece in row.iter_mut().filter(|v| v["uid"].is_u64()) {
-                    if let Some(old) = AREAS
-                        .iter()
-                        .flat_map(|a| list(&next.state["self"], a))
-                        .find(|p| p["uid"] == piece["uid"] && p["id"] == piece["id"])
-                    {
-                        for k in ["meta", "boughtRound", "itemUids"] {
-                            if piece.get(k).is_none()
-                                && old.get(k).is_some()
-                                && (k != "itemUids" || old["items"] == piece["items"])
-                            {
-                                piece[k] = old[k].clone();
-                            }
-                        }
+        if let Some(own) = observed_state
+            .get_mut("self")
+            .and_then(Value::as_object_mut)
+        {
+            for area in AREAS {
+                // Layout is a cache, never evidence for an invalidated row.
+                if next.needs.contains_key(&path(area))
+                    && (flag(req, "layout")
+                        || !own.get(area).is_some_and(|r| complete_row(area, r)))
+                {
+                    own.remove(area);
+                    continue;
+                }
+                if let Some(row) = own.get_mut(area).and_then(Value::as_array_mut) {
+                    for piece in row.iter_mut().filter(|v| v["uid"].is_u64()) {
+                        next.carry_identity(piece);
                     }
                 }
             }
@@ -777,9 +824,9 @@ impl Session {
         // A takeover without allocation history still requires an explicit base.
         if !flag(req, "layout")
             && next.needs.contains_key("/self/uidBase")
-            && AREAS.iter().all(|area| delta["self"][area].is_array())
-            && list(&delta["self"], "hand").len() == HAND_SIZE
-            && list(&delta["self"], "temp").len() >= TEMP_SIZE
+            && AREAS
+                .iter()
+                .all(|&area| complete_row(area, &observed_state["self"][area]))
             && AREAS
                 .iter()
                 .flat_map(|a| list(&next.state["self"], a))
@@ -792,8 +839,11 @@ impl Session {
             if flag(req, "layout") {
                 return true;
             }
+            if let Some(area) = p.strip_prefix("/self/").filter(|a| AREAS.contains(a)) {
+                return !complete_row(area, &observed_state["self"][area]);
+            }
             if p.starts_with("/self/temp/") {
-                return req["state"]["self"].get("temp").is_none()
+                return !complete_row("temp", &observed_state["self"]["temp"])
                     && req["rack"].get(p.rsplit('/').next().unwrap()).is_none();
             }
             if p == "/stats" {
@@ -802,6 +852,9 @@ impl Session {
                 next.state.pointer(p).is_none()
             }
         });
+        if !AREAS.iter().any(|a| next.needs.contains_key(&path(a))) {
+            next.identities.clear();
+        }
         let removed: Vec<_> = self.pending[rejected_from..]
             .iter()
             .map(|p| p.seq)

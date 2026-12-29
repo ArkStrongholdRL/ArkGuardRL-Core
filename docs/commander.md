@@ -142,7 +142,7 @@ if result.get("applied"):
 - `partial` 可能已应用。只读取 `view()` 的当前值，禁止再叠加 patch。`needs` 用 JSON Pointer 标明不可依赖的字段或槽位。刷新后新商品待观察。单装备商店扩一格时按原卡屏幕坐标映射动作索引，保留未读格标记，`rewardQueue` 记录已推演出的奖励，`rewardOffer` 由实际展示补入。出现单格赠装时可用 `session.observe(frame, {"self": {"uidBase": high}}, rack={4: item})` 只补装备格和分配进度。推理前检查所需字段，未知区域不能按空格解释。
 - 帧号独立递增。传入 ScreenState 增量，省略未读字段，数组按整行替换。已知无后续奖励传 `rewardOffer=None`。仅在正常观察确认待处理批次时传 `confirm=True`。动作前可补入点击帧实际读到的字段，不能把缓存的模型输入整份写回。若看到冲突，会话撤回首个相关动作及后续预测，再合入实测值。奖励弹窗遮挡的付费槽位和冻结状态不参与校准。检查 `divergence` 和 `rolledBack`。只有最终帧时无法唯一反推出哪次点击失败，已知漏点可指定 `missed=seq`。撤回的序号和分配过的 UID 均不再发放。
 - 进入下一回合前需结清待确认动作。传 `{"match": {"round": n}, "self": ...}`，明确处于紧邻回合开始时加 `round_start=True` 重置回合计数。跨回合保留已确认的持仓、累计花费和技能计数。未传确认时，指定漏点及其后续动作列入 `rolledBack`，此前仍待确认的动作列入 `unconfirmed`，两组预测均撤回。结算收入、商店与外部部署结果通过观察更新。
-- `sync_layout` 同步已执行的布阵，不确认待处理交易。回滚时保留与交易无关的移动。若移动涉及交易改变的区域，按 `needs` 重读相关区域。
+- `sync_layout` 同步已执行的布阵，不确认待处理交易。回滚时保留与交易无关的移动。若移动涉及交易改变的区域，按 `needs` 重读相关区域。只有 `observe` 提交的实测整行才能解除该行的重读要求。回滚前已确认的装备 UID 仅在干员 UID、干员 ID 和装备列表均一致时沿用，不恢复原位置。
 - `save()` 返回可 JSON 序列化的 schema 1 存档，包含模式、数据版本、当前视图、序号、帧号、UID 上界和未确认动作的前态。仅恢复同模式、同版本、同 schema 的可信存档。每局独立保存，加载不重放输入。
 
 实战验证时将 `ACT3_LIVE_DATA` 指向 Harness 的 `assets/static`，单独运行 `python tests/test_live_session.py` 和 `python tools/live_replay.py "$ACT3_LIVE_DATA" game*/decisions.jsonl`。两者直接读取与 Harness 相同的 V3_1_2 游戏表和 AlphaArk 资源，也接受完整 Core 数据包。
