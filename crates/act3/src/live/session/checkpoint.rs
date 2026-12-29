@@ -33,6 +33,7 @@ fn read<T: serde::de::DeserializeOwned>(data: &Value, key: &str) -> Res<T> {
 economy!(
     live,
     shop,
+    offers,
     funds,
     lp,
     hand,

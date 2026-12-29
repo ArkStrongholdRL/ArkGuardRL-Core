@@ -131,6 +131,10 @@ class LiveEngine:
         """
         return self._ask('evaluate', dict(options, state=state, actions=list(actions)), placement._placement)
 
+    def enemy_scale(self, round):
+        """Solo HP, movement, ATK and attack speed bonus, or None outside the mode's rounds."""
+        return self._live.enemy_scale(round)
+
     def preview(self, round, kinds, boss=None, bounties=(), factions=(), partial=False):
         """The round's enemies in full, from the kinds a screen names.
 
@@ -157,7 +161,6 @@ class LiveSession:
     """A Rust-owned match on the existing LiveEngine. See docs/commander.md."""
 
     def __init__(self, engine, request):
-        self._engine = engine
         self._session = engine._live.session(json.dumps(request))
 
     def _request(self, method, **kwargs):
@@ -195,7 +198,5 @@ class LiveSession:
         return self._request('save')
 
     def inputs(self, phase, **options):
-        view = self.view()
-        options.setdefault('stats', view['stats'])
-        options['needs'] = view['needs']
-        return self._engine.inputs(view['state'], phase, **options)
+        arrays, actions = self._session.inputs(json.dumps(dict(options, phase=phase)))
+        return arrays, json.loads(actions)

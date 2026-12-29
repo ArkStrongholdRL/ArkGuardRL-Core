@@ -1,59 +1,63 @@
 //! Execute the validated operation through the same Game methods as training.
-use super::{flag, int, kind_id, list, num, offer_slots, text, Game, Kind, Offer, Res, TEMP_SIZE};
+use super::{flag, int, kind_id, list, num, text, Game, Kind, Res, TEMP_SIZE};
 use serde_json::{json, Value};
 
-/// Resolve physical addresses against the visible frame, never a hidden slot.
-/// The rest of the action path is identical to an explicit UID request.
+fn area(pos: &Value) -> Option<&str> {
+    text(pos, "area").or_else(|| (pos.get("row").is_some() && pos.get("col").is_some()).then_some("board"))
+}
+
+fn index(pos: &Value) -> Option<usize> {
+    pos.get("slot").or_else(|| pos.get("idx"))?.as_u64()?.try_into().ok()
+}
+
+/// Translate only addresses. The UID and position forms share all Game rules.
 pub(in crate::live) fn resolve(g: &Game, own: &Value, action: &Value) -> Res<Value> {
     let op = text(action, "op").ok_or("missing op")?;
     let mut a = action.clone();
+    if matches!(op, "buy" | "reward") {
+        let from = action.get("from").unwrap_or(action);
+        let expected = if op == "buy" { "shop" } else { "reward" };
+        if area(from).is_some_and(|k| k != expected) { return Err("invalid shelf".into()); }
+        let slot = index(from).ok_or("missing slot")?;
+        if a.get("slot").is_some_and(|v| v != slot as u64) { return Err("stale slot".into()); }
+        a["slot"] = json!(slot);
+    }
     for (field, key) in [
         ("from", if op == "equip" { "itemUid" } else { "uid" }),
-        ("target", "targetUid"),
-        ("sourceItem", "sourceItemUid"),
-        ("consume", "consumeUid"),
+        ("target", "targetUid"), ("sourceItem", "sourceItemUid"), ("consume", "consumeUid"),
     ] {
-        let pos = &action[field];
-        let Some(area) = text(pos, "area") else {
-            continue;
-        };
-        let area = if area == "rack" { "temp" } else { area };
-        if op == "command"
-            && field == "target"
-            && area == "board"
-            && g.command_skill().and_then(|s| text(s, "targetType")) == Some("MAP_TILE")
-        {
-            a["target"] = json!({"row":pos["row"], "col":pos["col"]});
-            continue;
-        }
-        let row = list(own, area);
-        let i = match area {
-            "board" => row
-                .iter()
-                .position(|p| p["row"] == pos["row"] && p["col"] == pos["col"]),
-            "hand" | "temp" => pos["idx"]
-                .as_u64()
-                .or_else(|| pos["slot"].as_u64())
-                .map(|n| n as usize),
-            _ => None,
-        }
-        .ok_or("invalid physical position")?;
-        let p = row
-            .get(i)
-            .filter(|v| v["uid"].is_u64())
-            .ok_or("unobserved or empty position")?;
-        if a.get(key).is_some_and(|id| id != &p["uid"]) {
-            return Err("stale position".into());
-        }
+        if matches!(op, "buy" | "reward") && field == "from" { continue; }
+        let pos = action.get(field).or_else(|| (field == "from" && op == "sell").then_some(action));
+        let Some(pos) = pos else { continue; };
         if op == "command" && field == "target" {
-            a["target"] = json!({"uid":p["uid"]});
-        } else {
-            a[key] = p["uid"].clone();
+            if matches!(area(pos), None | Some("shop")) {
+                if area(pos).is_some() { a["target"] = json!({"slot":index(pos).ok_or("missing slot")?}); }
+                continue;
+            }
+            if g.command_skill().and_then(|s| text(s, "targetType")) == Some("MAP_TILE") {
+                a["target"] = json!({"row":pos["row"], "col":pos["col"]});
+                continue;
+            }
         }
-        if op == "sell" && field == "from" {
-            a["area"] = json!(area);
-            a["slot"] = json!(i);
+        let (zone, i) = match area(pos) {
+            Some("hand") => ("hand", index(pos)),
+            Some("temp" | "rack") => ("temp", index(pos).filter(|&i| i < TEMP_SIZE)),
+            Some("board") if pos.get("row").is_some() || pos.get("col").is_some() =>
+                ("board", list(own, "board").iter().position(|p| p["row"] == pos["row"] && p["col"] == pos["col"])),
+            Some("board") if op == "sell" && pos["uid"].is_u64() => ("board", index(pos)),
+            None if op == "sell" && pos["uid"].is_u64() => ["hand", "board"].into_iter()
+                .find_map(|k| list(own, k).iter().position(|p| p["uid"] == pos["uid"]).map(|i| (k, Some(i))))
+                .ok_or("missing seller")?,
+            _ => return Err("invalid physical position".into()),
+        };
+        let i = i.ok_or("invalid physical position")?;
+        let uid = &own[zone][i]["uid"];
+        if !uid.is_u64() || a.get(key).is_some_and(|id| id != uid) || pos.get("uid").is_some_and(|id| id != uid) {
+            return Err("empty or stale position".into());
         }
+        if op == "command" && field == "target" { a["target"] = json!({"uid":uid}); }
+        else { a[key] = uid.clone(); }
+        if op == "sell" && field == "from" { a["area"] = json!(zone); a["slot"] = json!(i); }
     }
     Ok(a)
 }
@@ -63,7 +67,6 @@ pub(super) fn execute(
     op: &str,
     a: &Value,
     session: bool,
-    reward: &Value,
     target: &Value,
     slot: usize,
     price: Option<i64>,
@@ -78,7 +81,7 @@ pub(super) fn execute(
         "move" => {
             let to = &a["to"];
             let id = uid("uid")?;
-            match text(to, "area") {
+            match area(to) {
                 Some("board") => {
                     let coord = |k: &str| {
                         int(to, k)
@@ -91,11 +94,7 @@ pub(super) fn execute(
                     g.move_to_board(id, coord("row")?, coord("col")?, dir)?;
                 }
                 Some("hand") => {
-                    let slot = to["idx"]
-                        .as_u64()
-                        .or_else(|| to["slot"].as_u64())
-                        .ok_or("invalid hand index")?;
-                    g.move_to_hand(id, slot as usize)?
+                    g.move_to_hand(id, index(to).ok_or("invalid hand index")?)?
                 }
                 _ => return Err("invalid destination".into()),
             }
@@ -237,21 +236,6 @@ pub(super) fn execute(
             {
                 return Err("not a free choice".into());
             }
-            let slots = offer_slots(g.d, reward)?;
-            let picks = int(reward, "picks").unwrap_or(1);
-            let taken = int(reward, "taken").unwrap_or(0);
-            if taken < 0 || taken >= picks || picks > slots.len() as i64 {
-                return Err("invalid reward counters".into());
-            }
-            g.offers.push(Offer {
-                tier: None,
-                source: "live".into(),
-                label: None,
-                slots,
-                picks: Some(picks),
-                taken,
-                due: i64::MAX,
-            });
             // The source is consumed before the chosen recruit can merge
             // and return worn equipment to the newly freed rack slot.
             if session && a.get("sourceItemUid").is_some() {

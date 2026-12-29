@@ -314,6 +314,17 @@ impl Data {
     pub fn rec(&self, file: &str, id: &str) -> Option<&Value> { jsv::own(self.raw.get(file), id) }
 
     // ---- gamedata.js
+    /// HP, movement speed, ATK and additive attack speed. Solo 20 uses measured live values.
+    pub fn live_enemy_scale(&self, round: i64) -> Option<[f64; 4]> {
+        if !self.is_solo() || !self.supports_round(round) { return None; }
+        if self.mode_id == "mode_single_20" {
+            static SCALE: std::sync::LazyLock<Vec<[f64; 4]>> = std::sync::LazyLock::new(||
+                serde_json::from_str(include_str!("../data/live_single20.json")).unwrap());
+            return SCALE.get(round as usize - 1).copied();
+        }
+        let row = &self.mode["enemyScale"][round.to_string()];
+        Some([row["hp"].as_f64()?, row["speed"].as_f64()?, row["atk"].as_f64()?, row["aspdAdd"].as_f64().unwrap_or(0.)])
+    }
     pub fn is_solo(&self) -> bool { jsv::str_(self.mode.get("type")) == Some("SINGLE") || self.mode_id.starts_with("mode_single_") }
     pub fn difficulty(&self) -> String { jsv::str_(self.mode.get("difficulty")).map(|s| s.to_string()).unwrap_or_else(|| self.mode_id.rsplit('_').next().unwrap_or("").to_uppercase()) }
     pub fn last_round(&self) -> i64 { match jsv::int_of(self.mode.get("lastRound")) { Some(x) if x > 0 => x, _ => if self.mode_id == "mode_single_funny" { 9 } else { 14 } } }

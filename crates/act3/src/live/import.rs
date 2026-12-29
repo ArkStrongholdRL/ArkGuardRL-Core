@@ -106,7 +106,7 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     let mut g = Game::new(d, 1);
     g.loadout = sh.tabs.loadout.iter().map(|(&c, (s, module))| (c, *s, module.clone())).collect();
     g.loadout.sort_by_key(|x| x.0);
-    let measured = wave::enemy_scale(&d.mode_id, int(m, "round").unwrap_or_default());
+    let measured = d.live_enemy_scale(int(m, "round").unwrap_or_default());
     let scale = |i: usize| match req.get("enemyScale").filter(|v| v.is_array()) {
         Some(x) => Some((x.get(i)?.as_f64()?, x.get(i + 1)?.as_f64()?)),
         None => measured.map(|v| (v[i], v[i + 1])),
@@ -218,6 +218,18 @@ pub(crate) fn restore_command(g: &mut Game, c: &Value) -> Result<(), String> {
 
 pub(super) fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
     let d = g.d;
+    if let Some(reward) = shop.get("rewardOffer") {
+        if reward.is_null() {
+            g.offers.clear();
+        } else {
+            let slots = offer_slots(d, reward)?;
+            let picks = int(reward, "picks").unwrap_or(1);
+            let taken = int(reward, "taken").unwrap_or(0);
+            if taken < 0 || taken >= picks || picks > slots.len() as i64 { return Err("invalid reward counters".into()); }
+            let offer = Offer { tier: None, source: "live".into(), label: None, slots, picks: Some(picks), taken, due: i64::MAX };
+            if g.offers.is_empty() { g.offers.push(offer); } else { g.offers[0] = offer; }
+        }
+    }
     restore_shop_level(g, shop);
     g.shop.frozen = flag(shop, "frozen");
     g.shop.free_refreshes = int(shop, "freeRefreshes").unwrap_or(0);

@@ -29,7 +29,7 @@ pub(crate) use import::{restore_command, restore_stats};
 #[cfg(test)]
 pub(crate) use import::restore_shop_level;
 
-use import::{chess, kind_id, offer_slots, restore_shop, seat};
+use import::{chess, kind_id, restore_shop, seat};
 use crate::data::Data;
 use crate::diy::ViewGuard;
 use crate::env::Shared;

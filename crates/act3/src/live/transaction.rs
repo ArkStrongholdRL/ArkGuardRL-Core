@@ -188,9 +188,7 @@ pub(super) fn run<'d>(
     if let Some(partial) = input::check_counters(g, stats, op, target)? {
         return unavailable(partial);
     }
-    // The dialog is external. It supplies the next offer, including
-    // remaining picks. Only newly generated offers belong in this receipt.
-    g.offers.clear();
+    let offers = g.offers.len();
     let merges = (g.stats.merges, g.stats.item_merges);
     let before = output::holdings(g);
     let funds = g.funds;
@@ -206,7 +204,7 @@ pub(super) fn run<'d>(
         }
     }
 
-    action::execute(g, op, a, session, reward, target, slot, price)?;
+    action::execute(g, op, a, session, target, slot, price)?;
 
     // A trade can unlock a different command.
     if let Err(reason) = g.validate_trade_buffs() {
@@ -254,7 +252,7 @@ pub(super) fn run<'d>(
         } else {
             g.shop.slots != expected_shop || g.shop.upgrade_price != upgrade_price
         },
-        merges,
+        merges, offers,
     )?;
     if session {
         // Harness numbers chess first and equipment last. Expansion keeps

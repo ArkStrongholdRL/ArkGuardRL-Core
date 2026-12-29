@@ -77,6 +77,10 @@ struct Act3Session {
 
 #[pymethods]
 impl Act3Session {
+    fn inputs<'py>(&mut self, py: Python<'py>, request: &str) -> PyResult<(Bound<'py, PyDict>, String)> {
+        let req = serde_json::from_str(request).map_err(bad)?;
+        decision_arrays(py, self.session.inputs(self.sh, &req).map_err(PyRuntimeError::new_err)?)
+    }
     fn request(&mut self, request: &str) -> PyResult<String> {
         let req = serde_json::from_str(request).map_err(bad)?;
         self.session.request(self.sh, &req).map(|v| v.to_string()).map_err(PyRuntimeError::new_err)
@@ -104,17 +108,9 @@ impl Act3Live {
     /// (what the economy net reads, the action of each candidate as JSON). The arrays are named as in `recv`, and all integers are int64.
     fn inputs<'py>(&self, py: Python<'py>, request: &str) -> PyResult<(Bound<'py, PyDict>, String)> {
         let x = self.compute(py, request, stronghold_rs::live::decision)?;
-        let (n, k, dw) = (x.tok.n(), x.cands.len(), dyn_w());
-        let b = PyDict::new(py);
-        macro_rules! mat { ($n:expr, $v:expr, $r:expr, $w:expr) => { b.set_item($n, Array2::from_shape_vec(($r, $w), $v).map_err(bad)?.into_pyarray(py))?; } }
-        macro_rules! cand { ($n:expr, $f:expr) => { b.set_item($n, x.cands.iter().map($f).collect::<Vec<i64>>().into_pyarray(py))?; } }
-        mat!("ti", x.tok.i.iter().map(|&v| v as i64).collect(), n, TI);
-        mat!("tf", x.tok.f.clone(), n, TF);
-        mat!("ptr", x.tok.ptr.iter().flatten().map(|&v| v as i64).collect(), k, 2);
-        mat!("cd", x.cands.iter().flat_map(|c| c.dyv().iter().copied()).collect::<Vec<f32>>(), k, dw);
-        cand!("ct", |c| c.t as i64); cand!("cy", |c| c.y as i64); cand!("ca", |c| c.a as i64); cand!("cb", |c| c.b as i64); cand!("ci", |c| c.i as i64);
-        Ok((b, Value::Array(x.acts).to_string()))
+        decision_arrays(py, x)
     }
+    fn enemy_scale(&self, round: i64) -> Option<Vec<f64>> { self.sh.d.live_enemy_scale(round).map(Vec::from) }
     fn transaction(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::transaction) }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
     fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
@@ -123,4 +119,17 @@ impl Act3Live {
     fn kill_chance(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::kill_chance) }
     fn weakest(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::weakest) }
     fn squad(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::squad) }
+}
+
+fn decision_arrays<'py>(py: Python<'py>, x: stronghold_rs::live::Decision) -> PyResult<(Bound<'py, PyDict>, String)> {
+    let (n, k, dw) = (x.tok.n(), x.cands.len(), dyn_w());
+    let b = PyDict::new(py);
+    macro_rules! mat { ($n:expr, $v:expr, $r:expr, $w:expr) => { b.set_item($n, Array2::from_shape_vec(($r, $w), $v).map_err(bad)?.into_pyarray(py))?; } }
+    macro_rules! cand { ($n:expr, $f:expr) => { b.set_item($n, x.cands.iter().map($f).collect::<Vec<i64>>().into_pyarray(py))?; } }
+    mat!("ti", x.tok.i.iter().map(|&v| v as i64).collect(), n, TI);
+    mat!("tf", x.tok.f.clone(), n, TF);
+    mat!("ptr", x.tok.ptr.iter().flatten().map(|&v| v as i64).collect(), k, 2);
+    mat!("cd", x.cands.iter().flat_map(|c| c.dyv().iter().copied()).collect::<Vec<f32>>(), k, dw);
+    cand!("ct", |c| c.t as i64); cand!("cy", |c| c.y as i64); cand!("ca", |c| c.a as i64); cand!("cb", |c| c.b as i64); cand!("ci", |c| c.i as i64);
+    Ok((b, Value::Array(x.acts).to_string()))
 }

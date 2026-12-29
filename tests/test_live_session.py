@@ -30,6 +30,34 @@ class SessionTest(unittest.TestCase):
     def start(self, st=None):
         return self.engine.session(st or state(), version=VERSION, opening=True)
 
+    def test_resume_from_json_with_positions_only(self):
+        st = state()
+        del st['self']['shop']['freeRefreshes']
+        st['self']['shop']['slots'].append(dict(kind='item', id=ITEM, price=1))
+        s = self.start(st)
+        tile = dict(row=9, col=3)
+        for action in [
+            dict(op='choice', card=dict(kind='tactic', id='allybuff_select_4')),
+            dict(op='buy', **{'from': dict(area='shop', slot=0)}),
+            dict(op='move', **{'from': dict(area='hand', slot=9)}, to=tile, dir='RIGHT'),
+            dict(op='buy', area='shop', slot=3),
+            dict(op='equip', **{'from': dict(area='temp', slot=4)}, target=tile),
+            dict(op='sell', **{'from': tile}),
+            dict(op='refresh', price=0),
+        ]:
+            checkpoint = json.loads(json.dumps(s.save()))
+            s = self.engine.restore_session(checkpoint)
+            view = s.view()
+            self.assertEqual(view['enemyScale'], self.engine.enemy_scale(view['state']['match']['round']))
+            self.assertTrue(s.inputs('econ')[1])
+            self.assertEqual(s.save(), checkpoint)
+            result = s.issue(view['seq'] + 1, action)
+            self.assertTrue(result['applied'], (action, result))
+        self.assertEqual(s.view()['state']['self']['shop']['freeRefreshes'], 1)
+        self.assertEqual(s.view()['state']['self']['temp'][4]['id'], ITEM)
+        self.assertEqual(self.engine.enemy_scale(14), [12.28, 1.3, 2.14, 30])
+        self.assertIsNone(self.engine.enemy_scale(16))
+
     def test_checkpoint_and_correction(self):
         s = self.start()
         for i in range(2):
@@ -140,6 +168,7 @@ class SessionTest(unittest.TestCase):
         offer = dict(slots=[dict(CARD, price=0)]*2, picks=2, taken=0)
         s.observe(1, {'self': {'shop': {'rewardOffer': offer}}})
         for i in range(2):
+            self.assertIn(i, [a['idx'] for a in s.inputs('offer')[1]])
             a = dict(BUY, op='reward', price=0, slot=i)
             r = s.issue(4+i, a)
             self.assertEqual(r['patch']['rewards']['consumed'], bool(i))

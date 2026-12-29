@@ -34,7 +34,7 @@ pub struct Session<'d> {
     prep_due: bool,
 }
 
-const SCHEMA: u32 = 4;
+const SCHEMA: u32 = 5;
 const AREAS: [&str; 3] = ["hand", "temp", "board"];
 const ROUND_STATS: [&str; 7] = [
     "steps",
@@ -89,6 +89,9 @@ impl<'d> Session<'d> {
             if flag(req, "opening") && state["self"]["uidBase"].is_null() {
                 state["self"]["uidBase"] = json!(0);
             }
+            if flag(req, "opening") && state["self"]["shop"].is_object() && state["self"]["shop"]["freeRefreshes"].is_null() {
+                state["self"]["shop"]["freeRefreshes"] = json!(0);
+            }
             let mut view = View {
                 state: Value::Null,
                 stats,
@@ -125,6 +128,12 @@ impl<'d> Session<'d> {
         Ok(())
     }
 
+    pub fn inputs(&mut self, sh: &Shared, req: &Value) -> Res<Decision> {
+        let _guard = ViewGuard::new();
+        let view = self.screen.view(&self.game);
+        decision::decide(sh, &mut self.game, req, &view.state, int(&view.stats, "steps").unwrap_or(0), Some(&view.needs))
+    }
+
     pub fn request(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
         match text(req, "method") {
             Some("save") => Ok(json!({
@@ -138,7 +147,7 @@ impl<'d> Session<'d> {
                 let mut view = json!({"state":current.state,"stats":current.stats,"needs":current.needs,
                     "seq":self.seq,"frame":self.frame,"highWater":u64::from(self.game.uid_seq)});
                 let g = &self.game;
-                view["enemyScale"] = json!(wave::enemy_scale(&g.d.mode_id, g.round));
+                view["enemyScale"] = json!(g.d.live_enemy_scale(g.round));
                 if !self.screen.needs.contains_key("/self/command") {
                     if let Some(mut c) = transaction::command(g) {
                         let blocked = flag(&view["state"]["self"]["shop"], "rewardPending")

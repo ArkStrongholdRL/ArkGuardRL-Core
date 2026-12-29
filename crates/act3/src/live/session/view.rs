@@ -217,7 +217,7 @@ impl View {
         let slot = if op == "command" {
             &action["target"]["slot"]
         } else {
-            &action["slot"]
+            action["from"].get("slot").unwrap_or(&action["slot"])
         };
         Self::missing_inputs(
             &self.state["self"],

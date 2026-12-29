@@ -145,20 +145,20 @@ session = engine.restore_session(checkpoint)
 - `observe` 只传本帧读到的值。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。省略表示没读，`None` 表示空，`{"occupied": True}` 表示占用但身份未知。会话分配新 UID，局部补读无需另传 `uidBase`。
 - 正常进入紧邻的下一回合时传 `match.round` 和 `round_start=True`，返回的 `prep` 描述本轮效果。整备所需的身份未读齐时，补齐观测后执行一次，存档恢复保留这一状态。同帧实测值优先。中途接管不传该标志。只读到合成或补位结果时直接 `observe`，不再发 `gain`。
 - 只修正余额会保留计数。已知计数用 `stats` 覆盖，无法确认的用 `stats={"buys": None, "spent": None, "gold": None}` 等显式置为未知。Core 不根据余额差推断历史。
-- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 4 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
+- `save()` 保存当前 Game、观测上下文和序号。使用同模式、同数据版本的可信 schema 5 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
 
-从存档恢复后，直接读 `view()["seq"]` 和 `view()["frame"]` 续接编号。当前指令费用见 `view()["command"]["currentCost"]`。单人规程 20 的敌人倍率由 Core 按回合提供，见 `view()["enemyScale"]`。预演和决策默认使用同一张表。
+从存档恢复后，直接读 `view()["seq"]` 和 `view()["frame"]` 续接编号。当前指令费用见 `view()["command"]["currentCost"]`。用 `engine.enemy_scale(round)` 查询单人规程的生命、移速、攻击倍率和攻速加值，当前回合也见 `view()["enemyScale"]`。规程 20 使用 Core 的实测表，其他单人规程使用模式表。
 
 布阵计划本身不改变实局。调用方按实际执行顺序逐步 `issue`，中断后只保留已提交的步骤。
 
 | `op` | 动作参数 |
 | --- | --- |
-| `buy`、`sell`、`reward` | 购买和领奖只需物理槽位 `slot`，出售传 `from`。奖励道具和消耗对象可用 `sourceItem` 和 `consume` 指定位置。 |
+| `buy`、`sell`、`reward` | 购买和领奖可传 `slot` 或 `from={"area":"shop","slot":0}`（领奖用 `reward`）。出售传 `uid` 或 `from`。奖励道具和消耗对象可用 `sourceItem` 和 `consume` 指定位置。 |
 | `choice` | 传已选战术 `card={"kind":"tactic","id":...}`。引擎执行战术，剩余升级次数和免费刷新次数见 `self.tacticUpgrades` 与 `self.shop.freeRefreshes`。 |
 | `refresh`、`freeze`、`upgrade` | 刷新、冻结和升级由引擎处理。 |
 | `gain` | 只在看到整批原始赠品时提交一次，数量不齐时保留原状态和序号。只看到部分最终格子时用 `observe` 逐格校准。传 `source`（prep 或 choice）和 `grants`。 |
-| `move` | `from={"area":"hand","idx":0}` 和 `to={"area":"board","row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","idx":4}`。 |
-| `equip`、`destroy` | 装备来源传 `from={"area":"temp","idx":4}`，穿戴目标用 `target` 指定手牌格或棋盘坐标。满装时用 `replaceSlot`（从 0 开始）或 `replaceUid`（也接受 `replace`）指定替换对象。省略时替换最早穿戴的装备，指定对象不匹配时拒绝操作。销毁只传 `from`。原 UID 参数仍可用。 |
+| `move` | `from={"area":"hand","slot":0}` 和 `to={"row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","slot":4}`。 |
+| `equip`、`destroy` | 装备来源传 `from={"area":"temp","slot":4}`，穿戴目标用 `target` 指定手牌格或棋盘坐标。满装时用 `replaceSlot`（从 0 开始）或 `replaceUid`（也接受 `replace`）指定替换对象。省略时替换最早穿戴的装备，指定对象不匹配时拒绝操作。销毁只传 `from`。原 UID 参数仍可用。 |
 | `command` | 从 `view()["command"]` 读取 `currentCost`、`usable`、`reason` 和 `targets`。传选中的 `target`，可带 `effectId` 和 `price`。 |
 
 - 旧 Harness 读取的 `pending` 和 `pendingAreas` 始终为空，`confirm` 不再改变状态。已移除 `missed`、`confirm_through` 和 `settled_seq`。调用方直接提交观测，不再等待冲突或回滚报告。

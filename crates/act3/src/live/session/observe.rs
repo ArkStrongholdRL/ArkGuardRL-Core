@@ -65,11 +65,12 @@ impl<'d> Session<'d> {
         let mut resolved = false;
         if round > old_round {
             game.round = round;
-            let scale = wave::enemy_scale(&game.d.mode_id, round);
+            let scale = game.d.live_enemy_scale(round);
             let live = game.live.as_mut().unwrap();
             live.enemy_scale = scale.map(|v| (v[0], v[1]));
             live.enemy_attack = scale.map(|v| (v[2], v[3]));
             game.rc = Default::default();
+            game.offers.clear();
             prep_due = round == old_round + 1 && flag(req, "round_start");
             next.stats
                 .as_object_mut()
@@ -247,22 +248,6 @@ impl<'d> Session<'d> {
                 shop["rewardQueue"] = json!([]);
             }
         }
-        if observed.get("freeRefreshes").is_none() && observed.get("refreshPrice").is_some() {
-            if int(observed, "refreshPrice").is_some_and(|p| p > 0) {
-                shop["freeRefreshes"] = json!(0);
-            } else if int(shop, "freeRefreshes") == Some(0) {
-                shop["freeRefreshes"] = Value::Null;
-            }
-        }
-        if observed.get("freeRefreshes").is_some() && observed.get("refreshPrice").is_none() {
-            if let Some(n) = int(shop, "freeRefreshes") {
-                shop["refreshPrice"] = json!(if n > 0 {
-                    0
-                } else {
-                    sh.d.refresh_price() as i64
-                });
-            }
-        }
         for read in &reads {
             read.apply(&mut next)?;
         }
@@ -318,6 +303,14 @@ impl<'d> Session<'d> {
             .retain(|key, _| next.needs.contains_key(key));
         next.correct_rows(&mut game, &before, high)?;
         let own = &observed_state["self"];
+        if round != old_round || observed_state.get("match").is_some() || own.get("nextEnemies").is_some() || own.get("bounties").is_some() {
+            let m = &next.state["match"];
+            game.stage_id = text(m, "stageId").map(str::to_owned);
+            game.boss_id = text(m, "bossId").map(str::to_owned);
+            if m.get("hiddenBossId").is_some() { game.setup.hidden_boss_id = text(m, "hiddenBossId").map(str::to_owned); }
+            wave::observe(&mut game, m, &next.state["self"]);
+            game.deploy_map = None;
+        }
         if observed_state["match"].get("bondChoice").is_some() {
             super::super::import::restore_choice(&mut game, &next.state["match"]);
         }

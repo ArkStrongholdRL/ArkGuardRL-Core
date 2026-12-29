@@ -106,9 +106,9 @@ pub struct Shop {
     pub bond_refresh: Vec<(BId, i64)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OfferSlot { pub kind: Kind, pub id: u16, pub price: f64, pub sold: bool }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     pub tier: Option<i64>,
     pub source: String,

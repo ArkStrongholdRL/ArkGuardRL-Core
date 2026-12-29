@@ -26,6 +26,7 @@ pub(super) fn describe(
     slot: usize,
     shop_changed: bool,
     merges: (i64, i64),
+    offers: usize,
 ) -> Res<Value> {
     let mut patch = holdings(g);
     patch
@@ -73,7 +74,7 @@ pub(super) fn describe(
     let added: Vec<_> = g
         .offers
         .iter()
-        .skip(usize::from(retained))
+        .skip(offers - usize::from(op == "reward" && !retained))
         .map(|o| json!({"source":o.source,"tier":o.tier,"picks":o.picks}))
         .collect();
     patch["rewards"] = json!({"consumed":op=="reward"&&!retained,"added":added});

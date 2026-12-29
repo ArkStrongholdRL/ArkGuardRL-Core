@@ -43,14 +43,10 @@ pub(super) fn holdings(g: &Game) -> Value {
 pub(super) fn tactics(g: &Game) -> Value {
     let mut result = json!({});
     for (kind, key) in TACTICS {
-        if let Some(n) = g
-            .effects
-            .iter()
-            .find(|e| e.get("key").and_then(Value::as_str) == Some(key))
-            .and_then(|e| e.get("counter")?.as_f64())
-        {
-            result[kind] = json!(n as i64);
-        }
+        let remaining: f64 = g.effects.iter()
+            .filter(|e| e.get("key").and_then(Value::as_str) == Some(key))
+            .filter_map(|e| e.get("counter")?.as_f64()).sum();
+        if remaining > 0. { result[kind] = json!(remaining as i64); }
     }
     result
 }
@@ -205,7 +201,7 @@ pub(in crate::live) fn export(
             }
         }
     }
-    for offer in offers {
+    for offer in offers.skip(list(shop, "rewardQueue").len().saturating_sub(usize::from(shop["rewardOffer"].is_object()))) {
         if !shop["rewardQueue"].is_array() {
             shop["rewardQueue"] = json!([]);
         }
