@@ -1,5 +1,6 @@
 //! One device match. Keep the observed ScreenState as the durable representation:
 //! absent fields survive checkpoints without becoming Game's simulation defaults.
+mod slots;
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,8 @@ struct View {
     // Identity hints survive split observations and checkpoints, never a location.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     identities: Vec<Value>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    slot_hints: std::collections::BTreeMap<String, Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -171,7 +174,7 @@ impl View {
         let mut missing = self
             .needs
             .keys()
-            .filter(|p| p.starts_with("/self/temp/"))
+            .filter(|p| AREAS.iter().any(|a| p.starts_with(&format!("/self/{a}/"))))
             .cloned()
             .collect::<Vec<_>>();
         for key in ["level", "freeRefreshes", "funds"] {
@@ -330,6 +333,17 @@ impl View {
                 }
                 self.state["self"]["shop"]["rewardPending"] = json!(true);
             }
+            if key == "board" && !list(result, "boardSlots").is_empty() {
+                for pos in list(result, "boardSlots") {
+                    let (r, c) = (&pos[0], &pos[1]);
+                    self.needs
+                        .insert(format!("/self/board/{r},{c}"), reason.into());
+                    if let Some(row) = self.state["self"]["board"].as_array_mut() {
+                        row.retain(|p| &p["row"] != r || &p["col"] != c);
+                    }
+                }
+                continue;
+            }
             if key == "temp" && !list(result, "rackSlots").is_empty() {
                 for slot in list(result, "rackSlots") {
                     self.needs
@@ -388,6 +402,7 @@ impl Session {
                     stats,
                     needs: Default::default(),
                     identities: Vec::new(),
+                    slot_hints: Default::default(),
                 },
                 pending: vec![],
             }
@@ -552,20 +567,31 @@ impl Session {
         if !observation.is_object() {
             return Err("invalid observation".into());
         }
-        // Compare sparse reads by slot. Never copy unobserved predictions
-        // into the observation, since its baseline may change during rollback.
-        let mut rack_reads = Vec::new();
-        if let Some(rack) = req["rack"].as_object() {
-            if observation.get("self").is_some_and(|x| !x.is_object())
-                || observation["self"].get("temp").is_some()
-            {
-                return Err("rack requires a partial seat without temp".into());
+        let reads = slots::parse(req)?;
+        // A receipt with no applied projection may be closed from an observed
+        // result. Never simulate the action again or advance unknown counters.
+        let settled = req["settled_seq"].as_u64();
+        if let Some(seq) = settled {
+            if seq <= self.seq {
+                return Ok(json!({"status":"duplicate"}));
             }
-            for (index, item) in rack {
-                let i = index.parse::<usize>().map_err(|_| "invalid rack slot")?;
-                rack_reads.push((i, item));
+            if self.seq.checked_add(1) != Some(seq)
+                || !self.pending.is_empty()
+                || !(AREAS
+                    .iter()
+                    .any(|&a| complete_row(a, &observation["self"][a]))
+                    || reads
+                        .iter()
+                        .any(|r| !r.value.is_null() && text(&r.value, "id").is_some()))
+            {
+                return Err("settlement requires the next sequence and measured holdings".into());
             }
         }
+        let through = req["confirm_through"].as_u64().unwrap_or(0);
+        if through > self.seq || (through > 0 && flag(req, "confirm")) {
+            return Err("invalid confirmation prefix".into());
+        }
+        let confirmed = self.pending.partition_point(|p| p.seq <= through);
         // While a reward covers the paid shop, its empty row and unchecked
         // freeze button are UI placeholders. They say nothing about that shop.
         if let Some(shop) = observation
@@ -610,6 +636,9 @@ impl Session {
                 .iter()
                 .position(|p| p.seq == seq)
                 .ok_or("action is not pending")?;
+            if i < confirmed {
+                return Err("missed input already confirmed".into());
+            }
             conflict = Some((
                 i,
                 json!({"seq":seq,"field":"action","action":self.pending[i].action}),
@@ -635,39 +664,36 @@ impl Session {
                 let actual = delta.pointer(&field)?;
                 Some((key, field, actual))
             });
-            for (key, field, actual) in fields.chain(
-                rack_reads
-                    .iter()
-                    .map(|(i, v)| ("rack", format!("/self/temp/{i}"), *v)),
-            ) {
-                let Some(expected) = self.current.state.pointer(&field) else {
-                    continue;
-                };
-                if actual.is_null() && !matches!(key, "rewardOffer" | "rack") {
+            let sparse = reads
+                .iter()
+                .map(|read| ("cell", read.path.clone(), &read.value, Some(read)));
+            for (key, field, actual, read) in fields.map(|(k, p, v)| (k, p, v, None)).chain(sparse)
+            {
+                if self.current.needs.contains_key(&field) {
                     continue;
                 }
-                if compatible(expected, actual)
-                    || (key == "slots" && slots_match(&self.current.state, expected, actual))
-                {
+                let Some(expected) = self.current.observed_field(&field, read) else {
+                    continue;
+                };
+                if actual.is_null() && !matches!(key, "rewardOffer" | "cell") {
+                    continue;
+                }
+                if self.current.matches_observation(key, expected, actual) {
                     continue;
                 }
                 // An observed prefix identifies the first unreflected input.
                 // Otherwise report the earliest pending writer of this field.
                 let mut first = None;
-                for (i, p) in self.pending.iter().enumerate() {
-                    let before = p.before.state.pointer(&field);
+                for (i, p) in self.pending.iter().enumerate().skip(confirmed) {
+                    let before = p.before.observed_field(&field, read);
                     let after = self
                         .pending
                         .get(i + 1)
                         .map_or(&self.current, |x| &x.before)
-                        .state
-                        .pointer(&field);
+                        .observed_field(&field, read);
                     if before != after {
                         first.get_or_insert(i);
-                        if before.is_some_and(|v| {
-                            compatible(v, actual)
-                                || (key == "slots" && slots_match(&p.before.state, v, actual))
-                        }) {
+                        if before.is_some_and(|v| p.before.matches_observation(key, v, actual)) {
                             first = Some(i);
                             break;
                         }
@@ -686,7 +712,7 @@ impl Session {
         // A known miss identifies the rejected suffix, not a receipt for
         // earlier inputs. At a round boundary also discard the unknown prefix.
         let rejected_from = conflict.as_ref().map_or(self.pending.len(), |(i, _)| *i);
-        let rollback_from = if unknown { 0 } else { rejected_from };
+        let rollback_from = if unknown { confirmed } else { rejected_from };
         let unconfirmed: Vec<_> = self.pending[rollback_from..rejected_from]
             .iter()
             .map(|p| p.seq)
@@ -738,6 +764,15 @@ impl Session {
         {
             for area in AREAS {
                 // Layout is a cache, never evidence for an invalidated row.
+                if flag(req, "layout")
+                    && next
+                        .needs
+                        .keys()
+                        .any(|p| p.starts_with(&format!("/self/{area}/")))
+                {
+                    own.remove(area);
+                    continue;
+                }
                 if next.needs.contains_key(&path(area))
                     && (flag(req, "layout")
                         || !own.get(area).is_some_and(|r| complete_row(area, r)))
@@ -752,16 +787,10 @@ impl Session {
                 }
             }
         }
-        for (i, item) in rack_reads {
-            // A partial read cannot reconstruct a discarded equipment row.
-            if next.needs.contains_key("/self/temp") {
-                continue;
-            }
-            *next.state["self"]["temp"]
-                .as_array_mut()
-                .and_then(|row| row.get_mut(i))
-                .ok_or("invalid rack slot")? = item.clone();
-        }
+        let overflow = list(&next.state["self"], "temp")
+            .get(TEMP_SIZE..)
+            .unwrap_or_default()
+            .to_vec();
         // Observations without a paid shelf cannot settle unread cards.
         let shelf_seen = observed_state
             .pointer("/self/shop/slots")
@@ -787,6 +816,12 @@ impl Session {
             }
         }
         merge(&mut next.state, &observed_state)?;
+        if settled.is_some() {
+            next.invalidate("stats", "unprojected receipt");
+            if delta["self"]["shop"].get("rewardOffer").is_none() {
+                next.invalidate("rewardOffer", "observe offer after unprojected receipt");
+            }
+        }
         if let Some(stats) = req.get("stats") {
             merge(&mut next.stats, stats)?;
         }
@@ -817,7 +852,18 @@ impl Session {
                 });
             }
         }
-        let mut high = self.high_water;
+        let mut high = self
+            .high_water
+            .max(observed_state["self"]["uidBase"].as_u64().unwrap_or(0));
+        for read in &reads {
+            high = high.max(read.value["uid"].as_u64().unwrap_or(0));
+        }
+        for read in &reads {
+            read.apply(&mut next, &mut high)?;
+        }
+        if !flag(req, "layout") {
+            next.reconcile_overflow(&overflow);
+        }
         next.normalize(&mut high)?;
         // A full identified roster closes a random grant. The session owns
         // the allocator, including IDs of pieces that have since disappeared.
@@ -842,9 +888,12 @@ impl Session {
             if let Some(area) = p.strip_prefix("/self/").filter(|a| AREAS.contains(a)) {
                 return !complete_row(area, &observed_state["self"][area]);
             }
-            if p.starts_with("/self/temp/") {
-                return !complete_row("temp", &observed_state["self"]["temp"])
-                    && req["rack"].get(p.rsplit('/').next().unwrap()).is_none();
+            if let Some((area, _)) = p
+                .strip_prefix("/self/")
+                .and_then(|s| s.split_once('/'))
+                .filter(|(a, _)| AREAS.contains(a))
+            {
+                return !complete_row(area, &observed_state["self"][area]);
             }
             if p == "/stats" {
                 req.get("stats").is_none()
@@ -852,6 +901,8 @@ impl Session {
                 next.state.pointer(p).is_none()
             }
         });
+        next.slot_hints
+            .retain(|key, _| next.needs.contains_key(key));
         if !AREAS.iter().any(|a| next.needs.contains_key(&path(a))) {
             next.identities.clear();
         }
@@ -860,8 +911,14 @@ impl Session {
             .map(|p| p.seq)
             .collect();
         self.pending.truncate(rollback_from);
+        self.pending.drain(..confirmed);
         if flag(req, "confirm") || round > old_round {
             self.pending.clear();
+        }
+        if !flag(req, "layout") {
+            for p in &mut self.pending {
+                p.retain_observations(&self.current, &next, &reads, &observed_state);
+            }
         }
         if flag(req, "layout") && !self.pending.is_empty() {
             // A layout is real, but does not confirm a purchase. Carry the
@@ -885,6 +942,9 @@ impl Session {
                     p.layout_needs.extend(changed.iter().map(|&k| k.to_owned()));
                 }
             }
+        }
+        if let Some(seq) = settled {
+            self.seq = seq;
         }
         self.current = next;
         self.high_water = high;

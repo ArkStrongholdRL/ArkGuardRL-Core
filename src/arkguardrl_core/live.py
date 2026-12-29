@@ -165,9 +165,13 @@ class LiveSession:
         seat = dict(hand=hand, temp=temp, board=board, uidBase=uidBase)
         return self._request('observe', frame=frame, state={'self': seat}, layout=True)
 
-    def observe(self, frame, state, *, stats=None, confirm=False, missed=None, round_start=False, rack=None):
+    def observe(self, frame, state, *, stats=None, confirm=False, missed=None, round_start=False,
+                rack=None, hand=None, board=None, confirm_through=None, settled_seq=None):
         """Merge a normal frame. Confirm the pending batch only when its effects are known."""
         options = {} if stats is None else dict(stats=stats)
+        if board is not None:
+            board = {f'{k[0]},{k[1]}' if isinstance(k, tuple) else k: v for k, v in board.items()}
+        options.update(hand=hand, board=board, confirm_through=confirm_through, settled_seq=settled_seq)
         return self._request('observe', frame=frame, state=state, confirm=confirm,
                              missed=missed, round_start=round_start, rack=rack, **options)
 
