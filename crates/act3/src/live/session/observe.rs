@@ -44,17 +44,24 @@ impl<'d> Session<'d> {
                 shop.remove("freeRefreshes");
             }
         }
-        let old_round = int(&self.current.state["match"], "round").unwrap();
+        let _guard = ViewGuard::new();
+        let mut game = self.game.clone();
+        if let Some(diy) = game.diy.as_deref() {
+            crate::diy::restore_view(diy);
+        }
+        let old_round = game.round;
         let round = int(&observed_state["match"], "round").unwrap_or(old_round);
         if round < old_round {
             return Err("stale round".into());
         }
         let mut next = self.current.clone();
-        let mut high = self.high_water;
+        let mut high = u64::from(game.uid_seq);
         let mut prep = Value::Null;
         let mut prep_due = self.prep_due;
         let mut resolved = false;
         if round > old_round {
+            game.round = round;
+            game.rc = Default::default();
             prep_due = round == old_round + 1 && flag(req, "round_start");
             next.stats
                 .as_object_mut()
@@ -72,13 +79,12 @@ impl<'d> Session<'d> {
                         .any(|k| p == &format!("/stats/{k}"))
                 });
                 next.state["match"]["round"] = json!(round);
-                self.validate(sh, &next)?;
+                Self::validate(sh, &next)?;
             }
         }
         if prep_due && !flag(req, "layout") {
             let action = json!({"op":"prep"});
             let missing = next.missing(&action);
-            let mut candidate = self.game.clone();
             if !missing.is_empty() {
                 // Only fill missing inputs here. The full frame is applied below
                 // after the hooks so an observed outcome always wins.
@@ -103,18 +109,14 @@ impl<'d> Session<'d> {
                     next.state["self"]["shop"]["level"] = observed["shop"]["level"].clone();
                 }
                 next.normalize(&mut high)?;
-                candidate = None;
+                next.correct_rows(&mut game, &self.current, high)?;
+                if let Some(level) = int(&next.state["self"]["shop"], "level") {
+                    game.shop.level = level;
+                }
             }
             let missing = next.missing(&action);
             if missing.is_empty() {
-                let _guard = ViewGuard::new();
-                if let Some(g) = &mut candidate {
-                    g.round = round;
-                    if round > old_round {
-                        g.rc = Default::default();
-                    }
-                }
-                (prep, next) = Self::advance(sh, &next, &mut candidate, &action)?;
+                (prep, next) = Self::advance(sh, &next, &mut game, &action)?;
                 high = high.max(prep["allocatedThrough"].as_u64().unwrap_or(0));
                 if let Some(patch) = prep["patch"].as_object_mut() {
                     patch.retain(|k, _| {
@@ -141,7 +143,9 @@ impl<'d> Session<'d> {
             }
             let rewards = list(&prep["patch"]["rewards"], "added");
             next.state["self"]["shop"]["rewardQueue"] = json!(rewards);
-            next.state["self"]["shop"]["rewardPending"] = json!(!rewards.is_empty());
+            next.state["self"]["shop"]["rewardPending"] = json!(
+                !rewards.is_empty() || list(&prep, "observe").iter().any(|k| k == "rewardOffer")
+            );
         }
         // A screen often omits identities of attached items and per-piece
         // counters. Only carry them over for the same observed entity.
@@ -205,6 +209,7 @@ impl<'d> Session<'d> {
                 unread.retain(|p| !is_shelf_path(p));
             }
         }
+        let before = next.clone();
         merge(&mut next.state, &observed_state)?;
         if let Some(stats) = req.get("stats") {
             merge(&mut next.stats, stats)?;
@@ -250,7 +255,7 @@ impl<'d> Session<'d> {
             next.reconcile_overflow(&overflow);
         }
         next.normalize(&mut high)?;
-        self.validate(sh, &next)?;
+        Self::validate(sh, &next)?;
         next.needs.retain(|p, _| {
             if flag(req, "layout") {
                 return true;
@@ -296,34 +301,23 @@ impl<'d> Session<'d> {
         }
         next.slot_hints
             .retain(|key, _| next.needs.contains_key(key));
-        // Simple screen updates keep the engine's hidden state. Rebind a
-        // changed roster or round from the corrected input on the next step.
-        if let Some(g) = &mut self.game {
-            let mut previous = self.current.state.clone();
-            for key in ["funds", "lp", "shop"] {
-                if let Some(value) = next.state["self"].get(key) {
-                    previous["self"][key] = value.clone();
-                }
-            }
-            if let Some(unread) = next.state.get("unread") {
-                previous["unread"] = unread.clone();
-            }
-            if previous != next.state || self.current.stats != next.stats {
-                self.game = None;
-            } else {
-                let own = &next.state["self"];
-                if own["shop"] != self.current.state["self"]["shop"] {
-                    let mut updated = g.clone();
-                    restore_shop(&mut updated, &own["shop"])?;
-                    *g = updated;
-                }
-                g.funds = num(own, "funds").unwrap_or(g.funds);
-                g.lp = num(own, "lp").unwrap_or(g.lp);
-            }
+        next.correct_rows(&mut game, &before, high)?;
+        let own = &observed_state["self"];
+        if own["shop"].is_object() || round > old_round {
+            restore_shop(&mut game, &next.state["self"]["shop"])?;
         }
+        let stats = if req.get("stats").is_some() {
+            &next.stats
+        } else {
+            &Value::Null
+        };
+        transaction::restore_observed(&mut game, own, stats)?;
+        if let Some(command) = own.get("command") {
+            restore_command(&mut game, command)?;
+        }
+        self.game = game;
         self.prep_due = prep_due;
         self.current = next;
-        self.high_water = high;
         self.frame = frame;
         let mut response = json!({"status":"observed","needs":self.current.needs});
         if !prep.is_null() {
@@ -336,4 +330,35 @@ impl<'d> Session<'d> {
 fn is_shelf_path(p: &Value) -> bool {
     p.as_str()
         .is_some_and(|s| s.starts_with("self.shop.slots["))
+}
+
+impl View {
+    fn correct_rows(&self, g: &mut Game, before: &View, high: u64) -> Res<()> {
+        let own = &self.state["self"];
+        let settled = |p: &str| !self.needs.contains_key(p) && view::is_cell(p);
+        let old = &before.state["self"];
+        if AREAS.iter().any(|a| own[*a] != old[*a]) || before.needs.keys().any(|p| settled(p)) {
+            super::super::import::restore_rows(g, own, |area, cell| {
+                let key = format!("/self/{area}/{cell}");
+                if before.needs.contains_key(&key) && settled(&key) {
+                    return true;
+                }
+                if area == "board" {
+                    let tile = |p: &&Value| format!("{},{}", p["row"], p["col"]) == cell;
+                    return list(old, area).iter().find(tile) != list(own, area).iter().find(tile);
+                }
+                before.state.pointer(&key) != self.state.pointer(&key)
+            })?;
+            transaction::restore_ids(g, own, true)?;
+            g.bonds = g.compute_bonds();
+            if before.needs.keys().any(|p| settled(p)) {
+                // Final cells and a raw grant are alternative observations.
+                let live = g.live.as_mut().unwrap();
+                live.unknown_items = 0;
+                live.unknown_chess = 0;
+            }
+        }
+        g.uid_seq = g.uid_seq.max(high as u32);
+        Ok(())
+    }
 }

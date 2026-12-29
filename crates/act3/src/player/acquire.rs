@@ -245,6 +245,15 @@ impl<'d> Game<'d> {
         let left_before = self.item_left(id);
         let need = self.item_need(id);
         if !unlimited_gift && !displayed && !self.item_can_gain(id) { return None; }
+        // An unidentified operator may already wear the other copy. Leave
+        // the destination to observation without creating a speculative item.
+        if self.live.is_some_and(|v| v.projecting && v.unread_carrier)
+            && !defer_merge && self.item_mergeable(id) && !self.completes_item_merge(id)
+        {
+            let slot = self.hand_slot(Kind::Item);
+            self.live.as_mut().unwrap().unknown_rack = slot;
+            return None;
+        }
         let mut piece = self.new_piece(Kind::Item, id);
         if defer_merge {
             piece.defer_merge = true;

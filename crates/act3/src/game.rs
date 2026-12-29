@@ -225,12 +225,15 @@ impl Game<'_> {
 }
 
 /// what the screen settles for a live seat, where a simulated match would derive it
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct LiveView {
     /// A real trade cannot know the next random draw.
     pub projecting: bool,
     /// Random equipment is resolved by the reader, never by the simulator's seed.
     pub unknown_items: usize,
+    /// A missing carrier can change where an incoming item ends up.
+    pub unread_carrier: bool,
+    pub unknown_rack: Option<usize>,
     pub unknown_refresh: bool,
     pub unknown_chess: usize,
     pub unknown_shop: bool,

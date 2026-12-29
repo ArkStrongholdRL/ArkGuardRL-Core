@@ -15,16 +15,15 @@ macro_rules! economy {
             out
         }
 
-        pub(super) fn load<'d>(sh: &'d Shared, view: &View, data: &Value) -> Res<Option<Game<'d>>> {
-            if data.is_null() { return Ok(None); }
-            let mut g = transaction::import(sh, &json!({"state":view.state,"stats":view.stats}))?;
+        pub(super) fn load(g: &mut Game, data: &Value) -> Res<()> {
             $(g.$field = read(data, stringify!($field))?;)+
             g.shop.bond_refresh = read(data, "bond_refresh")?;
             if let Some(diy) = &mut g.diy { diy.stock = read(data, "stock")?; }
             if g.pool.entries.len() != g.d.chess.len() || g.bonds.len() != g.d.bonds.len() {
                 return Err("checkpoint table mismatch".into());
             }
-            Ok(Some(g))
+            if g.live.is_none() { return Err("missing live seat".into()); }
+            Ok(())
         }
     };
 }
@@ -34,6 +33,7 @@ fn read<T: serde::de::DeserializeOwned>(data: &Value, key: &str) -> Res<T> {
 }
 
 economy!(
+    live,
     hand,
     temp,
     board,

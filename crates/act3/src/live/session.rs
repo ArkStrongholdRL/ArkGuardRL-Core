@@ -17,21 +17,16 @@ pub(super) struct View {
     slot_hints: std::collections::BTreeMap<String, Value>,
 }
 
-#[derive(Serialize, Deserialize)]
 pub struct Session<'d> {
-    #[serde(skip)]
-    game: Option<Game<'d>>,
-    schema: u32,
-    version: String,
-    mode: String,
+    game: Game<'d>,
+    // Device projection and observation masks. Never used to rebuild a running Game.
+    current: View,
     seq: u64,
     frame: u64,
-    high_water: u64,
-    #[serde(default)]
     prep_due: bool,
-    current: View,
 }
 
+const SCHEMA: u32 = 4;
 const AREAS: [&str; 3] = ["hand", "temp", "board"];
 const ROUND_STATS: [&str; 7] = [
     "steps",
@@ -45,8 +40,19 @@ const ROUND_STATS: [&str; 7] = [
 
 impl<'d> Session<'d> {
     pub fn open(sh: &'d Shared, req: &Value) -> Res<Self> {
-        let mut s = if let Some(save) = req.get("save") {
-            serde_json::from_value::<Self>(save.clone()).map_err(|e| e.to_string())?
+        let _guard = ViewGuard::new();
+        let save = &req["save"];
+        let version = if save.is_null() { req } else { save };
+        if text(version, "version") != Some(transaction::VERSION)
+            || text(&sh.d.config["version"], "id") != Some(transaction::VERSION)
+        {
+            return Err("unsupported data version".into());
+        }
+        let mut current = if !save.is_null() {
+            if save["schema"] != SCHEMA || text(save, "mode") != Some(sh.d.mode_id.as_str()) {
+                return Err("unsupported checkpoint or mode".into());
+            }
+            serde_json::from_value::<View>(save["current"].clone()).map_err(|e| e.to_string())?
         } else {
             if !req["state"]["self"].is_object() || !req["stats"].is_object() {
                 return Err("invalid initial view".into());
@@ -71,44 +77,36 @@ impl<'d> Session<'d> {
             if flag(req, "opening") && state["self"]["uidBase"].is_null() {
                 state["self"]["uidBase"] = json!(0);
             }
-            Self {
-                schema: 3,
-                game: None,
-                version: text(req, "version").unwrap_or("").into(),
-                mode: sh.d.mode_id.clone(),
-                seq: 0,
-                frame: 0,
-                high_water: 0,
-                prep_due: false,
-                current: View {
-                    state,
-                    stats,
-                    needs: Default::default(),
-                    slot_hints: Default::default(),
-                },
+            View {
+                state,
+                stats,
+                needs: Default::default(),
+                slot_hints: Default::default(),
             }
         };
-        if s.schema != 3
-            || s.mode != sh.d.mode_id
-            || s.version != transaction::VERSION
-            || text(&sh.d.config["version"], "id") != Some(&s.version)
-        {
-            return Err("unsupported checkpoint, mode or data version".into());
+        let mut high = 0;
+        current.normalize(&mut high)?;
+        Self::validate(sh, &current)?;
+        let mut game =
+            transaction::import(sh, &json!({"state":current.state, "stats":current.stats}))?;
+        if !save.is_null() {
+            checkpoint::load(&mut game, &save["engine"])?;
         }
-        if s.high_water > 1_000_000_000 || s.seq == u64::MAX {
+        let seq = save["seq"].as_u64().unwrap_or(0);
+        if game.uid_seq > 1_000_000_000 || seq == u64::MAX {
             return Err("invalid checkpoint bounds".into());
         }
-        s.current.normalize(&mut s.high_water)?;
-        s.validate(sh, &s.current)?;
-        if let Some(save) = req.get("save") {
-            let _guard = ViewGuard::new();
-            s.game = checkpoint::load(sh, &s.current, &save["engine"])?;
-        }
-        Ok(s)
+        Ok(Self {
+            game,
+            current,
+            seq,
+            frame: save["frame"].as_u64().unwrap_or(0),
+            prep_due: flag(save, "prep_due"),
+        })
     }
 
-    fn validate(&self, sh: &'d Shared, v: &View) -> Res<()> {
-        if text(&v.state["config"], "modeId").is_some_and(|m| m != self.mode)
+    fn validate(sh: &'d Shared, v: &View) -> Res<()> {
+        if text(&v.state["config"], "modeId").is_some_and(|m| m != sh.d.mode_id)
             || !int(&v.state["match"], "round").is_some_and(|r| sh.d.supports_round(r))
         {
             return Err("invalid mode or round".into());
@@ -118,26 +116,17 @@ impl<'d> Session<'d> {
 
     pub fn request(&mut self, sh: &'d Shared, req: &Value) -> Res<Value> {
         match text(req, "method") {
-            Some("save") => {
-                let mut save = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
-                if let Some(game) = &self.game {
-                    save["engine"] = checkpoint::save(game);
-                }
-                Ok(save)
-            }
+            Some("save") => Ok(json!({
+                "schema": SCHEMA, "version":transaction::VERSION, "mode":sh.d.mode_id,
+                "seq":self.seq, "frame":self.frame, "prep_due":self.prep_due,
+                "current":self.current, "engine":checkpoint::save(&self.game)
+            })),
             Some("view") => {
                 let _guard = ViewGuard::new();
                 let mut view = json!({"state":self.current.state,"stats":self.current.stats,"needs":self.current.needs,
-                    "seq":self.seq,"frame":self.frame,"highWater":self.high_water});
-                let imported;
-                let game = if let Some(g) = &self.game {
-                    Some(g)
-                } else {
-                    imported = transaction::import(sh, &view).ok();
-                    imported.as_ref()
-                };
-                if let Some(g) = game.filter(|_| !self.current.needs.contains_key("/self/command"))
-                {
+                    "seq":self.seq,"frame":self.frame,"highWater":u64::from(self.game.uid_seq)});
+                let g = &self.game;
+                if !self.current.needs.contains_key("/self/command") {
                     if let Some(mut c) = transaction::command(g) {
                         let blocked = flag(&view["state"]["self"]["shop"], "rewardPending")
                             || view["state"]["self"]["shop"]["rewardOffer"].is_object();
@@ -203,14 +192,17 @@ impl<'d> Session<'d> {
             return Err("unsupported action".into());
         }
         let mut input = std::borrow::Cow::Borrowed(&self.current);
-        if op == "gain" {
-            input.to_mut().resolve_grant(a, self.high_water);
+        if op == "gain" && !input.to_mut().accept_grant(&self.game, a) {
+            return Ok(
+                json!({"status":"partial","applied":false,"needs":self.current.needs,
+                "observe":self.current.needs.keys().collect::<Vec<_>>(),"reason":"incomplete observed grant"}),
+            );
         }
         if !matches!(op, "freeze" | "upgrade" | "refresh")
             && !input.state["self"]["uidBase"].is_u64()
             && !input.needs.contains_key("/self/uidBase")
         {
-            input.to_mut().state["self"]["uidBase"] = json!(self.high_water);
+            input.to_mut().state["self"]["uidBase"] = json!(u64::from(self.game.uid_seq));
         }
         let missing = input.missing(a);
         if !missing.is_empty() {
@@ -219,8 +211,7 @@ impl<'d> Session<'d> {
             );
         }
         let _view = ViewGuard::new();
-        let mut candidate = self.game.clone();
-        let (mut result, mut next) = match Self::advance(sh, &input, &mut candidate, a) {
+        let (mut result, mut next) = match Self::advance(sh, &input, &mut self.game, a) {
             Ok(r) => r,
             Err(reason) => return Ok(json!({"status":"rejected","applied":false,"reason":reason})),
         };
@@ -236,13 +227,6 @@ impl<'d> Session<'d> {
                 .remove("fundsDelta");
             result["patch"].as_object_mut().unwrap().remove("funds");
         }
-        let mut high = self.high_water;
-        if let Some(uid) = result["allocatedThrough"].as_u64() {
-            high = high.max(uid);
-        }
-        next.normalize(&mut high)?;
-        self.high_water = high;
-        self.game = candidate;
         self.current = next;
         self.seq = seq;
         result["needs"] = json!(self.current.needs);
@@ -254,26 +238,17 @@ impl<'d> Session<'d> {
     fn advance(
         sh: &'d Shared,
         view: &View,
-        game: &mut Option<Game<'d>>,
+        g: &mut Game<'d>,
         action: &Value,
     ) -> Res<(Value, View)> {
         let op = text(action, "op").ok_or("missing action")?;
         let req = json!({"state":view.state,"stats":view.stats,"action":action,"version":transaction::VERSION});
-        if game.is_none() {
-            *game = Some(transaction::import(sh, &req)?);
-        }
-        let g = game.as_mut().unwrap();
-        if let Some(uid) = view.state["self"]["uidBase"].as_u64() {
-            g.uid_seq = g.uid_seq.max(uid as u32);
-        }
-        let (result, observable) = transaction::run(sh, &req, Some(g))?;
+        let mut candidate = g.clone();
+        let (result, observable) = transaction::run(sh, &req, Some(&mut candidate))?;
         let mut next = view.clone();
         if result["patch"].as_object().is_some_and(|m| !m.is_empty()) || flag(&result, "draw") {
-            if !observable {
-                // A drawn result cannot be trusted, including its side effects.
-                *game = None;
-            } else {
-                transaction::export(g, &mut next.state, &mut next.stats, op);
+            if observable {
+                transaction::export(&candidate, &mut next.state, &mut next.stats, op);
                 // Unrelated actions must not reveal the pre-draw contents.
                 for key in ["hand", "temp", "board", "command"] {
                     if result["patch"].get(key).is_none()
@@ -294,6 +269,11 @@ impl<'d> Session<'d> {
                 next.remap_expanded_shelf(list(&view.state["self"]["shop"], "slots").len());
             }
             next.mask_unknown(&result);
+            let mut high = u64::from(candidate.uid_seq);
+            next.normalize(&mut high)?;
+            if observable {
+                *g = candidate;
+            }
         }
         Ok((result, next))
     }

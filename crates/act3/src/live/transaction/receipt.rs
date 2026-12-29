@@ -51,7 +51,7 @@ pub(super) fn describe(
     }
     patch["freeRefreshes"] = json!(g.shop.free_refreshes);
     // A skipped random draw may allocate an additional item identity.
-    if live.unknown_items == 0 && live.unknown_chess == 0 {
+    if live.unknown_items == 0 && live.unknown_chess == 0 && live.unknown_rack.is_none() {
         patch["uidBase"] = json!(g.uid_seq);
     }
     patch["merges"] = json!({"chess":g.stats.merges-merges.0,"item":g.stats.item_merges-merges.1});
@@ -148,6 +148,12 @@ pub(super) fn describe(
         }
     }
     let unknown = live.unknown_items;
+    if let Some(slot) = live.unknown_rack {
+        observe.push("temp");
+        reasons.push("unread equipment");
+        result["rackSlots"] = json!([slot]);
+        patch.as_object_mut().unwrap().remove("merges");
+    }
     if unknown > 0 {
         result["randomItems"] = json!(unknown);
         observe.push("temp");
@@ -186,11 +192,21 @@ pub(super) fn describe(
             }
         }
     }
-    if (!added.is_empty() || (op == "reward" && !retained)) && !observe.contains(&"rewardOffer") {
+    let unread_offer = g.has_item_merge_offer()
+        && (live.unknown_rack.is_some()
+            || unknown > 1
+            || unknown > 0
+                && (g.item_cards().iter().any(|p| g.completes_item_merge(p.id))
+                    || g.all_chess()
+                        .into_iter()
+                        .filter_map(|uid| g.piece(uid))
+                        .flat_map(|p| &p.items)
+                        .any(|it| g.completes_item_merge(it.id))));
+    if !added.is_empty() || (op == "reward" && !retained) || unread_offer {
         observe.push("rewardOffer");
         reasons.push("observe next offer");
     }
-    if live.unknown_items > 0 || live.unknown_chess > 0 {
+    if live.unknown_items > 0 || live.unknown_chess > 0 || live.unknown_rack.is_some() {
         for area in ["hand", "temp", "board"] {
             if observe.contains(&area) {
                 patch.as_object_mut().unwrap().remove(area);

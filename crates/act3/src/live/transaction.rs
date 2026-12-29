@@ -7,7 +7,7 @@ mod input;
 mod output;
 mod receipt;
 
-pub(super) use input::import;
+pub(super) use input::{import, restore_ids, restore_observed};
 pub(super) use output::{command, export};
 use receipt::uncertain;
 
@@ -161,6 +161,9 @@ pub(super) fn run<'d>(
     let live = g.live.unwrap();
     g.live = Some(LiveView {
         projecting: true,
+        unread_carrier: list(own, "hand")
+            .iter()
+            .any(|p| flag(p, "occupied") && text(p, "id").is_none()),
         right_half: live.right_half,
         enemy_scale: live.enemy_scale,
         enemy_attack: live.enemy_attack,
@@ -286,6 +289,12 @@ pub(super) fn run<'d>(
             observe_slots,
             &mut result,
         );
+    }
+    // An unrelated action never settles an earlier screen draw.
+    if !gain {
+        let current = g.live.as_mut().unwrap();
+        current.unknown_items += live.unknown_items;
+        current.unknown_chess += live.unknown_chess;
     }
     Ok((result, true))
 }

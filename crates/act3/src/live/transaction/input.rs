@@ -3,7 +3,7 @@ use super::{chess, int, list, num, receipt::uncertain, seat, text, Game, Res, Sh
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub(super) fn restore_ids(g: &mut Game, own: &Value, shop_action: bool) -> Res<()> {
+pub(in crate::live) fn restore_ids(g: &mut Game, own: &Value, shop_action: bool) -> Res<()> {
     // seat() normally assigns synthetic ids to attachments. A real return must
     // retain the original item (including any pending promotion in the caller).
     let mut ids = BTreeSet::new();
@@ -167,11 +167,40 @@ pub(in crate::live) fn import<'d>(sh: &'d Shared, req: &Value) -> Res<Game<'d>> 
     restore_ids(g, own, true)?;
     restore_counters(g, stats)?;
     g.stats.gold = num(stats, "gold").unwrap_or(0.);
+    restore_observed(g, own, &Value::Null)?;
+    Ok(game)
+}
+
+pub(in crate::live) fn restore_observed(g: &mut Game, own: &Value, stats: &Value) -> Res<()> {
+    if stats.is_object() {
+        super::restore_stats(g, stats);
+        if stats["extra"].is_object() {
+            g.rc.extra.clear();
+        }
+        if stats["counters"].is_object() {
+            g.counters.clear();
+        }
+        restore_counters(g, stats)?;
+        g.stats.gold = num(stats, "gold").unwrap_or(g.stats.gold);
+    }
+    if let Some(n) = num(own, "funds") {
+        g.funds = n;
+    }
+    if let Some(n) = num(own, "lp") {
+        g.lp = n;
+    }
+    if own["commandMarks"].is_array() {
+        g.command_marks = list(own, "commandMarks").to_vec();
+    }
     for (kind, key) in TACTICS {
+        if own["tacticUpgrades"].get(kind).is_none() {
+            continue;
+        }
+        g.remove_effect(key);
         if let Some(n) = int(&own["tacticUpgrades"], kind).filter(|n| *n > 0) {
             let effect = json!({"id":key,"key":key,"battle":false,"counter":n});
             g.add_effect(effect.as_object().unwrap().clone());
         }
     }
-    Ok(game)
+    Ok(())
 }

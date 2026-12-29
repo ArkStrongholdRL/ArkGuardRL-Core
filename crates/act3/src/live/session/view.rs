@@ -21,6 +21,10 @@ pub(super) fn complete_row(area: &str, row: &Value) -> bool {
     })
 }
 
+pub(super) fn is_cell(p: &str) -> bool {
+    p.starts_with("/self/hand/") || p.starts_with("/self/temp/") || p.starts_with("/self/board/")
+}
+
 impl View {
     pub(super) fn carry_identity(&self, piece: &mut Value) {
         let Some(old) = AREAS
@@ -84,45 +88,38 @@ impl View {
         Ok(())
     }
 
-    pub(super) fn resolve_grant(&mut self, action: &Value, high: u64) {
+    // Raw draws are one engine input. A partial final screen is always
+    // accepted through observe(), without replaying a gain or guessing IDs.
+    pub(super) fn accept_grant(&mut self, game: &Game, action: &Value) -> bool {
+        let live = game.live.unwrap();
+        if live.unknown_items == 0 && live.unknown_chess == 0 {
+            return true;
+        }
         let grants = list(action, "grants");
-        let (area, reason) = match grants.first().and_then(|v| text(v, "kind")) {
-            Some("item") => ("temp", "random equipment"),
-            Some("chess") => ("hand", "random operator grant"),
-            _ => return,
+        let count = |kind| {
+            grants
+                .iter()
+                .filter(|v| text(v, "kind") == Some(kind))
+                .count()
         };
-        let prefix = format!("/self/{area}/");
-        if !self
-            .needs
-            .iter()
-            .any(|(p, r)| p.starts_with(&prefix) && r.contains(reason))
-        {
-            return;
+        if count("item") != live.unknown_items || count("chess") != live.unknown_chess {
+            return false;
         }
-        // Reuse identity hints from the affected cells. A final observation
-        // removes its hint, so it is never replayed as a second grant.
-        let slots: Vec<_> = self
-            .needs
-            .iter()
-            .filter(|(p, why)| {
-                why.contains(reason) && AREAS.iter().any(|a| p.starts_with(&format!("/self/{a}/")))
-            })
-            .map(|(p, _)| p.clone())
-            .collect();
-        for p in slots {
-            if let Some(piece) = self.slot_hints.remove(&p) {
-                if p.starts_with("/self/board/") {
-                    if let Some(row) = self.state["self"]["board"].as_array_mut() {
-                        row.push(piece);
-                    }
-                } else if let Some(cell) = self.state.pointer_mut(&p) {
-                    *cell = piece;
-                }
-            }
-            self.needs.remove(&p);
-        }
+        self.needs.retain(|p, _| {
+            !is_cell(p) || self.state.pointer(p).is_some_and(|v| flag(v, "occupied"))
+        });
+        self.slot_hints.retain(|p, _| self.needs.contains_key(p));
         self.needs.remove("/self/uidBase");
-        self.state["self"]["uidBase"] = json!(high);
+        self.state["self"]["uidBase"] = json!(game.uid_seq);
+        let shop = &mut self.state["self"]["shop"];
+        if live.unknown_items > 0
+            && flag(shop, "rewardPending")
+            && list(shop, "rewardQueue").is_empty()
+        {
+            self.needs.remove("/self/shop/rewardOffer");
+            shop["rewardPending"] = json!(false);
+        }
+        true
     }
 
     pub(super) fn missing(&self, action: &Value) -> Vec<String> {

@@ -63,6 +63,31 @@ fn bring(g: &mut Game, sh: &Shared, picks: &Value) -> Res<()> {
     Ok(())
 }
 
+/// Apply the same piece decoder at session open and on subsequent reads.
+pub(super) fn restore_rows(g: &mut Game, own: &Value, changed: impl Fn(&str, &str) -> bool) -> Res<u32> {
+    let d = g.d;
+    let mut item_uid = 1_000_000;
+    for (i, p) in list(own, "hand").iter().enumerate() {
+        if i >= HAND_SIZE { if !p.is_null() { return Err(format!("hand slot {i}")); } continue; }
+        if changed("hand", &i.to_string()) { g.hand[i] = piece(d, p, &mut item_uid)?; }
+    }
+    if let Some(temp) = own["temp"].as_array() {
+        g.temp.resize(temp.len().max(TEMP_SIZE), None);
+        for (i, p) in temp.iter().enumerate() {
+            if changed("temp", &i.to_string()) { g.temp[i] = piece(d, p, &mut item_uid)?; }
+        }
+    }
+    g.board.v.retain(|(k, _)| !changed("board", &key_str(*k)));
+    for v in list(own, "board").iter().filter(|v| !v.is_null()) {
+        let at = |k: &str| int(v, k).map(|x| x as i32).ok_or_else(|| format!("board piece without {k}"));
+        let k = (at("row")?, at("col")?);
+        if changed("board", &key_str(k)) {
+            if let Some(p) = piece(d, v, &mut item_uid)? { g.board.set(k, p); }
+        }
+    }
+    Ok(item_uid)
+}
+
 /// The seat of a request, at the prep of its round. The caller keeps a `ViewGuard` while it uses the seat.
 pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
     let d = &sh.d;
@@ -112,18 +137,7 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     }
     g.command_marks = list(own, "commandMarks").to_vec();
     // ---- pieces
-    let mut item_uid = 1_000_000;
-    for (i, p) in list(own, "hand").iter().enumerate() {
-        if i < HAND_SIZE { g.hand[i] = piece(d, p, &mut item_uid)?; } else if !p.is_null() { return Err(format!("hand slot {i}")); }
-    }
-    let temp = list(own, "temp").iter().map(|p| piece(d, p, &mut item_uid)).collect::<Res<Vec<_>>>()?;
-    for (i, p) in temp.into_iter().enumerate() { if i < g.temp.len() { g.temp[i] = p; } else { g.temp.push(p); } }
-    for v in list(own, "board") {
-        let Some(p) = piece(d, v, &mut item_uid)? else { continue };
-        let at = |k: &str| int(v, k).map(|x| x as i32).ok_or_else(|| format!("board piece {} without {k}", p.uid));
-        let k = (at("row")?, at("col")?);
-        g.board.set(k, p);
-    }
+    let item_uid = restore_rows(&mut g, own, |_, _| true)?;
     let held: Vec<(u16, bool)> = g.hand.iter().chain(g.temp.iter()).flatten().chain(g.board.v.iter().map(|x| &x.1))
         .filter(|p| p.kind == Kind::Chess).map(|p| (d.base_chess(p.id), d.ch(p.id).is_golden)).collect();
     for (base, golden) in held { g.pool.take(base, if golden { d.merge_count(base).max(1) as f64 } else { 1.0 }, true); }

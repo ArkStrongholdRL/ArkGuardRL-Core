@@ -145,7 +145,7 @@ session = engine.restore_session(checkpoint)
 - `observe` 只传本帧读到的值。数组按行替换，单格用 `hand={1: piece}`、`rack={4: None}`、`board={(2, 3): piece}`。同一区域每帧只用一种表示。省略表示没读，`None` 表示空，`{"occupied": True}` 表示占用但身份未知。会话分配新 UID，局部补读无需另传 `uidBase`。
 - 正常进入紧邻的下一回合时传 `match.round` 和 `round_start=True`，返回的 `prep` 描述本轮效果。整备所需的身份未读齐时，补齐观测后执行一次，存档恢复保留这一状态。同帧实测值优先。中途接管不传该标志。只读到合成或补位结果时直接 `observe`，不再发 `gain`。
 - 只修正余额会保留计数。已知计数用 `stats` 覆盖，无法确认的用 `stats={"buys": None, "spent": None, "gold": None}` 等显式置为未知。Core 不根据余额差推断历史。
-- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 3 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
+- `save()` 保存当前引擎、视图和序号。使用同模式、同数据版本的可信 schema 4 存档。Python 会话在创建它的线程上使用，跨线程可保存后在目标线程恢复。
 
 布阵计划本身不改变实局。调用方按实际执行顺序逐步 `issue`，中断后只保留已提交的步骤。
 
@@ -153,7 +153,7 @@ session = engine.restore_session(checkpoint)
 | --- | --- |
 | `buy`、`sell`、`reward` | 沿用单笔格式，奖励使用物理槽位。换组经实际观测确认再传入新的 `rewardOffer`。道具尚未消耗时可传 `sourceItemUid`，明确消耗目标时传 `consumeUid`。 |
 | `refresh`、`freeze`、`upgrade` | 刷新、冻结和升级由引擎处理。 |
-| `gain` | 只在看到原始赠品时提交一次，传 `source`（prep 或 choice）和 `grants`。 |
+| `gain` | 只在看到整批原始赠品时提交一次，数量不齐时保留原状态和序号。只看到部分最终格子时用 `observe` 逐格校准。传 `source`（prep 或 choice）和 `grants`。 |
 | `move` | `uid` 和 `to={"area":"board","row":9,"col":3}`、`dir="RIGHT"`，支持换位和原地转向。撤下用 `to={"area":"hand","idx":4}`。 |
 | `equip`、`destroy` | 穿戴和使用消耗品传 `itemUid` 与 `targetUid`。满装时用 `replaceSlot`（从 0 开始）或 `replaceUid`（也接受 `replace`）指定替换对象。省略时替换最早穿戴的装备，指定对象不匹配时拒绝操作。销毁传 `uid`。 |
 | `command` | 从 `view()["command"]` 读取 `currentCost`、`usable`、`reason` 和 `targets`。传选中的 `target`，可带 `effectId` 和 `price`。 |

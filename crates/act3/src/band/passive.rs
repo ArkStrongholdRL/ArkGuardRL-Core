@@ -451,17 +451,31 @@ impl<'d> Game<'d> {
             return;
         }
         let Some(bi) = p.bond(self) else { return };
-        if self.defer_draw(Draw::Chess(1)) { return; }
-        if let Some(id) = roll_bond(self, bi, false) {
-            if self.grant_chess(id, false, true, "band").is_some() {
-                bump(self, CHIAVE);
-            }
+        // Deferring the identity still consumes this refresh trigger.
+        if self.defer_draw(Draw::Chess(1))
+            || roll_bond(self, bi, false)
+                .and_then(|id| self.grant_chess(id, false, true, "band"))
+                .is_some()
+        {
+            bump(self, CHIAVE);
         }
+    }
+
+    fn item_offer_available(&self, p: Params<'_>) -> bool {
+        round_count(self, "command:equip") + 1.0 <= p.num("n", 0.0)
+    }
+
+    pub(crate) fn has_item_merge_offer(&self) -> bool {
+        self.band_meta_row().into_iter().flat_map(buffs).any(|b| {
+            passive(b) == Some(Passive::MergeItems) && self.item_offer_available(Params(b))
+        })
     }
 
     fn offer_after_item_merge(&mut self, p: Params<'_>) {
         let level = self.shop.level;
-        if bump(self, "command:equip") > p.num("n", 0.0) {
+        let available = self.item_offer_available(p);
+        bump(self, "command:equip");
+        if !available {
             return;
         }
         if self.live.is_some_and(|v| v.projecting) {

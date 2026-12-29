@@ -103,9 +103,9 @@ pub(super) fn execute(
             for grant in grants {
                 let (kind, id) = kind_id(g.d, grant)?;
                 let uid = match kind {
-                    Kind::Chess if grants.len() == 1 => g.acquire_chess(id, source, false, false),
+                    Kind::Chess => g.acquire_chess(id, source, false, false),
                     Kind::Item => g.acquire_item(id, source, false, false, false, true),
-                    _ => return Err("expected one operator or a batch of items".into()),
+                    _ => return Err("expected observed operators or items".into()),
                 }
                 .ok_or("cannot apply observed grant")?;
                 if let Some(index) = grant.get("slot") {
