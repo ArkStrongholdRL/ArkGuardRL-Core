@@ -142,8 +142,11 @@ pub(super) fn resolve_frame(
             }
         }
         if let Some(old) = read.get(&view.state) {
+            // A different explicit UID displaces even a copy of the same card.
+            let replaced = read.value["uid"].is_u64() && read.value["uid"] != old["uid"];
             if old["uid"].is_u64()
-                && (read.value.is_null()
+                && (replaced
+                    || read.value.is_null()
                     || text(&read.value, "id").is_some() && old["id"] != read.value["id"])
             {
                 displaced.push(old);

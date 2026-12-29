@@ -203,6 +203,27 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(view['stats']['refreshes'], 1)
         self.assertEqual(audit.counts['actions']['buy'], 1)
 
+    def test_same_card_swap_preserves_equipment(self):
+        for full in (False, True):
+            for left, right in ((0, 1), (1, 0)):
+                with self.subTest(full=full, left=left):
+                    st = state()
+                    hand = st['self']['hand']
+                    hand[left] = dict(CARD, uid=7, items=[ITEM], itemUids=[8])
+                    hand[right] = dict(CARD, uid=9, items=[ITEM], itemUids=[10])
+                    s = self.start(st)
+                    hand[left] = dict(CARD, uid=9, items=[ITEM])
+                    hand[right] = dict(CARD, items=[ITEM])
+                    if full:
+                        s.observe(1, {'self': {'hand': hand}})
+                    else:
+                        s.observe(1, {}, hand={left: hand[left], right: hand[right]})
+                    row = s.view()['state']['self']['hand']
+                    self.assertEqual([row[i]['uid'] for i in (left, right)], [9, 7])
+                    self.assertEqual([row[i]['itemUids'] for i in (left, right)], [[10], [8]])
+                    self.assertEqual(s.view()['highWater'], 10)
+                    self.assertTrue(s.issue(1, BUY)['applied'])
+
     def test_explicit_move_wins_over_same_slot_guess(self):
         for full in (False, True):
             st = state()
