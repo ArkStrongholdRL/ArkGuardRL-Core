@@ -79,26 +79,29 @@ fn resistance_checks_status_before_shortening_duration() {
 }
 
 #[test]
-fn stack_cap_applies_each_raiser_in_instance_order_at_battle_start() {
-    let mut b = before_start();
-    let u = b.players[0].units[0];
-    b.units[u].mem.insert("commandLayerCapBonus".into(), json!(1));
-    let target = Rc::new(make_it(&b, u, &json!({
-        "effectKey":"NONE", "bb":{"max_add_count_per_battle":2}
-    }), "target"));
-    let factor = Rc::new(make_it(&b, u, &json!({
-        "effectKey":"act3autochess_gar_effect_bondstackmax",
-        "bb":{"use_global_range":1,"max_factor":0.5}
-    }), "factor"));
-    let flat = Rc::new(make_it(&b, u, &json!({
-        "effectKey":"act3autochess_gar_effect_bondstackmax",
-        "bb":{"use_global_range":1,"max_add":2}
-    }), "flat"));
-
-    dispatch_installers(&mut b, vec![target.clone(), factor, flat]);
-    assert_eq!(target.cap.get(), 3.0);
-    b.start();
-    // r129 rounds each multiplication before the next instance runs.
-    assert_eq!(target.cap.get(), 6.0); // floor((2 + 1) * 1.5) + 2
-    assert_eq!(b.error_count, 0);
+fn stack_cap_scales_base_once_before_flat_bonuses_in_either_order() {
+    for flat_first in [false, true] {
+        let mut b = before_start();
+        let u = b.players[0].units[0];
+        b.units[u].mem.insert("commandLayerCapBonus".into(), json!(10));
+        let target = Rc::new(make_it(&b, u, &json!({
+            "effectKey":"NONE", "bb":{"max_add_count_per_battle":2}
+        }), "target"));
+        let raise = |id, bb| Rc::new(make_it(&b, u, &json!({
+            "effectKey":"act3autochess_gar_effect_bondstackmax", "bb":bb
+        }), id));
+        let flat = raise("flat", json!({"use_global_range":1,"max_add":7}));
+        let mut all = vec![target.clone(), flat.clone(),
+            raise("factor1", json!({"use_global_range":1,"max_factor":0.3})),
+            raise("factor2", json!({"use_global_range":1,"max_factor":0.3}))];
+        if !flat_first { all.reverse(); }
+        dispatch_installers(&mut b, all);
+        assert_eq!(target.cap.get().value(), 12.0);
+        b.start();
+        assert_eq!(target.cap.get().value(), 21.0);
+        assert!(flat.cap.get().value().is_infinite());
+        assert_eq!(b.error_count, 0);
+    }
+    assert_eq!(super::scaled_cap(2.0, 0.3, 10.0), 13.0);
+    assert_eq!(super::scaled_cap(10.0, 0.1 + 0.2, 0.0), 13.0);
 }

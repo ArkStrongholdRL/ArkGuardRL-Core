@@ -30,9 +30,9 @@ fn fire_gain(b: &mut Battle, it: &It) -> f64 {
         Some("by_charlevel") => tier_of(b, it.unit) * num(it.bb.get("bond_add_count"), 1.0),
         _ => num(it.bb.get("bond_add_count"), 0.0),
     };
-    let whole = bs(it, "bond_type") == Some("bond_actived_maxstack") && it.cap.get().is_finite();
-    if whole { n = crate::jsmath::min(n.floor(), crate::jsmath::max(0.0, it.cap.get().floor() - it.whole_used.get())); if !(n > 0.0) { return 0.0; } }
-    let added = bonds::gain_layers(b, &pid, &bonds, n, true, Some(it.unit), "garrison", if whole { f64::INFINITY } else { it.cap.get() }, if whole { None } else { Some(&it.cap_key) });
+    let whole = bs(it, "bond_type") == Some("bond_actived_maxstack") && it.cap.get().value().is_finite();
+    if whole { n = crate::jsmath::min(n.floor(), crate::jsmath::max(0.0, it.cap.get().value().floor() - it.whole_used.get())); if !(n > 0.0) { return 0.0; } }
+    let added = bonds::gain_layers(b, &pid, &bonds, n, true, Some(it.unit), "garrison", if whole { f64::INFINITY } else { it.cap.get().value() }, if whole { None } else { Some(&it.cap_key) });
     if whole && added > 0.0 { it.whole_used.set(it.whole_used.get() + n); }
     added
 }

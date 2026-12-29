@@ -4,9 +4,9 @@ use crate::sim::content::enemy_timing;
 use crate::sim::content::enemies::{Ability, EnemyAb};
 use crate::sim::content::enemies::archetypes::timed;
 use crate::sim::content::enemies::helpers::{
-    ab_fn, allies_all, area_allies, area_allies_in_tiles, elem, hurt, nearest_ally, rtv, skb, tick_fn,
+    ab_fn, can_cast, allies_all, area_allies, area_allies_in_tiles, elem, hurt, nearest_ally, rtv, skb, tick_fn,
 };
-use crate::sim::unit::{BuffSpec, UId};
+use crate::sim::unit::{BuffSpec, Flags, UId};
 use crate::sim::Battle;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -14,7 +14,53 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Default)]
-struct EelSt { stacks: HashMap<u32, f64>, boost: bool, weather: f64, jump: Option<(u32, f64)>, last: Option<u32> }
+struct EelSt { polls: u32, cast: Option<u32>, stacks: HashMap<u32, f64>, boost: bool, weather: f64, jump: Option<(u32, f64)>, last: Option<u32> }
+
+fn end_shield_cast(b: &mut Battle, e: UId, state: &RefCell<EelSt>) {
+    if state.borrow_mut().cast.take().is_some() { b.remove_buff_key(e, "ab:channel"); }
+}
+
+fn eel_blocked(b: &mut Battle, e: UId, state: &RefCell<EelSt>) {
+    end_shield_cast(b, e, state);
+    if b.remove_buff_key(e, "reg:shield") > 0 { state.borrow_mut().boost = true; }
+}
+
+fn shield_tick(b: &mut Battle, e: UId, state: &RefCell<EelSt>, dt: f64, dr: f64) {
+    // Node waits for the nearest tick, but frame 26 lands on the first tick
+    // past 26/30 s. Scale the clip for Core's 20 Hz boss battles too.
+    let wait = |seconds: f64| (seconds / dt).round().max(1.0) as u32;
+    let strike = ((26.0 / 30.0) / dt + 1e-6).floor() as u32 + 1;
+    let cast = state.borrow().cast;
+    if b.units[e].blocked_by.is_some() {
+        eel_blocked(b, e, state);
+    } else if let Some(n) = cast {
+        if !can_cast(b, e, false) {
+            end_shield_cast(b, e, state);
+        } else {
+            state.borrow_mut().cast = Some(n + 1);
+            if n + 1 == strike {
+                let m = (1.0 - dr).max(0.0);
+                let mut bs = BuffSpec::new("reg:shield");
+                bs.persist = true;
+                bs.mods = Some(vec![("physTakenMul".into(), m), ("artsTakenMul".into(), m)]);
+                b.add_buff(e, bs);
+            }
+            if n + 1 >= wait(50.0 / 30.0) { end_shield_cast(b, e, state); }
+        }
+    }
+    state.borrow_mut().polls += 1;
+    let u = &b.units[e];
+    if state.borrow().polls % wait(0.1) == 0 && u.blocked_by.is_none() && !u.swing
+        && b.time >= u.atk_stand_until - 1e-6 && state.borrow().cast.is_none()
+        && !u.has_buff("reg:shield") && can_cast(b, e, false)
+    {
+        state.borrow_mut().cast = Some(0);
+        let mut bs = BuffSpec::new("ab:channel");
+        bs.persist = true;
+        bs.flags = Some(Flags::of(&["disarm"]));
+        b.add_buff(e, bs);
+    }
+}
 
 pub(super) fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
     let ratio = rtv(ab, "Passive.attack@ep_damage_ratio", 0.4);
@@ -33,15 +79,19 @@ pub(super) fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
     let st = Rc::new(RefCell::new(EelSt::default()));
     let (s1, s2, s3) = (st.clone(), st.clone(), st.clone());
     let dis = sk(ab, "Discharge");
+    let blocked = st.clone();
     vec![
         Some(Ability {
+            blocked: ab_fn(move |_, bt, e, _| {
+                eel_blocked(bt, e, &blocked);
+                false
+            }),
+            status: ab_fn(move |_, bt, e, _| {
+                if !can_cast(bt, e, false) { end_shield_cast(bt, e, &st); }
+                false
+            }),
             tick: tick_fn(move |bt, e, _a, dt| {
-                if bt.units[e].blocked_by.is_some() {
-                    if bt.units[e].has_buff("reg:shield") { bt.remove_buff_key(e, "reg:shield"); s1.borrow_mut().boost = true; }
-                } else if !bt.units[e].has_buff("reg:shield") {
-                    let m = crate::jsmath::max(0.0, 1.0 - dr);
-                    let mut bs = BuffSpec::new("reg:shield"); bs.persist = true; bs.mods = Some(vec![("physTakenMul".into(), m), ("artsTakenMul".into(), m)]); bt.add_buff(e, bs);
-                }
+                shield_tick(bt, e, &s1, dt, dr);
                 if !(weather_iv > 0.0) { return; }
                 { let mut s = s1.borrow_mut(); s.weather += dt; if s.weather + 1e-9 < weather_iv { return; } s.weather = 0.0; }
                 if enemy_timing::enabled("thunder") {
