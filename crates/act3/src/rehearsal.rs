@@ -44,6 +44,8 @@ impl<'d> Entry<'d> {
         for (i, rng) in [&mut seat.rng_shop, &mut seat.rng_waves, &mut seat.rng_draft, &mut seat.rng_bots, &mut seat.rng_meta].into_iter().enumerate() {
             *rng = Rng::new(own.wrapping_add((i as u32 + 1).wrapping_mul(0x9e37_79b9)));
         }
+        // Some commanders draw their battle from the match seed, which would show the fight to come as well.
+        seat.seed = own;
         crate::live::prep_end(&mut seat);
         Self { seat, plan, source, pos }
     }
