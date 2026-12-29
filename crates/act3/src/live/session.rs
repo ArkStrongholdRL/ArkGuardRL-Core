@@ -15,6 +15,8 @@ struct Pending {
     seq: u64,
     action: Value,
     before: View,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    layout_needs: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -376,9 +378,10 @@ impl Session {
                 let areas: Vec<_> = AREAS
                     .into_iter()
                     .filter(|k| {
-                        self.pending
-                            .iter()
-                            .any(|p| p.before.state["self"][*k] != self.current.state["self"][*k])
+                        self.pending.iter().any(|p| {
+                            p.layout_needs.contains(*k)
+                                || p.before.state["self"][*k] != self.current.state["self"][*k]
+                        })
                     })
                     .collect();
                 Ok(
@@ -478,6 +481,7 @@ impl Session {
                 seq,
                 action: a.clone(),
                 before,
+                layout_needs: BTreeSet::new(),
             });
         }
         self.seq = seq;
@@ -626,14 +630,20 @@ impl Session {
                 }
             }
         }
-        let mut next = conflict
-            .as_ref()
-            .map_or(&self.current, |(i, _)| &self.pending[*i].before)
-            .clone();
-        let mut unconfirmed = Vec::new();
-        if unknown && conflict.is_none() {
-            next = self.pending[0].before.clone();
-            unconfirmed.extend(self.pending.iter().map(|p| p.seq));
+        // A known miss identifies the rejected suffix, not a receipt for
+        // earlier inputs. At a round boundary also discard the unknown prefix.
+        let rejected_from = conflict.as_ref().map_or(self.pending.len(), |(i, _)| *i);
+        let rollback_from = if unknown { 0 } else { rejected_from };
+        let unconfirmed: Vec<_> = self.pending[rollback_from..rejected_from]
+            .iter()
+            .map(|p| p.seq)
+            .collect();
+        let rollback = self.pending.get(rollback_from);
+        let mut next = rollback.map_or(&self.current, |p| &p.before).clone();
+        if let Some(p) = rollback {
+            for area in &p.layout_needs {
+                next.invalidate(area, "layout depended on rolled back input");
+            }
         }
         if round > old_round {
             next.stats
@@ -696,6 +706,10 @@ impl Session {
             }
         }
         for (i, item) in rack_reads {
+            // A partial read cannot reconstruct a discarded equipment row.
+            if next.needs.contains_key("/self/temp") {
+                continue;
+            }
             *next.state["self"]["temp"]
                 .as_array_mut()
                 .and_then(|row| row.get_mut(i))
@@ -788,15 +802,36 @@ impl Session {
                 next.state.pointer(p).is_none()
             }
         });
-        let removed = conflict
-            .as_ref()
-            .map(|(i, _)| self.pending[*i..].iter().map(|p| p.seq).collect::<Vec<_>>())
-            .unwrap_or_default();
-        if let Some((i, _)) = &conflict {
-            self.pending.truncate(*i);
-        }
+        let removed: Vec<_> = self.pending[rejected_from..]
+            .iter()
+            .map(|p| p.seq)
+            .collect();
+        self.pending.truncate(rollback_from);
         if flag(req, "confirm") || round > old_round {
             self.pending.clear();
+        }
+        if flag(req, "layout") && !self.pending.is_empty() {
+            // A layout is real, but does not confirm a purchase. Carry the
+            // move into each rollback point only if its source and destination
+            // rows were unchanged. Never install just one side of a move.
+            let own = &self.current.state["self"];
+            let changed: Vec<_> = AREAS
+                .into_iter()
+                .filter(|k| own[*k] != next.state["self"][*k])
+                .collect();
+            for p in &mut self.pending {
+                let saved = &mut p.before.state["self"];
+                if changed
+                    .iter()
+                    .all(|&k| saved[k] == own[k] && !p.layout_needs.contains(k))
+                {
+                    for &k in &changed {
+                        saved[k] = next.state["self"][k].clone();
+                    }
+                } else {
+                    p.layout_needs.extend(changed.iter().map(|&k| k.to_owned()));
+                }
+            }
         }
         self.current = next;
         self.high_water = high;
