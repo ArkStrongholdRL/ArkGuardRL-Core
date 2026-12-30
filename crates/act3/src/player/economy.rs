@@ -73,7 +73,7 @@ impl<'d> Game<'d> {
     /// economy.js priceOf (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
     pub fn price_of(&mut self, slot: &Slot) -> f64 { self.jsf_in(1, true); let r = self.price_of_js(slot); self.jsf_out(1, true); r }
     fn price_of_js(&mut self, slot: &Slot) -> f64 {
-        if self.live.is_some() { return slot.base_price; }
+        if slot.quoted { return slot.base_price; }
         let mut ev = Ev { slot: Some(slot.clone()), kind: Some(slot.kind.as_str()), price: slot.base_price, ..Default::default() };
         self.dispatch(Hook::Price, &mut ev);
         let p = ev.price;
@@ -85,11 +85,11 @@ impl<'d> Game<'d> {
         let id = self.pool.roll_ex(&mut self.rng_shop, self.shop.level, None, None, &extra);
         self.diy_drawn(id, "shop");
         let id = id?;
-        Some(Slot { kind: Kind::Chess, id, base_price: self.d.chess_price(id), frozen: false, sold: false })
+        Some(Slot { kind: Kind::Chess, id, base_price: self.d.chess_price(id), quoted: false, frozen: false, sold: false })
     }
     fn roll_item_slot(&mut self) -> Option<Slot> {
         let id = self.roll_item(self.shop.level)?;
-        Some(Slot { kind: Kind::Item, id, base_price: self.d.item_price(id), frozen: false, sold: false })
+        Some(Slot { kind: Kind::Item, id, base_price: self.d.item_price(id), quoted: false, frozen: false, sold: false })
     }
     /// SharedPool.rollItem(rng, maxTier, itemPool, null)
     pub fn roll_item(&mut self, max_tier: i64) -> Option<IId> {
@@ -167,7 +167,7 @@ impl<'d> Game<'d> {
             let id = self.pool.roll_ex(&mut self.rng_shop, self.shop.level, None, Some(&f), &extra);
             self.diy_drawn(id, "shop");
             let id = match id { Some(x) => x, None => continue };
-            self.shop.slots[iu] = Some(Slot { kind: Kind::Chess, id, base_price: self.d.chess_price(id), frozen: false, sold: false });
+            self.shop.slots[iu] = Some(Slot { kind: Kind::Chess, id, base_price: self.d.chess_price(id), quoted: false, frozen: false, sold: false });
             found += 1;
         }
     }

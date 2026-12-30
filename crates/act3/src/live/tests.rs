@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn imported_stock_survives_sale_and_merge() {
+    let sh = Shared::load_mode(None, "mode_single_20");
+    let d = &sh.d;
+    let id = d.cid("chess_char_1_01_a").unwrap();
+    let req = json!({"state":{"match":{"round":9}, "self":{"lp":20, "funds":10, "bandId":"band_bonus",
+        "shop":{"level":4, "slots":[]}, "hand":[{"kind":"chess","id":"chess_char_1_01_a","uid":1}], "board":[]}}});
+    let (mut g, _) = seat(&sh, &req).unwrap();
+    let before = g.pool_left(id) + 1;
+    assert_eq!(g.piece(1).unwrap().pool_copies, 1);
+    let mut sold = g.clone();
+    sold.sell(1).unwrap();
+    assert_eq!(sold.pool_left(id), before);
+    for _ in 1..d.merge_count(id) { g.acquire_chess(id, "buy", true, false).unwrap(); }
+    let elite = g.all_chess()[0];
+    assert_eq!(g.piece(elite).unwrap().pool_copies, d.golden_copies());
+    assert_eq!(g.pool_left(id), before - d.golden_copies());
+    g.sell(elite).unwrap();
+    assert_eq!(g.pool_left(id), before);
+}
+
+#[test]
+fn imported_price_is_final_until_replaced() {
+    let sh = Shared::load_mode(None, "mode_single_20");
+    let req = json!({"state":{"match":{"round":9}, "self":{"lp":20, "funds":2, "bandId":"band_bonus",
+        "shop":{"level":4,"slots":[{"kind":"chess","id":"chess_char_2_17_a","price":2}]},
+        "bonds":[{"bondId":"visiShip","layers":80}],"hand":[],"board":[]}},
+        "stats":{"counters":{"bondaddon:visi:disc":1}}});
+    let (mut g, _) = seat(&sh, &req).unwrap();
+    let mut slot = g.shop.slots[0].clone().unwrap();
+    assert_eq!(g.price_of(&slot), 2.);
+    slot.quoted = false;
+    assert_eq!(g.price_of(&slot), 1.);
+    g.buy(0).unwrap();
+    assert_eq!(g.funds, 0.);
+}
+
+#[test]
 fn rehearsal_rescales_the_round_but_not_the_leader_pool() {
     let live = LiveView { enemy_scale: Some((12.0, 1.3)), enemy_attack: Some((3.0, 30.0)), ..Default::default() };
     let base = json!({ "hpMul": 8.0, "atkMul": 2.0, "speedMul": 1.0 });

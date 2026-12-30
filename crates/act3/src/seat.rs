@@ -176,7 +176,7 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
             if x.is_null() { slots.push(None); continue; }
             let (kind, id, price) = piece(x.get("id").unwrap_or(&Value::Null))?;
             let flag = |k: &str| x.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
-            slots.push(Some(Slot { kind, id, base_price: num(x, "basePrice").unwrap_or(price), frozen: flag("frozen"), sold: flag("sold") }));
+            slots.push(Some(Slot { kind, id, base_price: num(x, "basePrice").unwrap_or(price), quoted: false, frozen: flag("frozen"), sold: flag("sold") }));
         }
         if slots.len() > (chess + items) as usize {
             return Err(format!("start.shop: too many slots for level {}", g.shop.level));

@@ -366,6 +366,7 @@ fn preview_runs_prep_end_without_consuming_a_prep() {
         kind: Kind::Chess,
         id: d.cid("chess_char_3_13_a").unwrap(),
         base_price: 3.0,
+        quoted: false,
         frozen: false,
         sold: false,
     })];

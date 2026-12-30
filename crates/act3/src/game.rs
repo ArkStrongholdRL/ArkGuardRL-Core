@@ -89,6 +89,9 @@ pub struct Slot {
     pub kind: Kind, // chess | item
     pub id: u16,
     pub base_price: f64,
+    /// The screen already applied price hooks. A rerolled offer starts unquoted.
+    #[serde(default)]
+    pub quoted: bool,
     pub frozen: bool,
     pub sold: bool,
 }

@@ -608,7 +608,7 @@ mod invalid_cands_tests {
         assert!(g.hand_slot(Kind::Chess).is_none(), "整备区 is full");
         assert_eq!(g.count_copies(d.ch(pair).base), 2, "the pair is still two copies");
         if g.shop.slots.is_empty() { g.shop.slots.push(None); }
-        g.shop.slots[0] = Some(Slot { kind: Kind::Chess, id: pair, base_price: d.ch(pair).price.unwrap(), frozen: false, sold: false });
+        g.shop.slots[0] = Some(Slot { kind: Kind::Chess, id: pair, base_price: d.ch(pair).price.unwrap(), quoted: false, frozen: false, sold: false });
         assert!(g.completes_chess_merge(pair), "the shop copy would complete the merge");
         let buys = econ(&mut g, tabs, gains).into_iter().filter(|c| matches!(c.act, Act::Buy(0))).count();
         assert_eq!(g.buy(0), Err("HAND_FULL"), "the engine refuses the purchase");

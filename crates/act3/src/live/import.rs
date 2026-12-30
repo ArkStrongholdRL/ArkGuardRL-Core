@@ -161,9 +161,18 @@ pub(crate) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
 
 pub(super) fn stock(g: &mut Game) {
     let d = g.d;
-    let held: Vec<(u16, bool)> = g.hand.iter().chain(g.temp.iter()).flatten().chain(g.board.v.iter().map(|x| &x.1))
-        .filter(|p| p.kind == Kind::Chess).map(|p| (d.base_chess(p.id), d.ch(p.id).is_golden)).collect();
-    for (base, golden) in held { g.pool.take(base, if golden { d.merge_count(base).max(1) as f64 } else { 1.0 }, true); }
+    // Approximate unknown acquisition histories consistently: every copy we debit must
+    // also be available to a later merge or sale. The ordinary pool was reset by bans().
+    if let Some(diy) = &mut g.diy {
+        for (_, stock) in &mut diy.stock { stock.left = stock.cap; }
+    }
+    for uid in g.all_chess() {
+        let id = g.piece(uid).unwrap().id;
+        let base = d.base_chess(id);
+        let n = if d.ch(id).is_golden { d.golden_copies() } else { 1 };
+        let taken = g.pool_take(base, n as f64, true);
+        g.piece_mut(uid).unwrap().pool_copies = taken;
+    }
 }
 
 pub(super) fn restore_bonds(g: &mut Game, own: &Value) {
@@ -256,7 +265,7 @@ pub(super) fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
     if let Some(slots) = shop["slots"].as_array() {
         g.shop.slots = slots.iter().map(|s| {
             let Some(price) = num(s, "price").filter(|p| *p >= 0. && text(s, "id").is_some()) else { return Ok(None); };
-            kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: price, frozen: flag(s, "frozen"), sold: flag(s, "sold") }))
+            kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: price, quoted: true, frozen: flag(s, "frozen"), sold: flag(s, "sold") }))
         }).collect::<Res<_>>()?;
     }
     Ok(())

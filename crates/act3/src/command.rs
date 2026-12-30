@@ -256,7 +256,7 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
                 g.begin_command_prep();
                 let id = d.cid(reference["victoria"].as_str().unwrap()).unwrap();
                 for _ in 0..3 {
-                    let slot = Slot { kind: Kind::Chess, id, base_price: 0.0, frozen: false, sold: true };
+                    let slot = Slot { kind: Kind::Chess, id, base_price: 0.0, quoted: false, frozen: false, sold: true };
                     g.dispatch(Hook::Buy, &mut Ev { kind: Some("chess"), slot: Some(slot), ..Default::default() });
                 }
                 json!(g.item_cards().iter().map(|p| &d.it(p.id).id).collect::<Vec<_>>())
@@ -283,14 +283,14 @@ console.log(JSON.stringify({chess,item,victoria,cases}));
                     if band == "band_upgrade" { assert!(g.promote(uid)); }
                     if band == "band_jenga" { g.bonds.fill(None); }
                     if band == "band_pudd" {
-                        g.shop.slots.push(Some(Slot { kind: Kind::Item, id: iid, base_price: 0.0, frozen: false, sold: false }));
+                        g.shop.slots.push(Some(Slot { kind: Kind::Item, id: iid, base_price: 0.0, quoted: false, frozen: false, sold: false }));
                         target = CommandTarget::Shop(0);
                     }
                 } else if case["op"] == "frozen" {
                     g.shop.layout = Some((0, 1));
-                    g.shop.slots.push(Some(Slot { kind: Kind::Item, id: iid, base_price: 0.0, frozen: true, sold: false }));
+                    g.shop.slots.push(Some(Slot { kind: Kind::Item, id: iid, base_price: 0.0, quoted: false, frozen: true, sold: false }));
                 } else if band == "band_closeout" && case["op"] != "empty" {
-                    g.shop.slots.push(Some(Slot { kind: Kind::Chess, id: cid, base_price: 0.0, frozen: false, sold: false }));
+                    g.shop.slots.push(Some(Slot { kind: Kind::Chess, id: cid, base_price: 0.0, quoted: false, frozen: false, sold: false }));
                 }
                 let ok = g.use_command(target);
                 let skill = g.command_skill().unwrap();
