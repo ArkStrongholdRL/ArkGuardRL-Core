@@ -74,7 +74,7 @@ pub(super) fn summary(o: &Offer) -> Value {
     json!({"source":o.source,"tier":o.tier,"picks":o.picks})
 }
 
-fn command(g: &Game) -> Option<Value> {
+pub fn command(g: &Game) -> Option<Value> {
     let skill = g.command_skill()?;
     let effect = text(skill, "effectId")?;
     let rec = g.command.as_ref()?.records.iter().find(|r| r.effect_id == effect)?;
@@ -106,12 +106,17 @@ pub(in crate::live) fn own(g: &Game) -> Value {
         own["command"] = c;
     }
     let shop = &g.shop;
+    // Price hooks take a mutable seat. Projection must leave the original untouched.
+    let mut probe = None;
     let slots: Vec<_> = shop
         .slots
         .iter()
         .map(|s| {
             s.as_ref().map(|x| {
-                let mut v = card(g.d, x.kind, x.id, x.base_price, x.sold);
+                let price = if x.quoted || x.sold { x.base_price } else {
+                    probe.get_or_insert_with(|| g.clone()).price_of(x)
+                };
+                let mut v = card(g.d, x.kind, x.id, price, x.sold);
                 v["frozen"] = json!(x.frozen);
                 v
             })

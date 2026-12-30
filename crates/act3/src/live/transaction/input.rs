@@ -64,7 +64,11 @@ fn restore_counters(g: &mut Game, stats: &Value) -> Res<()> {
     if let Some(counters) = stats["counters"].as_object() {
         g.counters.clear();
         for (key, value) in counters {
-            g.set_counter(key, value.as_f64().ok_or("invalid counter")?);
+            if key == crate::band::DISCOUNTS && value.is_array() {
+                g.counters.insert(key.clone(), value.clone());
+            } else {
+                g.set_counter(key, value.as_f64().ok_or("invalid counter")?);
+            }
         }
     }
     Ok(())
@@ -81,7 +85,6 @@ pub(in crate::live) fn restore_observed(g: &mut Game, own: &Value, stats: &Value
         g.band_id = Some(band.into());
         g.sync_command();
     }
-    super::restore_shop(g, &own["shop"])?;
     if own["bonds"].is_array() {
         super::super::import::restore_bonds(g, own);
     }
@@ -107,5 +110,6 @@ pub(in crate::live) fn restore_observed(g: &mut Game, own: &Value, stats: &Value
             g.add_effect(effect.as_object().unwrap().clone());
         }
     }
-    Ok(())
+    // The observed bonds, funds and counters must be in place for price probes.
+    super::restore_shop(g, &own["shop"])
 }

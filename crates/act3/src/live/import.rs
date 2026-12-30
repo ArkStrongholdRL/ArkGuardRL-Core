@@ -155,7 +155,7 @@ pub(crate) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     stock(&mut g);
     super::transaction::restore_observed(&mut g, own, &req["stats"])?;
     g.recompute();
-    if let Some(c) = own.get("command") { restore_command(&mut g, c)?; }
+    restore_command_and_slots(&mut g, own)?;
     Ok((g, known))
 }
 
@@ -262,10 +262,31 @@ pub(super) fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
     if let Some(frozen) = shop["frozen"].as_bool() { g.shop.frozen = frozen; }
     if let Some(n) = int(shop, "freeRefreshes") { g.shop.free_refreshes = n; }
     if let Some(n) = num(shop, "upgradePrice") { g.shop.upgrade_price = n; }
-    if let Some(slots) = shop["slots"].as_array() {
+    Ok(())
+}
+
+// A drafted command may supply the price hook. Restore it after syncing the seat
+// and before comparing any screen quote with the catalog.
+pub(super) fn restore_command_and_slots(g: &mut Game, own: &Value) -> Res<()> {
+    if let Some(c) = own.get("command") { restore_command(g, c)?; }
+    let d = g.d;
+    if let Some(slots) = own["shop"]["slots"].as_array() {
         g.shop.slots = slots.iter().map(|s| {
             let Some(price) = num(s, "price").filter(|p| *p >= 0. && text(s, "id").is_some()) else { return Ok(None); };
-            kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: price, quoted: true, frozen: flag(s, "frozen"), sold: flag(s, "sold") }))
+            let (kind, id) = kind_id(d, s)?;
+            let base_price = match kind {
+                Kind::Chess => d.chess_price(id),
+                Kind::Item => d.item_price(id),
+                Kind::Token => return Err("summon in shop".into()),
+            };
+            let mut slot = Slot { kind, id, base_price, quoted: false, frozen: flag(s, "frozen"), sold: flag(s, "sold") };
+            // Recompute a known discount on every purchase. Only an unexplained
+            // quote needs to bypass the price hook for this particular offer.
+            if slot.sold || g.price_of(&slot) != price {
+                slot.base_price = price;
+                slot.quoted = true;
+            }
+            Ok(Some(slot))
         }).collect::<Res<_>>()?;
     }
     Ok(())
