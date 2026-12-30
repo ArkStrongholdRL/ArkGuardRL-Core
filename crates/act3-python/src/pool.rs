@@ -48,7 +48,11 @@ impl Act3State {
 
 /// raised through the game loop to leave a match early
 pub(super) struct Leave;
-pub(super) enum Cmd { Layout(Plan), New(u64, Job), Act(usize), Save(mpsc::Sender<Act3State>), Describe(mpsc::Sender<String>) }
+pub(super) enum Cmd {
+    Layout(Plan), New(u64, Job), Act(usize), Save(mpsc::Sender<Act3State>), Describe(bool, mpsc::Sender<String>),
+    #[cfg(feature = "native-placement")]
+    Propose(Arc<Models>, mpsc::Sender<Result<String, String>>),
+}
 pub(super) struct Decision { tok: Toks, cands: Vec<Cand>, phase: u8, round: i16, core: i16, bond: [f32; 4] }
 pub(super) enum Event { Layout(u64, String), Decision(Box<Decision>), Done(String), Error(String) }
 type Sent = (usize, u64, Event);
@@ -106,12 +110,27 @@ impl Seat<'static> for Driver<'_> {
                 Ok(Cmd::New(ep, job)) => { *self.next = Some((ep, job)); resume_unwind(Box::new(Leave)); }
                 Ok(Cmd::Save(r)) => self.save_to(r),
                 Ok(Cmd::Layout(_)) => unreachable!(),
-                Ok(Cmd::Describe(r)) => {
+                #[cfg(feature = "native-placement")]
+                Ok(Cmd::Propose(..)) => unreachable!(),
+                Ok(Cmd::Describe(for_start, r)) => {
                     let mut v = round_detail(g, g.round, vec![]);
                     let o = v.as_object_mut().unwrap();
                     o.remove("acts");
                     o.insert("phase".into(), json!(phase));
                     o.insert("stage".into(), json!(g.stage_id));
+                    if for_start {
+                        o.insert("boss".into(), json!(g.boss_id));
+                        o.insert("diy".into(), json!(g.diy.iter().flat_map(|s| s.roster.iter().map(|p| {
+                            let c = s.cand(p);
+                            json!({"id": c.char_id, "tier":p.tier, "skill":c.skill_index})
+                        })).collect::<Vec<_>>()));
+                        o.insert("offers".into(), json!({"freeRefreshes":g.shop.free_refreshes,
+                            "frozen":g.shop.frozen, "upgradePrice":g.shop.upgrade_price,
+                            "slots":g.shop.slots.iter().map(|s| s.as_ref().map(|s| json!({
+                                "id":if s.kind == stronghold_rs::game::Kind::Chess { &g.d.ch(s.id).id } else { &g.d.it(s.id).id },
+                                "frozen":s.frozen, "sold":s.sold, "basePrice":s.base_price
+                            }))).collect::<Vec<_>>()}));
+                    }
                     o.insert("shop".into(), Value::Array(g.shop.slots.iter().map(|s| json!(s.as_ref().map(|s| match s.kind {
                         stronghold_rs::game::Kind::Chess => g.d.ch(s.id).id.clone(), _ => g.d.it(s.id).id.clone() }))).collect()));
                     o.insert("disabled".into(), json!(g.disabled_bonds.iter().map(|b| g.d.bond(*b).id.clone()).collect::<Vec<_>>()));
@@ -266,7 +285,18 @@ impl Act3Pool {
         self.begin(env, job)
     }
     fn save(&mut self, py: Python<'_>, env: usize) -> PyResult<Act3State> { self.ask(py, env, Cmd::Save) }
-    fn describe(&mut self, py: Python<'_>, env: usize) -> PyResult<String> { self.ask(py, env, Cmd::Describe) }
+    #[pyo3(signature = (env, *, for_start=false))]
+    fn describe(&mut self, py: Python<'_>, env: usize, for_start: bool) -> PyResult<String> {
+        self.ask(py, env, |reply| Cmd::Describe(for_start, reply))
+    }
+
+    /// Score without submitting a layout. Only the waiting worker has its V3 prep context.
+    #[cfg(feature = "native-placement")]
+    fn propose(&mut self, py: Python<'_>, env: usize, request_id: u64, name: &str) -> PyResult<String> {
+        if self.env(env)?.st != St::Layout(request_id) { return Err(bad("stale placement request")); }
+        let model = self.models.get(name).cloned().ok_or_else(|| bad(format!("unknown placement {name}")))?;
+        self.ask(py, env, |reply| Cmd::Propose(model, reply))?.map_err(bad)
+    }
     fn act(&mut self, envs: Vec<usize>, actions: Vec<usize>) -> PyResult<()> {
         if envs.len() != actions.len() { return Err(bad("envs and actions differ in length")); }
         for (&i, &a) in envs.iter().zip(&actions) {

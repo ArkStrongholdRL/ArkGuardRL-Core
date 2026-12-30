@@ -146,6 +146,8 @@ impl<'d> RoundState<'d> {
         }
         self.end_prep(run, details);
         self.outcome = self.combat(run);
+        // A screen describes only the imported wave. Future rounds use their own scales and field.
+        self.g.live = None;
         self.outcome.is_none()
     }
 
@@ -232,7 +234,13 @@ impl<'d> RoundState<'d> {
                 setup.hidden_boss_id = Some(id.into());
             }
             g.setup = setup;
-            g.live = None;
+            if let Some(picks) = screen["self"]["diy"].as_object() {
+                assert!(picks.values().filter(|v| v["charId"].is_string()).count()
+                    == g.diy.as_ref().map_or(0, |s| s.roster.len()),
+                    "start.screen: unknown DIY pick, use Act3Env(data, all_diy=True) with matching data");
+            }
+            assert!(!g.all_chess().iter().any(|&u| g.diy_unfilled(g.piece(u).unwrap().id)),
+                    "start.screen: missing DIY assignment");
             g.real_battles = self.g.real_battles;
             g.wrs_s = self.g.wrs_s;
             g.preps_ended = self.r - 1;

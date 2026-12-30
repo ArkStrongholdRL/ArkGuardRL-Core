@@ -507,7 +507,7 @@ impl<'d> RoundState<'d> {
             let edit = if let Some(screen) = edit.get("screen") {
                 assert!(fresh && crate::seat::mid(edit) && edit["round"].is_i64()
                     && edit["round"] == screen["match"]["round"]
-                    && edit.as_object().unwrap().keys().all(|k| matches!(k.as_str(), "screen" | "round" | "mid" | "st")),
+                    && edit.as_object().unwrap().keys().all(|k| matches!(k.as_str(), "screen" | "round" | "mid" | "st" | "keep")),
                     "start.screen: expected a fresh mid-prep screen with matching round");
                 setup = serde_json::json!({"mid": true, "round": edit["round"]});
                 &setup
