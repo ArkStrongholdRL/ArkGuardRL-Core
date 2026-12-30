@@ -75,9 +75,9 @@ env.register_placement("rehearsed", "formation-v2.genrs", rehearse=(16, 6))
 obs, result = env.reset(1, placement="rehearsed")
 ```
 
-- 候选依次为权重给出的阵型、引擎的初始阵型，以及直接布阵权重内部排在后面的阵型。不合法的候选直接跳过。
+- 候选依次为权重给出的阵型、基于首阵的休整期位置微调（最多两个）、引擎的初始阵型，以及直接布阵权重内部排在后面的阵型。不合法的候选直接跳过。
 - 每个候选先打 2 场，前 4 名（含权重给出的阵型）打满设定的场数。只有得分严格更高时才替换权重给出的阵型。
-- 普通回合按漏怪扣血、层数和击杀计分，首领回合按伤害占比和击杀时间计分。
+- 普通回合按漏怪扣血、层数和击杀计分，首领回合按伤害占比和击杀时间计分。若还有下一次休整期，首领战得分几乎相同时优先保留位置收益更高的阵型。
 - 每个候选先在自己的副本上走完备战结束结算（`PrepEnd`），再开打。预演使用单独的种子，不读取本局的随机数，也不改动对局状态。结果可以照常用 `recorded` 回放。
 - 每回合多打约 46 场战斗，适合评测和实战。训练采样请用不带 `rehearse` 的注册名。
 
@@ -89,6 +89,8 @@ from arkguardrl_core.live import Formation
 formation = Formation("formation-v2.genrs")
 answer = engine.layout(state, formation, fill=True, rehearse=(16, 6), seconds=5)
 ```
+
+不预演时可用 `engine.layout(state, formation, adjustPositional=True)`，默认关闭。微调尝试转向、移动或换位，只接受合法且全阵休整期位置估分严格提高的方案，不评估战斗损失。当前回合计入休整结束效果，仅在还有下一回合时计入休整开始效果。
 
 敌人预览对应多种波次时，各场依次轮换这些波次。`source` 是选中的来源，`gain` 是得分提升。
 

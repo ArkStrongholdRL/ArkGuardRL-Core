@@ -16,6 +16,19 @@ fn text_cap(desc: &str) -> Option<f64> {
 }
 
 impl Game<'_> {
+    pub(crate) fn upgrade_reward(&self, g: &Garrison, piece: &Piece, extra: i64) -> (String, f64) {
+        let bb = &g.bb;
+        let key = &g.effect_key;
+        let base = self.d.base_chess(piece.id);
+        let ck = format!("garrison:upgrade:{}:{}", self.d.ch(base).id, key);
+        let fired = self.counter(&ck).floor().max(0.0) + extra as f64;
+        let base_n = bnum(bb.get("count"), 0.0); let delta = bnum(bb.get("delta_count"), 0.0);
+        let cap = base_n + if has_key(bb, "max_count") { bnum(bb.get("max_count"), 0.0) } else { f64::INFINITY };
+        let interval = 1f64.max(bnum(bb.get("n"), 1.0).floor());
+        let give = 0f64.max((base_n + (fired / interval).floor() * delta).min(cap));
+        (ck, give)
+    }
+
     /// refreshPieces: board chess (reading order) then hand chess, with where each stood
     pub(super) fn refresh_pieces(&self) -> Vec<(Piece, &'static str)> {
         let mut out = vec![];
@@ -339,13 +352,7 @@ impl Game<'_> {
                 }
             }
             "SERVER_ADD_BOND_UPGRADE_LAYER" | "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" => {
-                let base = self.d.base_chess(copied_from.unwrap_or(piece).id);
-                let ck = format!("garrison:upgrade:{}:{}", self.d.ch(base).id, key);
-                let fired = self.counter(&ck).floor().max(0.0);
-                let base_n = bnum(bb.get("count"), 0.0); let delta = bnum(bb.get("delta_count"), 0.0);
-                let cap = base_n + if has_key(bb, "max_count") { bnum(bb.get("max_count"), 0.0) } else { f64::INFINITY };
-                let interval = 1f64.max(bnum(bb.get("n"), 1.0).floor());
-                let give = 0f64.max((base_n + (fired / interval).floor() * delta).min(cap));
+                let (ck, give) = self.upgrade_reward(g, copied_from.unwrap_or(piece), 0);
                 self.inc_counter(&ck, 1.0);
                 if give > 0.0 { if key == "SERVER_ADD_BOND_UPGRADE_LAYER" { self.add_all(&ids(bbs.get("bond")), give, ra); } else { self.grant_free_refresh(give); } }
             }

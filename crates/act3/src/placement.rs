@@ -3,6 +3,7 @@
 pub mod generator;
 pub mod plan;
 pub mod snapshot;
+pub(crate) mod positional;
 
 use crate::game::{Board, Dir, Game, Kind, Piece, Plan};
 use crate::teach;
@@ -197,7 +198,7 @@ pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Opti
         let arena = crate::rehearsal::Arena::new(g, boss, vec![wave]);
         // The game's own moves settle summons and reject anything it would not allow.
         let settle = |seat: &mut Game, plan: &Plan| sig_of(plan) == sig_of(&start) || apply(seat, plan).is_ok();
-        crate::rehearsal::choose(g, &mut answer, &start, budget, &arena, &settle, None);
+        crate::rehearsal::choose(g, &mut answer, &start, budget, &arena, &settle, None, None);
     }
     let changed = sig_of(&answer.plan) != sig_of(&start);
     let mut applied = false;

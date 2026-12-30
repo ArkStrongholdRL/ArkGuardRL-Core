@@ -50,7 +50,7 @@ impl Game<'_> {
     }
 
     /// investRepeat
-    pub(super) fn invest_repeat(&self) -> i64 {
+    pub(crate) fn invest_repeat(&self) -> i64 {
         let b = match self.d.bid("investShip") { Some(b) => b, None => return 1 };
         let st = match self.bonds[b as usize] { Some(s) if s.active => s, _ => return 1 };
         active_invest_repeat(&self.d.bond(b).raw, st.layers)

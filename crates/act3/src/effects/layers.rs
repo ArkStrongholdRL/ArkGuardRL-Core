@@ -35,7 +35,7 @@ impl Method {
 }
 
 impl Game<'_> {
-    fn distinct_tiers(&self, bond: BId) -> f64 {
+    pub(crate) fn distinct_tiers(&self, bond: BId) -> f64 {
         let mut tiers = Vec::new();
         for v in self.board_views() {
             if v.kind == Kind::Chess && self.meta_bonds_uid(v.uid, None).contains(&bond) {

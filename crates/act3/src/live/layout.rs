@@ -101,7 +101,18 @@ pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
 /// "seconds" have passed since `began`. Every wave that fits the preview is fought. Adds "gain" and "source" to the answer.
 fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool, fill: bool, began: Instant) -> Res<Value> {
     let offers = out.as_object_mut().and_then(|o| o.remove("alternatives"));
-    let Some(ask) = req.get("rehearse").filter(|x| !x.is_null()) else { return Ok(out) };
+    let tiles = tiles_of(&req["state"]["self"]);
+    let Some(ask) = req.get("rehearse").filter(|x| !x.is_null()) else {
+        if flag(req, "adjustPositional") && out["fallback"].is_null() {
+            let base = crate::placement::parse_plan(&out["plan"])?;
+            if let Some(p) = crate::placement::positional::adjustments(g, &base, tiles.as_deref()).first() {
+                out["changed"] = json!(plan::sig_of(p) != plan::sig_of(&plan::board_plan(g)));
+                out["plan"] = plan::plan_out(p);
+                out["source"] = json!("positional");
+            }
+        }
+        return Ok(out);
+    };
     let size = |i: usize| ask.get(i).and_then(Value::as_u64).map(|x| x as usize).ok_or("rehearse: [candidates, battles]");
     let budget = crate::rehearsal::Budget::new(size(0)?, size(1)?)?;
     let deadline = num(req, "seconds").filter(|s| *s >= 0.0 && s.is_finite()).map(|s| began + Duration::from_secs_f64(s.min(600.0)));
@@ -120,13 +131,13 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
         other.setup.picks[g.round as usize] = Some(pick.clone());
         waves.push(full_wave(&other));
     }
-    let terms = Terms { start: plan::board_plan(g), tiles: tiles_of(&req["state"]["self"]), whole, fill };
+    let terms = Terms { start: plan::board_plan(g), tiles, whole, fill };
     let mut answer = crate::placement::Proposal::new(crate::placement::parse_plan(&out["plan"])?, text(&out, "source").unwrap_or("proposal"));
     answer.fallback = out["fallback"].take();
     answer.alternatives = offers.as_ref().and_then(Value::as_array).into_iter().flatten()
         .filter_map(|x| Some((x[0].as_str()?.to_owned(), crate::placement::parse_plan(&x[1]).ok()?))).collect();
     crate::rehearsal::choose(g, &mut answer, &terms.start, budget, &crate::rehearsal::Arena::new(g, boss, waves),
-        &|seat, plan| terms.settle(seat, plan), deadline);
+        &|seat, plan| terms.settle(seat, plan), deadline, terms.tiles.as_deref());
     out["changed"] = json!(plan::sig_of(&answer.plan) != plan::sig_of(&terms.start));
     out["plan"] = plan::plan_out(&answer.plan);
     out["fallback"] = answer.fallback;
@@ -217,4 +228,28 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     Ok(json!({ "loss": jsv::jn(loss.min(lp)), "leaks": jsv::jn(leaks), "funds": jsv::jn(funds), "offers": offers,
         "board": board.iter().filter_map(|(u, k, dir)| g.piece(*u).filter(|p| p.kind == Kind::Chess)
             .map(|p| json!([u, g.d.ch_raw(p.id).id, key_str(*k), dir.as_str(), p.items.iter().map(|i| &g.d.it(i.id).id).collect::<Vec<_>>()]))).collect::<Vec<_>>() }))
+}
+
+#[cfg(test)]
+#[test]
+fn direct_layout_adjustment_is_opt_in_and_respects_the_callers_tiles() {
+    let d = crate::data::Data::load(&crate::data::version_dir(), "mode_single_20");
+    let mut g = Game::new(&d, 137);
+    g.phase = crate::game::Phase::Prep;
+    g.round = 14;
+    g.deploy_map = Some(vec![((10, 3), true), ((10, 6), true), ((10, 7), false), ((9, 4), true)]);
+    for (id, k) in [("chess_char_5_17_a", (10, 3)), ("chess_char_4_17_a", (10, 7)), ("chess_char_3_13_a", (9, 4))] {
+        let mut p = g.new_piece(Kind::Chess, d.cid(id).unwrap());
+        p.dir = Some(Dir::Right);
+        g.board.set(k, p);
+    }
+    g.recompute();
+    let base = plan::plan_out(&plan::board_plan(&g));
+    let run = |req: Value| rehearsed(&g, &[], &req, json!({"plan": base, "fallback": null}), false, false, Instant::now()).unwrap();
+    assert_eq!(run(json!({}))["plan"], base);
+    assert_eq!(run(json!({"adjustPositional": true, "state": {"self": {"deployTiles": {}}}}))["plan"], base);
+    let out = run(json!({"adjustPositional": true, "state": {"self": {"deployTiles": {"10,6": true}}}}));
+    assert_eq!(out["source"], "positional");
+    assert_eq!(out["plan"][0][1], "10,6");
+    assert_eq!(plan::plan_out(&plan::board_plan(&g)), base);
 }

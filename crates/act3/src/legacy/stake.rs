@@ -78,7 +78,7 @@ pub fn optimise(g: &mut Game, t: &mut Tally) -> Gains {
     if let Some(tab) = local {
         // ECON_STAKE_TAB: the engine's own theoretical optimum (crate::theory), no layer server
         t.calls += 1;
-        let r = crate::theory::opt_state(tab, &st, cap());
+        let r = crate::theory::optimize(tab, &st, cap(), Some(g));
         t.ms += t0.elapsed().as_secs_f64() * 1000.0;
         return match r {
             Ok(o) => { crate::placement::plan::apply_plan(g, &o.plan_json(), 8); t.moved += o.moved as f64; if o.skipped.is_some() { t.skips += 1; } Some(o.perm) }

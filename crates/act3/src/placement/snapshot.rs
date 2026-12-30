@@ -1,8 +1,9 @@
 //! Public placement inputs and position features used by training and live play.
 use super::plan::summon_no_sim;
+pub use super::positional::prep_positional;
 use crate::data::{BId, CId};
-use crate::game::{key_str, Dir, Game, Key, Kind, Piece, Plan};
-use crate::jsv::{self, jn, Nan0};
+use crate::game::{key_str, Dir, Game, Kind};
+use crate::jsv::{self, jn};
 use crate::waves::field::WaveJs;
 use serde_json::{json, Map, Value};
 
@@ -74,55 +75,4 @@ pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
         state["colOffset"] = json!(offset);
     }
     state
-}
-
-/// prepPositional(ps, gd, pieces, plan): the positional prep-phase layers of a layout
-pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
-    let d = g.d;
-    let active: Vec<BId> = g.bonds.iter().enumerate().filter(|(_, b)| b.map(|s| s.active).unwrap_or(false)).map(|(i, _)| i as BId).collect();
-    // at: key → (piece, r, c, dir), plan order
-    let mut at: Vec<(Key, Piece, Dir)> = vec![];
-    for &(u, k, dir) in plan {
-        let p = match g.board.v.iter().find(|x| x.1.uid == u) { Some(x) => x.1.clone(), None => continue };
-        if p.kind != Kind::Chess { continue; }
-        match at.iter_mut().find(|x| x.0 == k) { Some(x) => { x.1 = p; x.2 = dir; } None => at.push((k, p, dir)) }
-    }
-    let bonds_of = |p: &Piece| d.ch(p.id).bonds.iter().copied().filter(|b| active.contains(b)).count() as f64;
-    let gars = |p: &Piece| -> Vec<&crate::data::Garrison> { d.ch(p.id).garrisons.iter().filter_map(|gid| d.garrison(gid)).collect() };
-    let front = |k: Key, dir: Dir, n: i32| -> Option<&(Key, Piece, Dir)> { let (a, b) = dir.vec(); let t = (k.0 + a * n, k.1 + b * n); at.iter().find(|x| x.0 == t) };
-    let add_bond = |g2: &crate::data::Garrison| -> f64 {
-        let list: Vec<String> = g2.raw.get("bbStr").and_then(|s| s.get("bond")).and_then(|x| x.as_str()).unwrap_or("").split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
-        list.iter().filter(|b| d.bid(b).map(|i| active.contains(&i)).unwrap_or(false)).count() as f64 * crate::jsv::to_number(g2.bb.get("count")).nan0()
-    };
-    let position = |x: &(Key, Piece, Dir), g2: &crate::data::Garrison, amount: f64| -> f64 {
-        let mut n = bonds_of(&x.1) * amount;
-        let dirn = if g2.raw.get("bbStr").and_then(|s| s.get("dir")).and_then(|v| v.as_str()) == Some("behind") { -1 } else { 1 };
-        if let Some(o) = front(x.0, x.2, dirn) { if o.1.uid != x.1.uid { n += bonds_of(&o.1) * amount; } }
-        n
-    };
-    let mut total = 0.0;
-    for x in &at {
-        for g2 in gars(&x.1) {
-            let k = g2.effect_key.as_str();
-            let cnt = crate::jsv::to_number(g2.bb.get("count")).nan0();
-            if k == "SERVER_ADD_BOND_POSITION" { total += position(x, g2, cnt); }
-            else if k == "SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE" {
-                let sp = d.ch(x.1.id).sell_price.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(1.0);
-                let multi = { let m = crate::jsv::to_number(g2.bb.get("multi")); if m != 0.0 && !m.is_nan() { m } else { 1.0 } };
-                total += position(x, g2, sp * multi);
-            } else if k == "SERVER_FRONT_SAME_EFFECT_PREP_FIN" || k == "SERVER_FRONT_SAME_EFFECT_PREP_START" {
-                let ev = if k.ends_with("FIN") { "SERVER_PREP_FIN" } else { "SERVER_PREP_START" };
-                let o = match front(x.0, x.2, 1) { Some(o) => o, None => continue };
-                for h in gars(&o.1) {
-                    if h.raw.get("eventType").and_then(|v| v.as_str()) != Some(ev) { continue; }
-                    if h.effect_key == "SERVER_ADD_BOND" { total += add_bond(h); }
-                    else if h.effect_key == "SERVER_ADD_BOND_POSITION" { total += position(x, h, crate::jsv::to_number(h.bb.get("count")).nan0()); }
-                }
-            } else if k == "SERVER_TRIGGER_ANOTHER" {
-                let o = match front(x.0, x.2, 1) { Some(o) => o, None => continue };
-                for h in gars(&o.1) { if h.raw.get("eventType").and_then(|v| v.as_str()) == Some("SERVER_GAIN") && h.effect_key == "SERVER_ADD_BOND" { total += add_bond(h); } }
-            }
-        }
-    }
-    total
 }
