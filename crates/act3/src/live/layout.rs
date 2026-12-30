@@ -105,7 +105,7 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
     let Some(ask) = req.get("rehearse").filter(|x| !x.is_null()) else {
         if flag(req, "adjustPositional") && out["fallback"].is_null() {
             let base = crate::placement::parse_plan(&out["plan"])?;
-            if let Some(p) = crate::placement::positional::adjustments(g, &base, tiles.as_deref()).first() {
+            if let Some(p) = crate::placement::positional::direct(g, &base, tiles.as_deref()).as_ref() {
                 out["changed"] = json!(plan::sig_of(p) != plan::sig_of(&plan::board_plan(g)));
                 out["plan"] = plan::plan_out(p);
                 out["source"] = json!("positional");

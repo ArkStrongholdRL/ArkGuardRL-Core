@@ -97,8 +97,8 @@ fn dump_positional(tab: &Tab, active: &HashSet<String>, at: &[(&Value, Tile, usi
             match g.k.as_str() {
                 "SERVER_ADD_BOND_POSITION" => total += position(x, g, g.count),
                 "SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE" => { let sell = tab.chess.get(x.0["id"].as_str().unwrap_or("")).map(|c| c.sell).unwrap_or(1.0); total += position(x, g, sell * g.multi); }
-                "SERVER_FRONT_SAME_EFFECT_PREP_FIN" | "SERVER_FRONT_SAME_EFFECT_PREP_START" => {
-                    let ev = if g.k.ends_with("FIN") { "SERVER_PREP_FIN" } else { "SERVER_PREP_START" };
+                "SERVER_FRONT_SAME_EFFECT_PREP_FIN" => {
+                    let ev = "SERVER_PREP_FIN";
                     let o = match front(x, 1) { Some(o) => o, None => continue };
                     for h in gars(o.0) {
                         if h.et != ev { continue; }

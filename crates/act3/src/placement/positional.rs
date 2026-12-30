@@ -1,4 +1,5 @@
 //! Marginal value of directional preparation traits. No draws or changes to the seat.
+use std::collections::HashMap;
 use crate::bonds::piece_bonds;
 use crate::data::{BId, Data, Garrison};
 use crate::effects::{bnum, layers::{Amount, Layer, Method}};
@@ -13,18 +14,26 @@ fn traits<'a>(d: &'a Data, p: &Piece) -> impl Iterator<Item = &'a Garrison> {
 
 #[cfg(feature = "legacy-tools")]
 pub(crate) fn directional(g: &Game, uid: u32) -> bool {
-    g.piece(uid).is_some_and(|p| traits(g.d, p).any(|h| !offsets(g, h).is_empty()))
+    g.piece(uid).is_some_and(|p| traits(g.d, p).any(|h| row_dependent(h) || !offsets(g, h).is_empty()))
+}
+
+fn row_dependent(h: &Garrison) -> bool {
+    h.same_row.is_some() || matches!(h.layer, Some(Layer::Scaled { method: Method::SameRow, .. }))
+}
+
+fn pays_this_layout(g: &Game, h: &Garrison) -> bool {
+    h.hook == Some(Hook::PrepEnd) || (h.hook == Some(Hook::PrepStart) && g.d.supports_round(g.round + 1))
 }
 
 // Signed offsets, including the whole ray for a multi-tile trigger.
 fn offsets(g: &Game, h: &Garrison) -> std::ops::RangeInclusive<i32> {
     let s = &h.raw["bbStr"];
     let gain = matches!(s["event"].as_str().unwrap_or(""), "" | "SERVER_GAIN");
-    if h.hook == Some(Hook::PrepStart) && !g.d.supports_round(g.round + 1) { return 1..=0; }
+    if !pays_this_layout(g, h) { return 1..=0; }
     match (h.hook, h.effect_key.as_str()) {
         (Some(Hook::PrepStart), "SERVER_TRIGGER_ANOTHER") if gain && s["scope"] == "front" => 1..=1,
         (Some(Hook::PrepStart), "SERVER_TRIGGER_FRONT_COUNT") if gain => 1..=bnum(h.bb.get("count"), 1.).min(8.) as i32,
-        (Some(Hook::PrepEnd), COPY) | (Some(Hook::PrepStart), "SERVER_FRONT_SAME_EFFECT_PREP_START") => 1..=1,
+        (Some(Hook::PrepEnd), COPY) => 1..=1,
         (Some(Hook::PrepStart | Hook::PrepEnd), _) => match h.layer {
             Some(Layer::Position { offset, .. }) => offset..=offset,
             _ => 1..=0,
@@ -47,7 +56,7 @@ fn front<'a>(at: &[Unit<'a>], x: Unit, n: i32) -> Option<Unit<'a>> {
 }
 
 // A copy runs as the copier, including its own bonds, row, facing and sale price.
-fn value(g: &Game, at: &[Unit], x: Unit, h: &Garrison, repeat: i64) -> f64 {
+fn value(g: &Game, at: &[Unit], x: Unit, h: &Garrison, source: &Piece, upgrades: &mut HashMap<String, i64>) -> f64 {
     let d = g.d;
     let weight = |b: BId| if d.no_layers(b) { 0. } else if g.bond_active(b) { 1. }
         else if h.require_active { 0. } else { 0.5 };
@@ -85,12 +94,19 @@ fn value(g: &Game, at: &[Unit], x: Unit, h: &Garrison, repeat: i64) -> f64 {
     let cap = |n: f64| n.min(num("max", f64::INFINITY));
     match h.effect_key.as_str() {
         "SERVER_ADD_BOND_UPGRADE_LAYER" | "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" => {
-            let n = g.upgrade_reward(h, x.p, repeat).1;
+            let key = g.upgrade_key(h, source);
+            let n = g.upgrade_reward(h, &key, upgrades.get(&key).copied().unwrap_or(0));
+            *upgrades.entry(key).or_default() += 1;
             if h.effect_key == "SERVER_ADD_BOND_UPGRADE_LAYER" { listed() * n } else { 4. * n }
         }
         "SERVER_GAIN_FREE_REFRESH_COUNT" => 4. * count,
         "SERVER_GAIN_EQUIP" => s["chess"].as_str().and_then(|id| d.iid(id)).and_then(|i| d.it(i).tier).unwrap_or(0) as f64 * count,
-        "SERVER_POOL_EQUIP" | "SERVER_POOL_CHAR" | "SERVER_GAIN_RANDOM_EQUIP" | "SERVER_GAIN_SPECIAL_REFRESH_BOND_CHAR" => 2. * count,
+        "SERVER_ONCE_GOLD" if d.supports_round(g.round + 1) => count,
+        "SERVER_SELF_SELL_PRICE_DELTA" => {
+            let (cur, _, next) = g.sell_price_change(h, x.p);
+            next - cur
+        }
+        "SERVER_MOST_BOND" | "SERVER_POOL_EQUIP" | "SERVER_POOL_CHAR" | "SERVER_GAIN_RANDOM_EQUIP" | "SERVER_GAIN_SPECIAL_REFRESH_BOND_CHAR" => 2. * count,
         "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER" => {
             let n = g.rc.refreshes as f64 * num("multiplier", 0.);
             let max = num("max_layer", 0.);
@@ -110,16 +126,15 @@ pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
         let p = g.board.v.iter().find(|(_, p)| p.uid == uid && p.kind == Kind::Chess)?;
         Some(Unit { p: &p.1, k, dir })
     }).collect();
+    let mut upgrades = HashMap::new();
     let mut total = 0.;
     for &x in &at {
         for h in traits(g.d, x.p) {
-            let ray = offsets(g, h);
-            if ray.is_empty() { continue; }
-            if matches!(h.layer, Some(Layer::Position { .. })) {
-                total += value(g, &at, x, h, 0);
+            if row_dependent(h) || matches!(h.layer, Some(Layer::Position { .. })) {
+                if pays_this_layout(g, h) { total += value(g, &at, x, h, x.p, &mut upgrades); }
                 continue;
             }
-            for n in ray {
+            for n in offsets(g, h) {
                 let Some(mut t) = front(&at, x, n) else { continue };
                 let event = match h.effect_key.as_str() {
                     COPY => {
@@ -131,13 +146,12 @@ pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
                         }
                         Hook::PrepEnd
                     }
-                    "SERVER_FRONT_SAME_EFFECT_PREP_START" => Hook::PrepStart,
                     _ => Hook::Gain,
                 };
                 if t.p.uid == x.p.uid { continue; }
                 let (actor, times) = if event == Hook::Gain { (t, g.invest_repeat()) } else { (x, 1) };
                 for a in traits(g.d, t.p).filter(|a| a.source_event == Some(event) && a.hook == Some(event)) {
-                    for i in 0..times { total += value(g, &at, actor, a, i); }
+                    for _ in 0..times { total += value(g, &at, actor, a, t.p, &mut upgrades); }
                 }
             }
         }
@@ -148,6 +162,14 @@ pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
 // Keep the best improvement and, when cheaper, a less disruptive alternative.
 // Stable ordering breaks ties without consuming the seat's RNG.
 pub(crate) fn adjustments(g: &Game, base: &Plan, tiles: Option<&[Key]>) -> Vec<Plan> {
+    candidates(g, base, tiles, false)
+}
+
+pub(crate) fn direct(g: &Game, base: &Plan, tiles: Option<&[Key]>) -> Option<Plan> {
+    candidates(g, base, tiles, true).pop()
+}
+
+fn candidates(g: &Game, base: &Plan, tiles: Option<&[Key]>, keep_high: bool) -> Vec<Plan> {
     if tiles.is_some_and(|ts| base.iter().any(|&(u, k, _)| !ts.contains(&k)
         && !g.board.get(k).is_some_and(|p| p.uid == u))) { return vec![]; }
     let before = prep_positional(g, base);
@@ -155,6 +177,7 @@ pub(crate) fn adjustments(g: &Game, base: &Plan, tiles: Option<&[Key]>) -> Vec<P
     let mut ranked = vec![];
     let map = std::cell::LazyCell::new(|| g.clone().deploy_map_now());
     let legal = |i: usize, k: Key| tiles.is_none_or(|ts| ts.contains(&k))
+        && !(keep_high && map.contains(&(base[i].1, false)) && map.contains(&(k, true)))
         && chess(base[i].0).is_some_and(|p| g.legal_on_map(&map, p, k.0, k.1, None));
     let mut offer = |i: usize, dir: Dir, j: usize, to: Key, cost: u8| {
         let from = base[j].1;
@@ -184,7 +207,6 @@ pub(crate) fn adjustments(g: &Game, base: &Plan, tiles: Option<&[Key]>) -> Vec<P
                         let Some(q) = chess(other) else { continue };
                         let relevant = match h.effect_key.as_str() {
                             COPY => g.has_event(q.id, "SERVER_PREP_FIN"),
-                            "SERVER_FRONT_SAME_EFFECT_PREP_START" => g.has_event(q.id, "SERVER_PREP_START"),
                             "SERVER_TRIGGER_ANOTHER" | "SERVER_TRIGGER_FRONT_COUNT" => g.has_event(q.id, "SERVER_GAIN"),
                             _ => true,
                         };
@@ -235,6 +257,101 @@ mod tests {
 
     fn activate(g: &mut Game, bond: &str) {
         g.bonds[g.d.bid(bond).unwrap() as usize] = Some(BondState { active: true, tier: 1, ..Default::default() });
+    }
+
+    #[test]
+    fn upgrade_counts_span_triggerers_and_tiles_but_not_plans() {
+        let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+        let mut g = Game::new(&d, 137);
+        g.round = 10;
+        g.shop.level = 6;
+        g.deploy_map = Some(vec![]);
+        place(&mut g, "chess_char_5_12_a", (10, 4), false);
+        place(&mut g, "chess_char_2_08_a", (11, 4), false);
+        place(&mut g, "chess_char_5_12_a", (12, 4), false);
+        place(&mut g, "chess_char_2_24_a", (12, 5), false);
+        activate(&mut g, "yanShip");
+        let key = "garrison:upgrade:chess_char_2_08_a:SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT";
+        g.set_counter(key, 1.);
+        let mut base = board_plan(&g);
+        base[0].2 = Dir::Up;
+        base[2].2 = Dir::Down;
+        let mut turn = base.clone();
+        turn[2].2 = Dir::Right;
+        assert_eq!(prep_positional(&g, &base), 12.);
+        assert_eq!(prep_positional(&g, &turn), 10.);
+        assert!(!adjustments(&g, &base, None).contains(&turn));
+
+        let mut elite = Game::new(&d, 137);
+        elite.round = 10;
+        elite.set_counter(key, 1.);
+        place(&mut elite, "chess_char_5_12_b", (10, 4), false);
+        place(&mut elite, "chess_char_2_08_a", (10, 5), false);
+        place(&mut elite, "chess_char_2_08_a", (10, 6), false);
+        assert_eq!(prep_positional(&elite, &board_plan(&elite)), 12.);
+        assert_eq!((g.counter(key), elite.counter(key)), (1., 1.));
+    }
+
+    #[test]
+    fn row_rewards_count_members_and_expire_at_the_correct_prep() {
+        let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+        let mut g = Game::new(&d, 137);
+        g.round = 14;
+        place(&mut g, "chess_char_3_19_a", (10, 3), true);
+        place(&mut g, "chess_char_5_09_a", (10, 4), true);
+        place(&mut g, "chess_char_6_15_a", (10, 5), true);
+        activate(&mut g, "steadShip");
+        activate(&mut g, "deputShip");
+        let base = board_plan(&g);
+        assert_eq!(prep_positional(&g, &base), 12. + 2. + 2.);
+        let mut split = base.clone();
+        split[2].1 = (9, 5);
+        assert_eq!(prep_positional(&g, &split), 8.);
+        g.round = 15;
+        assert_eq!(prep_positional(&g, &base), 12.);
+    }
+
+    #[test]
+    fn copied_economy_uses_the_recipients_sale_cap_and_next_round() {
+        let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+        let mut g = Game::new(&d, 137);
+        g.round = 14;
+        place(&mut g, "chess_char_5_17_a", (10, 3), true);
+        place(&mut g, "chess_char_2_16_a", (10, 4), true);
+        let plan = board_plan(&g);
+        assert_eq!(prep_positional(&g, &plan), 1.);
+        g.board.get_mut((10, 3)).unwrap().meta.insert("sellPrice".into(), 3.into());
+        assert_eq!(prep_positional(&g, &plan), 0.);
+        g.board.get_mut((10, 4)).unwrap().id = d.cid("chess_char_5_19_a").unwrap();
+        assert_eq!(prep_positional(&g, &plan), 1.);
+        g.round = 15;
+        assert_eq!(prep_positional(&g, &plan), 0.);
+    }
+
+    #[test]
+    fn direct_prefers_turning_and_keeps_high_ground() {
+        let d = Data::load(&crate::data::version_dir(), "mode_single_20");
+        let mut g = Game::new(&d, 137);
+        g.round = 10;
+        g.deploy_map = Some(vec![((10, 5), true)]);
+        place(&mut g, "chess_char_5_12_a", (10, 4), false);
+        place(&mut g, "chess_char_1_18_a", (9, 4), true);
+        place(&mut g, "chess_char_3_13_a", (11, 7), true);
+        activate(&mut g, "siracusaShip");
+        let base = board_plan(&g);
+        let mut turn = base.clone();
+        turn[0].2 = Dir::Down;
+        assert_eq!(direct(&g, &base, None), Some(turn.clone()));
+        assert!(prep_positional(&g, &adjustments(&g, &base, None)[0]) > prep_positional(&g, &turn));
+
+        let mut copy = Game::new(&d, 137);
+        copy.deploy_map = Some(vec![((10, 5), true)]);
+        place(&mut copy, "chess_char_5_17_a", (10, 4), true);
+        place(&mut copy, "chess_char_4_17_a", (11, 7), false);
+        activate(&mut copy, "swiftShip");
+        let base = board_plan(&copy);
+        assert!(!adjustments(&copy, &base, None).is_empty());
+        assert!(direct(&copy, &base, None).is_none());
     }
 
     #[test]

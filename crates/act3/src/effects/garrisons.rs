@@ -16,17 +16,33 @@ fn text_cap(desc: &str) -> Option<f64> {
 }
 
 impl Game<'_> {
-    pub(crate) fn upgrade_reward(&self, g: &Garrison, piece: &Piece, extra: i64) -> (String, f64) {
+    pub(crate) fn sell_price_change(&self, g: &Garrison, piece: &Piece) -> (f64, f64, f64) {
         let bb = &g.bb;
+        let cur_meta = &self.piece(piece.uid).unwrap_or(piece).meta;
+        let cur = cur_meta.get("sellPrice").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or_else(|| self.d.sell_price(piece.id));
+        let sb = cur_meta.get("sellBonus").and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0);
+        let mut add = bnum(bb.get("count"), 0.0);
+        if has_key(bb, "max") { add = add.min(0f64.max(bnum(bb.get("max"), 0.0) - sb)); }
+        add = add.max(0.0);
+        let mut next = cur + add;
+        if let Some(cap) = text_cap(&g.desc) { next = cap.min(next); }
+        if next < cur { next = cur; }
+        (cur, sb, next)
+    }
+
+    pub(crate) fn upgrade_key(&self, g: &Garrison, piece: &Piece) -> String {
         let key = &g.effect_key;
         let base = self.d.base_chess(piece.id);
-        let ck = format!("garrison:upgrade:{}:{}", self.d.ch(base).id, key);
-        let fired = self.counter(&ck).floor().max(0.0) + extra as f64;
+        format!("garrison:upgrade:{}:{}", self.d.ch(base).id, key)
+    }
+
+    pub(crate) fn upgrade_reward(&self, g: &Garrison, ck: &str, extra: i64) -> f64 {
+        let bb = &g.bb;
+        let fired = self.counter(ck).floor().max(0.0) + extra as f64;
         let base_n = bnum(bb.get("count"), 0.0); let delta = bnum(bb.get("delta_count"), 0.0);
         let cap = base_n + if has_key(bb, "max_count") { bnum(bb.get("max_count"), 0.0) } else { f64::INFINITY };
         let interval = 1f64.max(bnum(bb.get("n"), 1.0).floor());
-        let give = 0f64.max((base_n + (fired / interval).floor() * delta).min(cap));
-        (ck, give)
+        0f64.max((base_n + (fired / interval).floor() * delta).min(cap))
     }
 
     /// refreshPieces: board chess (reading order) then hand chess, with where each stood
@@ -303,15 +319,7 @@ impl Game<'_> {
             "SERVER_SELF_SELL_PRICE_DELTA" => {
                 let (_, me) = self.self_view(piece);
                 if me.is_none() { return; }
-                let cur_meta = self.piece(piece.uid).map(|p| p.meta.clone()).unwrap_or(piece.meta.clone());
-                let cur = cur_meta.get("sellPrice").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or_else(|| self.d.sell_price(piece.id));
-                let sb = cur_meta.get("sellBonus").and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0);
-                let mut add = bnum(bb.get("count"), 0.0);
-                if has_key(bb, "max") { add = add.min(0f64.max(bnum(bb.get("max"), 0.0) - sb)); }
-                add = add.max(0.0);
-                let mut next = cur + add;
-                if let Some(cap) = text_cap(&g.desc) { next = cap.min(next); }
-                if next < cur { next = cur; }
+                let (cur, sb, next) = self.sell_price_change(g, piece);
                 if let Some(p) = self.piece_mut(piece.uid) {
                     p.meta.insert("sellBonus".into(), json!(sb + (next - cur)));
                     p.meta.insert("sellPrice".into(), json!(next));
@@ -352,7 +360,8 @@ impl Game<'_> {
                 }
             }
             "SERVER_ADD_BOND_UPGRADE_LAYER" | "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" => {
-                let (ck, give) = self.upgrade_reward(g, copied_from.unwrap_or(piece), 0);
+                let ck = self.upgrade_key(g, copied_from.unwrap_or(piece));
+                let give = self.upgrade_reward(g, &ck, 0);
                 self.inc_counter(&ck, 1.0);
                 if give > 0.0 { if key == "SERVER_ADD_BOND_UPGRADE_LAYER" { self.add_all(&ids(bbs.get("bond")), give, ra); } else { self.grant_free_refresh(give); } }
             }

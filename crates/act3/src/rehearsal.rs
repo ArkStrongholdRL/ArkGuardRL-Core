@@ -181,7 +181,7 @@ pub(crate) fn choose(
     let Some((best, gain, compared)) = contest(entries.len(), screen, budget, &late,
         &mut |c, i| arena.fight(&mut entries[c], i), &|c, res| {
             let score = arena.score(pos[c], res);
-            // Break near ties only when another prep can still pay out.
+            // Break ties only when another prep can still pay out.
             if arena.boss && g.d.supports_round(g.round + 1) { score + 1e-9 * pos[c] } else { score }
         }) else { return };
     let winner = entries.swap_remove(best);

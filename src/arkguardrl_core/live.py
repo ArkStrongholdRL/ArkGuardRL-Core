@@ -118,6 +118,8 @@ class LiveEngine:
         completed first: benched operators take the free places, `equips` lists the [item uid, operator uid] pairs of the
         passive equipment, and `summons` the summons to field after the plan, [id, owner uid, "row,col", facing].
 
+        With a known wave and no rehearsal, adjustPositional=True opts into the least disruptive improvement
+        in prep score, keeping operators on high ground there. It does not evaluate combat strength.
         rehearse=(candidates, battles) fights the layouts a `Formation` offers and keeps the best, over every wave that fits
         the preview. seconds=S stops the comparison in time and keeps the best so far. `source` and `gain` tell the choice.
         """
