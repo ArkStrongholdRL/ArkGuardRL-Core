@@ -88,6 +88,14 @@ class BenchTest(unittest.TestCase):
         self.assertTrue(results[-1]['agreed'])
         self.assertEqual(summarize(results)['agreement']['success']['n'], 0)
 
+    def test_failed_read_cannot_label_previous_round(self):
+        self.rows[-1] = dict(round=10, decision='screen read', lp=10, funds=25, projectedFunds=10)
+        cases, rejected = self.extract()
+        self.assertEqual([r['kind'] for r in cases], ['A'])
+        self.assertEqual(rejected[0]['round'], 10)
+        cases, _ = self.extract(truth={'9': dict(loss=2)})
+        self.assertEqual(next(r['truth'] for r in cases if r['kind'] == 'B'), {'loss': 2})
+
     def test_ledger_replays_actual_actions(self):
         self.rows[1].update(action='refresh', result=dict(clicked=True, price=1, estimated=True))
         self.assertTrue(self.extract()[0])

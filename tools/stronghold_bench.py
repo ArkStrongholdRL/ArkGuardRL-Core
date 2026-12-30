@@ -9,8 +9,10 @@ from statistics import mean
 from arkguardrl_core.live import Formation, LiveEngine, VERSION, resource_paths
 
 if __package__:
+    from . import prepare_data
     from .bench_cases import ERRORS, SCHEMA, TOLERANCE, extract, number, read_rows, validate_truth, write_rows
 else:
+    import prepare_data
     from bench_cases import ERRORS, SCHEMA, TOLERANCE, extract, number, read_rows, validate_truth, write_rows
 
 
@@ -144,6 +146,10 @@ def main():
                                 tolerance=TOLERANCE | args.tolerance, adjust=args.adjust_positional))
         write_rows(args.out / 'results.jsonl', results)
         summary = summarize(results)
+        if args.formation:
+            sha = prepare_data.digest(args.formation)
+            summary['formation'] = dict(sha256=sha, pinned=sha == prepare_data.PINS['formation_sha256'],
+                                        adjustPositional=args.adjust_positional)
         code = int(any(r['status'] in ('alert', 'error') for r in results))
         agreement = summary['agreement']['success']['mean']
         if args.min_agreement is not None:

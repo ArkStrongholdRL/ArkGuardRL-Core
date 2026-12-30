@@ -230,7 +230,7 @@ def extract(path, paths, engine, truth=None):
             own['nextEnemies'] = wave['preview']
             measurement = (truth or {}).get(str(r), {})
             following = groups.get(r+1, [])
-            if any(i['route'] == 'vision' for i in faults.get(r+1, [])):
+            if any(i['route'] in ('vision', 'ledger', 'execution') for i in faults.get(r+1, [])):
                 following = []
             actual = outcome(r, battle, events, following, measurement)
             stats = battle['ledger']['stats']

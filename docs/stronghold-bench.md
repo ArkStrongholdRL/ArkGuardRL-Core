@@ -7,6 +7,8 @@ python tools/stronghold_bench.py static results/v1 extract logs/game*/decisions.
 python tools/stronghold_bench.py static results/run1 run results/v1/cases.jsonl --formation formation-v3.genrs --adjust-positional
 ```
 
+基准使用主线 [Formation V3](placement.md)。传入候选权重时，`summary.json` 的 `formation` 记录 SHA-256、是否与主线固定权重一致以及是否启用位置调整。可用同一组留出局比较不同候选。
+
 在不展开通配符的终端逐一传入文件名。每次使用新的输出目录。提取先按局运行 `live_replay.Audit`，再检查整回合，包括最后一条回执。版本混用、缺失证据、未读格、账本或余额冲突、触控失败、波次不唯一等记录写入 `rejects.jsonl`。文件损坏时隔离整局。用首条记录的时间和模式计算局 ID，按局固定留出约 20% 为 eval，防止邻近回合泄漏。重复输入去重。小样本可用 `--split all` 自查，正式评测只用默认的 eval。
 
 | 类别 | 固定输入和比较方式 |
