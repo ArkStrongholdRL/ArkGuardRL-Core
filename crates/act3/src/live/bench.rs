@@ -29,7 +29,10 @@ pub fn benchmark(sh: &Shared, place: Option<Prepared>, req: &Value) -> Res<Value
     if g.board.v.len() != list(own, "board").len() || g.deploy_count() == 0 || g.lp <= 0. {
         return Err("empty, unread or overlapping board".into());
     }
-    let seed = req["seed"].as_u64().and_then(|x| u32::try_from(x).ok()).ok_or("seed")?;
+    if list(own, "board").iter().any(|p| p["dir"].as_str().and_then(crate::game::Dir::parse).is_none()) {
+        return Err("missing or invalid board direction".into());
+    }
+    let seed = req["seed"].as_u64().and_then(|x| u32::try_from(x).ok()).filter(|&s| s > 0).ok_or("seed")?;
     crate::seat::reseed(&mut g, seed);
     g.preps_ended = g.round - 1;
     checked_plan(&mut g)?;

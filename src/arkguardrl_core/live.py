@@ -135,7 +135,7 @@ class LiveEngine:
 
     def benchmark(self, state, placement=None, *, seed=1, battles=1, stats=None, adjust_positional=False):
         """Fight the same solo field on consecutive seeds. Missing metrics have no samples."""
-        if type(battles) is not int or battles < 1 or type(seed) is not int or not 0 <= seed <= 2**32 - battles:
+        if type(battles) is not int or battles < 1 or type(seed) is not int or not 1 <= seed <= 2**32 - battles:
             raise ValueError('expected positive battles and a valid u32 seed range')
         request = dict(state=state, stats=stats or {}, adjustPositional=adjust_positional)
         runs = [self._ask('benchmark', dict(request, seed=i), placement._placement if placement else None)
