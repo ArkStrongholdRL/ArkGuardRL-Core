@@ -149,6 +149,8 @@ session = engine.restore_session(checkpoint)
 
 从存档恢复后，直接读 `view()["seq"]` 和 `view()["frame"]` 续接编号。当前指令费用见 `view()["command"]["currentCost"]`。用 `engine.enemy_scale(round)` 查询单人规程的生命、移速、攻击倍率和攻速加值，当前回合也见 `view()["enemyScale"]`。规程 20 使用 Core 的实测表，其他单人规程使用模式表。
 
+回合末名单和装备已定时，只调用一次 `engine.layout(state, placement, fill=False)`。两种模式都先按返回的 `plan` 调整站位，再按同一方案的 `summons` 落位召唤物，每项为 `[召唤物 ID, 持有者 UID, "行,列", 朝向]`。原地不动的召唤物保留在 `plan` 中，无需另行部署。只有 `fill=True` 会补上替补、自动穿戴被动装备并返回 `equips`。`layout` 默认 `fill=False`，`evaluate` 默认 `fill=True`。
+
 布阵计划本身不改变实局。调用方按实际执行顺序逐步 `issue`，中断后只保留已提交的步骤。
 
 | `op` | 动作参数 |
