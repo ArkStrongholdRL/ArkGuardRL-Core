@@ -153,12 +153,16 @@ fn contest(
 /// Past `deadline` no battle starts, and the proposal stands when nothing was compared with it.
 pub(crate) fn choose(
     g: &Game, answer: &mut Proposal, start: &Plan, budget: Budget, arena: &Arena,
-    settle: &dyn Fn(&mut Game, &Plan) -> bool, deadline: Option<Instant>,
+    settle: &dyn Fn(&mut Game, &Plan) -> bool, deadline: Option<Instant>, tiles: Option<&[crate::game::Key]>,
 ) {
     let late = || deadline.is_some_and(|t| Instant::now() >= t);
     let screen = budget.screen.max(arena.waves.len().min(4));
     let first = (answer.source.as_str().unwrap_or("proposal").to_owned(), answer.plan.clone());
-    let mut offers = vec![first, ("start".to_owned(), start.clone())];
+    if late() { return; }
+    let mut offers = vec![first];
+    offers.extend(crate::placement::positional::adjustments(g, &answer.plan, tiles)
+        .into_iter().map(|p| ("positional".to_owned(), p)));
+    offers.push(("start".to_owned(), start.clone()));
     offers.append(&mut answer.alternatives);
     let mut seen = HashSet::new();
     let mut entries: Vec<Entry> = vec![];
@@ -175,7 +179,11 @@ pub(crate) fn choose(
     }
     let pos: Vec<f64> = entries.iter().map(|e| e.pos).collect();
     let Some((best, gain, compared)) = contest(entries.len(), screen, budget, &late,
-        &mut |c, i| arena.fight(&mut entries[c], i), &|c, res| arena.score(pos[c], res)) else { return };
+        &mut |c, i| arena.fight(&mut entries[c], i), &|c, res| {
+            let score = arena.score(pos[c], res);
+            // Break ties only when another prep can still pay out.
+            if arena.boss && g.d.supports_round(g.round + 1) { score + 1e-9 * pos[c] } else { score }
+        }) else { return };
     let winner = entries.swap_remove(best);
     answer.gain = if gain.is_finite() { json!(crate::jsmath::fixed_num(gain, 3)) } else { Value::Null };
     answer.source = json!(format!("rehearsal:{}/{compared}", winner.source));

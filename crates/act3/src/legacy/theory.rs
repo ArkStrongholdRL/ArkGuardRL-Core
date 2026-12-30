@@ -72,8 +72,8 @@ impl Out {
     }
 }
 
-/// common.prep_positional for the chess pieces at `at` (plan order: (piece, tile, dir))
-fn prep_positional(tab: &Tab, active: &HashSet<String>, at: &[(&Value, Tile, usize)]) -> f64 {
+/// Historical sh_env dumps lack the game tables, round counters and upgrade history.
+fn dump_positional(tab: &Tab, active: &HashSet<String>, at: &[(&Value, Tile, usize)]) -> f64 {
     let bonds_of = |p: &Value| -> usize {
         let b: Vec<String> = match rec_of(p) { Some(r) => strs(r.get("bonds")), None => tab.chess.get(p["id"].as_str().unwrap_or("")).map(|c| c.bonds.clone()).unwrap_or_default() };
         b.iter().filter(|x| active.contains(*x)).count()
@@ -97,8 +97,8 @@ fn prep_positional(tab: &Tab, active: &HashSet<String>, at: &[(&Value, Tile, usi
             match g.k.as_str() {
                 "SERVER_ADD_BOND_POSITION" => total += position(x, g, g.count),
                 "SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE" => { let sell = tab.chess.get(x.0["id"].as_str().unwrap_or("")).map(|c| c.sell).unwrap_or(1.0); total += position(x, g, sell * g.multi); }
-                "SERVER_FRONT_SAME_EFFECT_PREP_FIN" | "SERVER_FRONT_SAME_EFFECT_PREP_START" => {
-                    let ev = if g.k.ends_with("FIN") { "SERVER_PREP_FIN" } else { "SERVER_PREP_START" };
+                "SERVER_FRONT_SAME_EFFECT_PREP_FIN" => {
+                    let ev = "SERVER_PREP_FIN";
                     let o = match front(x, 1) { Some(o) => o, None => continue };
                     for h in gars(o.0) {
                         if h.et != ev { continue; }
@@ -121,6 +121,10 @@ type Ch = Vec<(usize, Tile, usize)>;
 
 /// theory.theory_opt(state, base, cap) on a placement::snapshot::state_of state (its `start` or, without one, the board as it stands)
 pub fn opt_state(tab: &Tab, st: &Value, cap: f64) -> Result<Out, String> {
+    optimize(tab, st, cap, None)
+}
+
+pub(super) fn optimize(tab: &Tab, st: &Value, cap: f64, game: Option<&crate::game::Game>) -> Result<Out, String> {
     let t0 = std::time::Instant::now();
     let pieces = st.get("pieces").and_then(|x| x.as_array()).ok_or("state: pieces")?;
     let on_board: Vec<&Value> = pieces.iter().filter(|p| truthy_str(p.get("at"))).collect();
@@ -188,17 +192,27 @@ pub fn opt_state(tab: &Tab, st: &Value, cap: f64) -> Result<Out, String> {
     let at0: Vec<(i32, i32, usize)> = mov.iter().map(|&i| (w[i].0 .0, w[i].0 .1, w[i].1)).collect();
     let mut ev = LpEval::new(&tab.lp, &units, &at0, st.get("bonds"), round, kind);
     let active: HashSet<String> = st.get("bonds").and_then(|x| x.as_object()).map(|o| o.iter().filter(|(_, v)| v.as_array().map(|a| !a.is_empty() && a.get(1).and_then(|y| y.as_f64()).map(|t| t > 0.0).unwrap_or(false)).unwrap_or(false)).map(|(k, _)| k.clone()).collect()).unwrap_or_default();
-    let posh: HashSet<usize> = mov.iter().copied().filter(|&i| tab.chess.get(by(order[i]).unwrap()["id"].as_str().unwrap_or("")).map(|c| c.g.iter().any(|g| tab.gar.get(g).map(|r| tab.posk.contains(&r.k)).unwrap_or(false))).unwrap_or(false)).collect();
+    let posh: HashSet<usize> = mov.iter().copied().filter(|&i| {
+        if let Some(g) = game { return crate::placement::positional::directional(g, order[i] as u32); }
+        tab.chess.get(by(order[i]).unwrap()["id"].as_str().unwrap_or("")).is_some_and(|c|
+            c.g.iter().any(|id| tab.gar.get(id).is_some_and(|r| tab.posk.contains(&r.k))))
+    }).collect();
     let hk: HashMap<usize, u8> = mov.iter().map(|&i| (i, tab.lp.hk(by(order[i]).unwrap()["id"].as_str().unwrap_or("")))).collect();
     let faces: HashSet<usize> = mov.iter().copied().filter(|i| matches!(hk[i], 1 | 2) || posh.contains(i)).collect();
     let base_w = w.clone();
     let mut cache: HashMap<Vec<(i32, i32, u8)>, f64> = HashMap::new();
     let mut nev = 0usize;
     let chess_at = |w: &[(Tile, usize)]| -> Vec<(&Value, Tile, usize)> { mov.iter().map(|&i| (by_all(order[i]).unwrap(), w[i].0, w[i].1)).collect() };
+    let positional = |w: &[(Tile, usize)]| {
+        if posh.is_empty() { return 0.; }
+        let Some(g) = game else { return dump_positional(tab, &active, &chess_at(w)) };
+        let plan = mov.iter().map(|&i| (order[i] as u32, w[i].0, crate::game::Dir::parse(DIRS[w[i].1]).unwrap())).collect();
+        crate::placement::snapshot::prep_positional(g, &plan)
+    };
     let mut parts = |ev: &mut LpEval, w: &[(Tile, usize)]| -> (f64, f64, f64) {
         for (j, &i) in mov.iter().enumerate() { ev.set(j, w[i].0 .0, w[i].0 .1, w[i].1); }
         let (t, m) = ev.sums();
-        (t, m, if posh.is_empty() { 0.0 } else { prep_positional(tab, &active, &chess_at(w)) })
+        (t, m, positional(w))
     };
     let mut val = |ev: &mut LpEval, w: &[(Tile, usize)], cache: &mut HashMap<Vec<(i32, i32, u8)>, f64>, nev: &mut usize| -> f64 {
         let key: Vec<(i32, i32, u8)> = mov.iter().map(|&i| (w[i].0 .0, w[i].0 .1, if faces.contains(&i) { w[i].1 as u8 } else { 255 })).collect();
@@ -292,7 +306,7 @@ pub fn opt_state(tab: &Tab, st: &Value, cap: f64) -> Result<Out, String> {
     let _ = v_end;
     for (j, &i) in mov.iter().enumerate() { ev.set(j, w[i].0 .0, w[i].0 .1, w[i].1); }
     let (total, temp, perm) = ev.full();
-    let pos = if posh.is_empty() { 0.0 } else { prep_positional(tab, &active, &chess_at(&w)) };
+    let pos = positional(&w);
     let plan: Vec<(i64, Tile, usize)> = order.iter().enumerate().map(|(i, u)| (*u, w[i].0, w[i].1)).collect();
     Ok(Out { plan, perm, total, temp, pos, sum: total + temp + pos, moved: nmoved(&w), evals: nev, ms: t0.elapsed().as_secs_f64() * 1000.0, skipped })
 }

@@ -70,7 +70,7 @@ jobs:
           test -f formation-v2.genrs || curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o formation-v2.genrs "$url"
           python -m unittest -v tests/test_prepare_data.py tests/test_audit_upstream.py
           python tools/prepare_data.py bundle --static static --model formation-v2.genrs
-      - name: Test boss summons against the Static bundle
+      - name: Test boss summons and positional layouts against the Static bundle
         if: github.event_name == 'pull_request'
         env:
           ECON_VERSION: act3autochess@V3_1_2
@@ -79,7 +79,10 @@ jobs:
           SH_ECON_DIR: ${{ github.workspace }}/bundle/training/econ
           SH_DATA_DIR: ${{ github.workspace }}/bundle/data/stronghold-protocol/act3autochess-v3_1_2
           SH_SIMDATA: ${{ github.workspace }}/bundle/data/simdata_v3_1_2_diy_p1.json
-        run: cargo test --locked -p stronghold_rs --lib sim::content::bosses::tests
+        run: |
+          cargo test --locked -p stronghold_rs --lib sim::content::bosses::tests
+          cargo test --locked -p stronghold_rs --lib placement::positional::tests
+          cargo test --locked -p stronghold_rs --lib live::layout::direct_layout_adjustment_is_opt_in_and_respects_the_callers_tiles
       # Live and training matches configure the engine differently, so each file gets its own process.
       - name: Test the placement
         if: github.event_name == 'pull_request'
