@@ -114,9 +114,9 @@ class LiveEngine:
     def layout(self, state, placement, fill=False, **options):
         """The layout of the board by `placement`: {plan: [[uid, "row,col", facing]], changed, fallback}.
 
-        Without a legal layout `plan` is the board as it stands and `fallback` says why. With `fill` the board is
-        completed first: benched operators take the free places, `equips` lists the [item uid, operator uid] pairs of the
-        passive equipment, and `summons` the summons to field after the plan, [id, owner uid, "row,col", facing].
+        Both modes return `summons` to field after `plan` as [id, owner uid, "row,col", facing].
+        Only `fill=True` deploys reserves, assigns passive equipment and returns `equips` as [item uid, operator uid] pairs.
+        When the generator has no legal layout, `fallback` explains why.
 
         With a known wave and no rehearsal, adjustPositional=True opts into the least disruptive improvement
         in prep score, keeping operators on high ground there. It does not evaluate combat strength.
@@ -129,7 +129,7 @@ class LiveEngine:
         """One simulated fight of a normal round, after buying {name: 'buy', slot} and selling {name: 'sell', uid}.
 
         {loss, leaks, funds, offers, board: [[uid, id, "row,col", facing, [equipment id]]]}: `loss` is the LP lost, `offers` the rewards the
-        actions left unchosen. The board is completed as `layout` does with `fill`. The first call in a thread loads the battle data.
+        actions left unchosen. Defaults to `fill=True`. Use `fill=False` to preserve the roster and equipment. The first call in a thread loads the battle data.
         """
         return self._ask('evaluate', dict(options, state=state, actions=list(actions)), placement._placement)
 
