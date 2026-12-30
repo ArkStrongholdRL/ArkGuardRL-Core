@@ -34,6 +34,8 @@ impl Hook {
 
 #[derive(Debug, Clone, Default)]
 pub struct Ev {
+    #[cfg(feature = "legacy-tools")]
+    pub prep_credit: Option<Vec<Value>>,
     pub round: Option<i64>,
     /// onGain / onSold / onBuy / onMerge / onTraitDeploy: the piece (a snapshot: JS hands the live object, handlers read
     /// its id / uid / items; a handler that needs the live piece looks it up by uid)

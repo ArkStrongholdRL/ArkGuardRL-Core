@@ -45,14 +45,16 @@ while obs is not None:
 
 `register_placement` 也接受直接布阵权重（bundle 内带 `formation` 段），用法与其他原生权重相同。这类权重自己给出最终阵型，引擎不再对该回合运行旧版教师搜索和战斗预演。没有该段的权重行为不变。默认布阵 `models/formation-v2.genrs` 属于这一类。
 
-权重由 ModelScope 的 [HarcoChen/ark-field](https://modelscope.cn/models/HarcoChen/ark-field) 单独分发。按数据目录中 `reference.json` 的版本下载，核对 [SHA256SUMS](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/SHA256SUMS) 后保存为 `models/formation-v2.genrs`。两个版本的文件同名，不能混用。
+权重由 ModelScope 的 [HarcoChen/ark-field](https://modelscope.cn/models/HarcoChen/ark-field) 单独分发。按数据目录中 `reference.json` 的版本下载，核对 [SHA256SUMS](https://modelscope.cn/models/HarcoChen/ark-field/resolve/d331c965cda172627dac0396209c4c3c4def14b2/placement/SHA256SUMS) 后保存为 `models/formation-v2.genrs`。本地文件名沿用旧约定。已有数据目录需替换权重文件才能升级。
 
-| 游戏数据 | V2 权重 | SHA-256 |
+| 游戏数据 | 默认权重 | SHA-256 |
 | --- | --- | --- |
-| `act3autochess@V3_1_2` | [下载 V3.1.2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs) | `5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33` |
-| `act3autochess@V3_1_1` | [下载 V3.1.1](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_1/formation-v2.genrs) | `124c6c1ed4545a34b6d7747c9938fe6dab3cc5d79eae59c9d8493918a84b2161` |
+| `act3autochess@V3_1_2` | [V3](https://modelscope.cn/models/HarcoChen/ark-field/resolve/d331c965cda172627dac0396209c4c3c4def14b2/placement/v3_1_2/formation-v3.genrs) | `5be2a38e5ebd22924d03be1e7a12504f6ddd730fa5e3942a141ae5612bcccda7` |
+| `act3autochess@V3_1_1` | [V2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/d331c965cda172627dac0396209c4c3c4def14b2/placement/v3_1_1/formation-v2.genrs) | `124c6c1ed4545a34b6d7747c9938fe6dab3cc5d79eae59c9d8493918a84b2161` |
 
-验证布阵时，将 `ACT3_TEST_DATA` 指向数据目录，运行 `python -m unittest discover -s tests -p test_placement.py -v`。设置 `ACT3_SH_ENV` 为启用 `legacy-tools` 构建的 `sh_env` 可执行文件路径，还会验证单回合结算失败后能否重试。缺少权重时依赖 V2 的测试会跳过。
+V3 在入场 LP 大于 10 的 R2–13 和 R14 首领关使用新评分，其余回合沿用 V2。需要对照时，可另外注册 [V3.1.2 的 V2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/d331c965cda172627dac0396209c4c3c4def14b2/placement/v3_1_2/formation-v2.genrs)。
+
+验证布阵时，将 `ACT3_TEST_DATA` 指向数据目录，运行 `python -m unittest discover -s tests -p test_placement.py -v`。设置 `ACT3_SH_ENV` 为启用 `legacy-tools` 构建的 `sh_env` 可执行文件路径，还会验证单回合结算失败后能否重试。缺少权重时依赖默认权重的测试会跳过。
 
 只需要布阵、不推进对局时，可用 `Act3Formation` 常驻加载同一份权重。它不需要数据目录，推理时释放 GIL，可跨线程共用。
 
@@ -133,3 +135,16 @@ while remaining:
         plans = [json.dumps(row["current"]) for row in rows]
         pool.place(list(ids), plans, [row["request_id"] for row in rows])
 ```
+
+## 可选的跨回合位置收益
+
+在完整 Game 的 formation.policy.rules[round] 中设置 `prep_head`。未设置时沿用原策略。仅在 R2–13、LP 大于 10 的普通回合启用，独立快照缺少计数器，仍走原路径。使用该策略时不要再叠加 live 的 `adjustPositional`。
+
+- `prep_head: {}` 用于采集候选特征。第一个候选为原方案，另提供至多两个保护高台的低扰动方案。`direct: true` 用于对照直接调整的效果。
+- `prep_inputs` 与 `actions` 对齐。八维依次为本次休整结束估分、下次休整开始估分、回合数除以 13、被治疗覆盖人数、被治疗覆盖的路上阻挡人数、第一阻挡点火力、第二阻挡点火力、未阻挡路线火力。评分头以首个候选为基准，用 `clip` 限制分差修正。`prep_phases` 是两阶段估分，训练时应与实际结算区分。
+
+### 采集下次休整结算
+
+legacy-tools 的 fixed_round 请求可加 `"next_prep": true`，只允许一个模型。普通回合按已选方案结算一次，存活且支持下一回合时继续到下次休整开始事件结束。SP 选牌取第一张合法牌，不执行后续经营或战斗。未存活或无后续回合时返回 null。
+
+`next_prep.links` 按方向或同行位置特质记录触发者和效果。`delta` 依次记录永久层数、获得棋子数、免费刷新、特定盟约刷新、物品净变化和含待结算部分的资金变化。嵌套 Gain 由外层触发统一计入。`all_layers` 包含其他来源，仅用于排查。

@@ -164,16 +164,17 @@ impl<'d> Game<'d> {
     }
 
     pub(crate) fn enter_prep(&mut self) {
+        self.enter_prep_event(&mut Ev::default());
+    }
+
+    pub(crate) fn enter_prep_event(&mut self, ev: &mut Ev) {
         self.phase = Phase::Prep;
         self.ready = false;
         self.begin_command_prep();
         self.check_item_merges(true);
         self.recompute();
-        let mut ev = Ev {
-            round: Some(self.round),
-            ..Default::default()
-        };
-        self.dispatch(Hook::PrepStart, &mut ev);
+        ev.round = Some(self.round);
+        self.dispatch(Hook::PrepStart, ev);
         self.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
         self.recompute();
     }

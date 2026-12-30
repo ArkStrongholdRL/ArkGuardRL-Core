@@ -71,8 +71,13 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
     out
 }
 
+type Prepared<'a> = &'a dyn Fn(&Value, &crate::placement::Prep) -> Res<Value>;
+
 /// Plan operators and summons together. Only "fill" deploys reserves and assigns passive equipment.
 pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
+    layout_with_prep(sh, &|s, _| place(s), req)
+}
+pub fn layout_with_prep(sh: &Shared, place: Prepared, req: &Value) -> Res<Value> {
     let began = Instant::now();
     let _view = ViewGuard::new();
     let (mut g, known) = seat(sh, req)?;
@@ -142,11 +147,12 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
     Ok(out)
 }
 /// A whole proposal decides which summons to field and which to leave in hand.
-fn generated(g: &mut Game, place: Place, own: &Value) -> Res<(Value, bool)> {
+fn generated(g: &mut Game, place: Prepared, own: &Value) -> Res<(Value, bool)> {
     if g.deploy_count() == 0 { return Ok((json!({ "plan": [], "changed": false, "fallback": null }), false)); }
     let mut state = generator_state(g, own);
     state["summons"] = snapshot::summon_info(g);
-    let mut out = place(&state)?;
+    let tiles = tiles_of(own);
+    let mut out = crate::placement::with_prep(g, tiles.as_deref(), |prep| place(&state, prep))?;
     let whole = out.as_object_mut().and_then(|o| o.remove("whole")).is_some_and(|x| x == json!(true)) && out["fallback"].is_null();
     Ok((out, whole))
 }
@@ -212,7 +218,7 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     }
     let (funds, offers, lp) = (g.funds, g.offers.len(), g.lp);
     if req["fill"] != false { fill(&mut g, own); }
-    let (mut plan, whole) = generated(&mut g, place, own)?;
+    let (mut plan, whole) = generated(&mut g, &|s, _| place(s), own)?;
     field(&mut g, own, &mut plan, whole);
     prep_end(&mut g);
     let wave = full_wave(&g);
