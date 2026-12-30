@@ -288,27 +288,45 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.view()['stats']['gold'], 2)
         self.assertEqual(s.view()['state']['self']['board'][0]['id'], CARD['id'])
 
-    def test_observed_wolf_follows_vigil_after_restore(self):
-        s = self.start()
-        vigil = dict(kind='chess', id='chess_char_3_14_a', uid=7)
-        wolf = dict(kind='token', id='token_10028_vigil_wolf')
-        s.observe(1, {'match': {'round': 12}}, board={(9, 4): wolf, (9, 3): vigil})
-        s = self.engine.restore_session(s.save())
-        result = s.issue(1, {'op': 'move', 'from': dict(row=9, col=3), 'to': dict(area='hand', slot=0)})
+    def test_issued_summon_keeps_owner_through_observations_and_restore(self):
+        st = state()
+        st['self']['hand'][0] = dict(kind='chess', id='chess_char_3_14_a', uid=7)
+        s = self.start(st)
+        s.observe(1, {'match': {'round': 12}})
+        tile = dict(row=9, col=3)
+        result = s.issue(1, {'op': 'move', 'from': dict(area='hand', slot=0), 'to': tile, 'dir': 'RIGHT'})
         self.assertTrue(result['applied'], result)
-        self.assertEqual(s.view()['state']['self']['board'], [])
-
-    def test_summon_needs_one_owner_across_hand_and_board(self):
-        s = self.start()
-        owner = dict(kind='chess', id='chess_char_4_05_a', uid=7)
-        s.observe(1, {}, hand={0: owner, 1: SUMMON}, board={(9, 3): dict(owner, uid=8), (9, 4): dict(SUMMON, ownerUid=8)})
+        hand = s.view()['state']['self']['hand']
+        slot = next(i for i, p in enumerate(hand) if p and p['kind'] == 'token')
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        self.assertEqual((hand[slot]['id'], hand[slot]['ownerUid']), (wolf['id'], 7))
+        s.observe(2, {}, hand={slot: wolf})
+        self.assertEqual(s.view()['state']['self']['hand'][slot]['ownerUid'], 7)
+        s.observe(3, {}, hand={slot: None}, board={(9, 4): wolf})
+        s.observe(4, {}, board={(9, 4): None, (9, 5): wolf})
+        s = self.engine.restore_session(json.loads(json.dumps(s.save())))
         own = s.view()['state']['self']
-        self.assertIsNone(own['hand'][1]['ownerUid'])
-        self.assertEqual(next(p for p in own['board'] if p['kind'] == 'token')['ownerUid'], 8)
-        s.observe(2, {}, board={(9, 3): None}, hand={1: SUMMON})
-        self.assertEqual(s.view()['state']['self']['hand'][1]['ownerUid'], 7)
-        s.observe(3, {}, hand={0: None, 1: SUMMON})
-        self.assertIsNone(s.view()['state']['self']['hand'][1]['ownerUid'])
+        moved = next(p for p in own['board'] if p['kind'] == 'token')
+        self.assertEqual((moved['col'], moved['uid'], moved['ownerUid']), (5, hand[slot]['uid'], 7))
+        result = s.issue(2, {'op': 'move', 'from': tile, 'to': dict(area='hand', slot=0)})
+        self.assertTrue(result['applied'], result)
+        own = s.view()['state']['self']
+        self.assertEqual(own['board'], [])
+        self.assertEqual(own['hand'][0]['uid'], 7)
+        self.assertFalse(any(p and p['kind'] == 'token' for p in own['hand'] + own['temp']))
+
+    def test_takeover_does_not_infer_summon_owner(self):
+        st = state()
+        st['match']['round'] = 12
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st['self']['board'] = [dict(kind='chess', id='chess_char_3_14_a', uid=7, row=9, col=3),
+                               dict(wolf, uid=8, row=9, col=4)]
+        s = self.engine.session(st, version=VERSION, stats={})
+        for frame, read, owner in [(0, None, None), (1, wolf, None), (2, dict(wolf, ownerUid=7), 7)]:
+            if read:
+                s.observe(frame, {}, board={(9, 4): read})
+            token = next(p for p in s.view()['state']['self']['board'] if p['kind'] == 'token')
+            self.assertEqual(token['ownerUid'], owner)
 
     def test_departing_holder_returns_unique_equipment(self):
         st = state()

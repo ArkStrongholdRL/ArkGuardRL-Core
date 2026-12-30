@@ -214,7 +214,6 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
         return Err("invalid uidBase".into());
     }
     g.uid_seq = high;
-    import::summon_owners(g);
     g.bonds = g.compute_bonds();
     Ok(())
 }
