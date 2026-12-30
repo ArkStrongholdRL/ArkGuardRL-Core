@@ -37,7 +37,50 @@ fn next_prep(g: &mut Game) -> Value {
     json!({"round":r,"draft":draft,"all_layers":layers(g)-before,"links":ev.prep_credit})
 }
 
-fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: bool) -> Result<Value, String> {
+// One row per proposal in prep_inputs order. Leave the utility and scale to the trainer.
+fn labels(original: &Game, plans: &[Value], battles: usize, carry: bool) -> Value {
+    let initial = sig_of(&board_plan(original));
+    let before = layers(original);
+    let sim = battle::sim_ctx();
+    let measure = |rows: &Value| -> Option<[f64; 6]> {
+        let plan = crate::placement::parse_plan(rows).ok()?;
+        let mut ready = original.clone();
+        if sig_of(&plan) != initial { crate::placement::apply(&mut ready, &plan).ok()?; }
+        ready.set_ready(true).ok()?;
+        ready.resolve_stash();
+        ready.finish_prep(|_| ());
+        let mut sums = [0.; 6];
+        for i in 0..battles {
+            let mut seat = ready.clone();
+            seat.seed = crate::rehearsal::seed(original, i);
+            let (metrics, _) = normal_round(&mut seat, &sim, before, original.lp);
+            for (total, value) in sums.iter_mut().zip(metrics) { *total += value; }
+            if carry {
+                // Only positional sources, including their nested Gain effects.
+                // A branch that died contributes zero to the unconditional mean.
+                let prep = next_prep(&mut seat);
+                sums[5] += prep["links"].as_array().into_iter().flatten()
+                    .filter_map(|link| link["delta"][0].as_f64()).sum::<f64>();
+            }
+        }
+        Some(sums.map(|x| x / battles as f64))
+    };
+    json!(plans.iter().map(measure).collect::<Vec<_>>())
+}
+
+fn normal_round(g: &mut Game, sim: &battle::SimCtx, before: f64, lp: f64) -> ([f64; 5], Value) {
+    g.phase = Phase::Combat;
+    let pp = battle::run_normal_live(g, sim);
+    g.phase = Phase::Settle;
+    let leaks = pp["leaked"].as_array().into_iter().flatten()
+        .filter(|x| x.is_object() && x["counted"] != false).count();
+    let kills = pp["killed"].as_f64().unwrap_or(0.);
+    settlement::settle_normal(g, &pp);
+    let temp = crate::jsv::sum_obj(pp.get("tempLayerGains"));
+    ([lp - g.lp, leaks as f64, layers(g) - before, kills, temp], pp)
+}
+
+fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: bool, battles: usize) -> Result<Value, String> {
     let mut g = game.0;
     if normal20
         && (g.d.mode_id != "mode_single_20"
@@ -56,6 +99,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: 
         k: None,
     };
     let mut provider = Generator::native(&cfg, &model, None);
+    let original = (battles > 0 && g.boss_wave.is_none()).then(|| g.clone());
     let before = layers(&g);
     let lp = g.lp;
     let start = std::time::Instant::now();
@@ -108,36 +152,20 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: 
             out.pp,
         )
     } else {
-        g.phase = Phase::Combat;
-        let pp = battle::run_normal_live(&mut g, &sim);
-        g.phase = Phase::Settle;
-        let leaks = pp["leaked"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|x| x.is_object() && x["counted"] != false)
-            .count();
-        let kills = pp["killed"].as_f64().unwrap_or(0.);
-        settlement::settle_normal(&mut g, &pp);
-        (
-            [lp - g.lp, leaks as f64, layers(&g) - before, kills, 0.],
-            pp,
-        )
+        normal_round(&mut g, &sim, before, lp)
     };
-    metrics[4] = pp["tempLayerGains"]
-        .as_object()
-        .into_iter()
-        .flat_map(|x| x.values())
-        .filter_map(Value::as_f64)
-        .sum();
+    if kind { metrics[4] = crate::jsv::sum_obj(pp.get("tempLayerGains")); }
     let mut result =
         json!({"prep_phases":prep_phases,"sig":signature,"source":record[5],"mode":record[4],"ms":ms,"result":metrics});
     if carry && !kind { result["next_prep"] = next_prep(&mut g); }
     if record[3].is_object() {
         // Sampling is gated by ECON_FORMATION_SAMPLE in the training binary.
-        // Only the chosen action has a target. The committed layer difference
-        // already includes the end-of-prep effects.
+        // The committed return stays separate from the optional paired labels.
         let mut experience = record[3].clone();
+        let plans = experience.as_object_mut().unwrap().remove("prep_plans");
+        if let (Some(original), Some(Value::Array(plans))) = (original, plans) {
+            experience["label_metrics"] = labels(&original, &plans, battles, carry);
+        }
         // Preserve the score of the committed plan from Generator::propose.
         experience["return"] = json!(metrics);
         if carry { experience["next_prep"] = result["next_prep"].clone(); }
@@ -165,6 +193,12 @@ impl Server {
             return Err("expected fixed models and game IDs".into());
         }
         let carry = req["next_prep"].as_bool().unwrap_or(false);
+        let battles = match req.get("label_battles") {
+            None => 0,
+            Some(n) if !normal20 && paths.len() == 1 && std::env::var_os("ECON_FORMATION_SAMPLE").is_some() =>
+                n.as_u64().filter(|n| (2..=64).contains(n)).ok_or("label_battles: expected 2..64")? as usize,
+            _ => return Err("label_battles requires a single sampled cookbook policy".into()),
+        };
         if paths.len() != 1 && (carry || std::env::var_os("ECON_FORMATION_SAMPLE").is_some()) {
             return Err("one policy per training field".into());
         }
@@ -198,7 +232,7 @@ impl Server {
             for model in &models {
                 let game = SendGame::of(&b.g.0);
                 let policy = Arc::clone(model);
-                jobs.push(Box::new(move || settle(game, policy, normal20, carry)));
+                jobs.push(Box::new(move || settle(game, policy, normal20, carry, battles)));
             }
         }
         let mut rows = vec![];

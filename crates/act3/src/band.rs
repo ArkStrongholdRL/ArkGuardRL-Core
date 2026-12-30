@@ -51,7 +51,7 @@ pub fn params_of(buff: &Value) -> Map<String, Value> {
 const ERR_BAD_TARGET: &str = "BAD_TARGET";
 const ERR_NO_FUNDS: &str = "NO_FUNDS";
 pub const ERR_NOT_PORTED: &str = "COMMAND_NOT_PORTED";
-const DISCOUNTS: &str = "c1:command_discounts"; // preserve existing snapshots
+pub(crate) const DISCOUNTS: &str = "c1:command_discounts"; // preserve existing snapshots
 
 fn st<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()

@@ -314,7 +314,7 @@ impl Game<'_> {
         if kind == Kind::Chess && self.chess_excluded(id) { return false; }
         let base_price = match price { Some(p) if p.is_finite() => p.trunc().max(0.0), _ => if kind == Kind::Chess { self.d.chess_price(id) } else { self.d.item_price(id) } };
         let fz = frozen.unwrap_or(self.shop.frozen);
-        self.shop.slots[i] = Some(Slot { kind, id, base_price, frozen: fz, sold: false });
+        self.shop.slots[i] = Some(Slot { kind, id, base_price, quoted: false, frozen: fz, sold: false });
         true
     }
 }

@@ -196,8 +196,15 @@ impl PlacementProvider for Driver<'_> {
                 loop {
                     match self.rx.recv() {
                         Ok(Cmd::Layout(plan)) => return Ok(Proposal::new(plan, "external")),
+                        #[cfg(feature = "native-placement")]
+                        Ok(Cmd::Propose(models, reply)) => {
+                            let model = if request.boss { &models.leader } else { &models.normal };
+                            let mut input = json!({"state":request.state, "summons":request.summons, "alternatives":true});
+                            let output = model.place_with_prep(&mut input, Some(request.prep));
+                            let _ = reply.send(output.map(|v| v.to_string()));
+                        }
                         Ok(Cmd::Save(reply)) => self.save_to(reply),
-                        Ok(Cmd::Describe(reply)) => { let _ = reply.send(message.clone()); }
+                        Ok(Cmd::Describe(_, reply)) => { let _ = reply.send(message.clone()); }
                         Ok(Cmd::New(ep, job)) => {
                             *self.next = Some((ep, job));
                             resume_unwind(Box::new(Leave));

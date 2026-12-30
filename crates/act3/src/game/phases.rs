@@ -174,7 +174,10 @@ impl<'d> Game<'d> {
         self.check_item_merges(true);
         self.recompute();
         ev.round = Some(self.round);
+        let total = |g: &Game| g.layers.iter().map(|(_, n)| n).sum::<f64>();
+        let before = total(self);
         self.dispatch(Hook::PrepStart, ev);
+        self.rc.prep_start_layers = Some(total(self) - before);
         self.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
         self.recompute();
     }
@@ -366,6 +369,7 @@ fn preview_runs_prep_end_without_consuming_a_prep() {
         kind: Kind::Chess,
         id: d.cid("chess_char_3_13_a").unwrap(),
         base_price: 3.0,
+        quoted: false,
         frozen: false,
         sold: false,
     })];

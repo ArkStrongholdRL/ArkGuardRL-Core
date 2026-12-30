@@ -12,7 +12,16 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 impl<'d> RoundState<'d> {
-    pub(super) fn layout(&mut self, run: &mut Session<'d, '_, '_, '_>, keep: bool) {
+    pub(super) fn layout(&mut self, run: &mut Session<'d, '_, '_, '_>, keep: bool, changed: bool) {
+        // Immediate end replays a ready screen. After economic actions, use
+        // ordinary inventory and layout handling unless explicitly kept.
+        if self.g.live.is_some() && (keep || !changed) {
+            if self.r == run.sh.d.boss_round() { self.report.fa_lp = Some(self.g.lp); }
+            record_deploy(&self.g, &mut self.report.lp_real);
+            let direct = self.place(run, keep);
+            self.score_layout(run, direct);
+            return;
+        }
         builtin_layout(
             &mut self.g,
             run.sh,

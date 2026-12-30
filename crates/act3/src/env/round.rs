@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 /// Observed choices for this prep. The engine only publishes them with real battles.
 #[derive(Default)]
 struct Details {
+    changed: bool,
     actions: Vec<Value>,
     shop: BTreeSet<u16>,
     offers: BTreeSet<u16>,
@@ -123,8 +124,14 @@ impl<'d> RoundState<'d> {
                 self.draft(run, &mut details);
             }
             self.g.enter_prep();
+            if let Some(limit) = run.seat.as_deref().and_then(|seat| seat.max_rounds()) {
+                if self.report.det.len() >= limit {
+                    self.report.det.last_mut().unwrap()["nextPrepLayers"] = json!(self.g.rc.prep_start_layers);
+                    return false;
+                }
+            }
             self.st = match import {
-                Some(data) => self.import_prep(data),
+                Some(data) => self.import_prep(run.sh, data),
                 None => St::default(),
             };
         }
@@ -136,7 +143,7 @@ impl<'d> RoundState<'d> {
         let keep = matches!(self.entry, RoundEntry::ImportedPrep { keep_layout: true });
         self.entry = RoundEntry::Start;
         self.play_prep(run, &mut details);
-        self.layout(run, keep);
+        self.layout(run, keep, details.changed);
         if !run.cfg.real && run.cfg.teach.is_none() && self.r >= self.g.d.boss_round() {
             return false;
         }
@@ -146,6 +153,8 @@ impl<'d> RoundState<'d> {
         }
         self.end_prep(run, details);
         self.outcome = self.combat(run);
+        // A screen describes only the imported wave. Future rounds use their own scales and field.
+        self.g.live = None;
         self.outcome.is_none()
     }
 
@@ -212,13 +221,43 @@ impl<'d> RoundState<'d> {
         self.g.apply_card(&cards[pick]);
     }
 
-    fn import_prep(&mut self, data: &Value) -> St {
+    fn import_prep(&mut self, sh: &'d super::Shared, data: &Value) -> St {
         self.entry = RoundEntry::ImportedPrep {
             keep_layout: crate::seat::keep(data),
         };
-        let d = self.g.d;
-        let [refreshes, buys, sells, steps] =
-            crate::seat::apply_mid(&mut self.g, d, data).unwrap_or_else(|e| panic!("{e}"));
+        let [refreshes, buys, sells, steps] = if let Some(screen) = data.get("screen") {
+            let req = json!({"state":screen, "stats":data["st"]});
+            let (mut g, other) = crate::live::seat(sh, &req).unwrap_or_else(|e| panic!("start.screen: {e}"));
+            assert!(other.is_some_and(|v| v.is_empty()) && g.band_id == self.g.band_id
+                && screen["config"]["modeId"] == sh.d.mode_id && g.lp > 0. && g.stage_id.is_some(),
+                "start.screen: need matching band, mode, stage and unique wave");
+            // The panel identifies only this wave. Keep the rollout seed's future draws.
+            let mut setup = self.g.setup.clone();
+            setup.picks[self.r as usize] = g.setup.picks[self.r as usize].take();
+            setup.stage_id = g.stage_id.clone();
+            g.boss_id = g.boss_id.or_else(|| setup.boss_id.clone());
+            setup.boss_id = g.boss_id.clone();
+            if let Some(id) = screen["match"]["hiddenBossId"].as_str() {
+                setup.hidden_boss_id = Some(id.into());
+            }
+            g.setup = setup;
+            if let Some(picks) = screen["self"]["diy"].as_object() {
+                assert!(picks.values().filter(|v| v["charId"].is_string()).count()
+                    == g.diy.as_ref().map_or(0, |s| s.roster.len()),
+                    "start.screen: unknown DIY pick, use Act3Env(data, all_diy=True) with matching data");
+            }
+            assert!(!g.all_chess().iter().any(|&u| g.diy_unfilled(g.piece(u).unwrap().id)),
+                    "start.screen: missing DIY assignment");
+            g.real_battles = self.g.real_battles;
+            g.wrs_s = self.g.wrs_s;
+            g.preps_ended = self.r - 1;
+            crate::seat::reseed(&mut g, self.g.seed);
+            self.g = g;
+            let rc = &self.g.rc;
+            [rc.refreshes, rc.buys, rc.sells, data["st"]["steps"].as_i64().unwrap_or(0)]
+        } else {
+            crate::seat::apply_mid(&mut self.g, &sh.d, data).unwrap_or_else(|e| panic!("{e}"))
+        };
         St {
             refreshes,
             buys,
@@ -270,6 +309,7 @@ impl<'d> RoundState<'d> {
                 act,
             ) {
                 PrepResult::Draft => {
+                    details.changed = true;
                     if detail_on() {
                         let skill = self
                             .g
@@ -282,6 +322,7 @@ impl<'d> RoundState<'d> {
                 PrepResult::End => break,
                 PrepResult::Applied(ok) => {
                     if ok {
+                        details.changed = true;
                         details.actions.extend(detail);
                     }
                     if run.cfg.trace {

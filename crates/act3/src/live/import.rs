@@ -132,7 +132,7 @@ pub(super) fn set_match(g: &mut Game, state: &Value, scale: &Value) -> Option<Ve
 }
 
 /// The seat of a standalone request. Keep a ViewGuard while using it.
-pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
+pub(crate) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
     let d = &sh.d;
     let state = req.get("state").ok_or("no state")?;
     let (m, own) = (state.get("match").ok_or("state.match")?, state.get("self").ok_or("state.self")?);
@@ -155,15 +155,24 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     stock(&mut g);
     super::transaction::restore_observed(&mut g, own, &req["stats"])?;
     g.recompute();
-    if let Some(c) = own.get("command") { restore_command(&mut g, c)?; }
+    restore_command_and_slots(&mut g, own)?;
     Ok((g, known))
 }
 
 pub(super) fn stock(g: &mut Game) {
     let d = g.d;
-    let held: Vec<(u16, bool)> = g.hand.iter().chain(g.temp.iter()).flatten().chain(g.board.v.iter().map(|x| &x.1))
-        .filter(|p| p.kind == Kind::Chess).map(|p| (d.base_chess(p.id), d.ch(p.id).is_golden)).collect();
-    for (base, golden) in held { g.pool.take(base, if golden { d.merge_count(base).max(1) as f64 } else { 1.0 }, true); }
+    // Approximate unknown acquisition histories consistently: every copy we debit must
+    // also be available to a later merge or sale. The ordinary pool was reset by bans().
+    if let Some(diy) = &mut g.diy {
+        for (_, stock) in &mut diy.stock { stock.left = stock.cap; }
+    }
+    for uid in g.all_chess() {
+        let id = g.piece(uid).unwrap().id;
+        let base = d.base_chess(id);
+        let n = if d.ch(id).is_golden { d.golden_copies() } else { 1 };
+        let taken = g.pool_take(base, n as f64, true);
+        g.piece_mut(uid).unwrap().pool_copies = taken;
+    }
 }
 
 pub(super) fn restore_bonds(g: &mut Game, own: &Value) {
@@ -253,10 +262,31 @@ pub(super) fn restore_shop(g: &mut Game, shop: &Value) -> Res<()> {
     if let Some(frozen) = shop["frozen"].as_bool() { g.shop.frozen = frozen; }
     if let Some(n) = int(shop, "freeRefreshes") { g.shop.free_refreshes = n; }
     if let Some(n) = num(shop, "upgradePrice") { g.shop.upgrade_price = n; }
-    if let Some(slots) = shop["slots"].as_array() {
+    Ok(())
+}
+
+// A drafted command may supply the price hook. Restore it after syncing the seat
+// and before comparing any screen quote with the catalog.
+pub(super) fn restore_command_and_slots(g: &mut Game, own: &Value) -> Res<()> {
+    if let Some(c) = own.get("command") { restore_command(g, c)?; }
+    let d = g.d;
+    if let Some(slots) = own["shop"]["slots"].as_array() {
         g.shop.slots = slots.iter().map(|s| {
             let Some(price) = num(s, "price").filter(|p| *p >= 0. && text(s, "id").is_some()) else { return Ok(None); };
-            kind_id(d, s).map(|(kind, id)| Some(Slot { kind, id, base_price: price, frozen: flag(s, "frozen"), sold: flag(s, "sold") }))
+            let (kind, id) = kind_id(d, s)?;
+            let base_price = match kind {
+                Kind::Chess => d.chess_price(id),
+                Kind::Item => d.item_price(id),
+                Kind::Token => return Err("summon in shop".into()),
+            };
+            let mut slot = Slot { kind, id, base_price, quoted: false, frozen: flag(s, "frozen"), sold: flag(s, "sold") };
+            // Recompute a known discount on every purchase. Only an unexplained
+            // quote needs to bypass the price hook for this particular offer.
+            if slot.sold || g.price_of(&slot) != price {
+                slot.base_price = price;
+                slot.quoted = true;
+            }
+            Ok(Some(slot))
         }).collect::<Res<_>>()?;
     }
     Ok(())

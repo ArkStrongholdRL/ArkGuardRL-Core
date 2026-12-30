@@ -18,7 +18,7 @@ fn rejected_buy_keeps_the_last_copy_available_for_a_merge() {
         g.acquire_chess(id, "fixture", true, true).unwrap();
     }
     g.shop.slots = vec![Some(Slot {
-        kind: Kind::Chess, id, base_price: 1.0, frozen: false, sold: false,
+        kind: Kind::Chess, id, base_price: 1.0, quoted: false, frozen: false, sold: false,
     })];
 
     let before = (g.uid_seq, g.rng_shop.state(), g.pool.left(id));

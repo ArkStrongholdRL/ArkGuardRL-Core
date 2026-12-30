@@ -75,7 +75,7 @@ pub struct Request<'a> {
     pub summons: Value,
     pub current: &'a Plan,
     pub(crate) game_seed: u32,
-    pub(crate) prep: &'a Prep<'a>,
+    pub prep: &'a Prep<'a>,
     pub(crate) positional: &'a dyn Fn(&Plan) -> f64,
 }
 

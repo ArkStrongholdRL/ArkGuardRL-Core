@@ -453,6 +453,8 @@ impl Model {
         if !inputs.is_empty() {
             if let Some(t) = &mut trace {
                 t["prep_inputs"] = json!(inputs);
+                // Keep the exact action order for optional paired rehearsal labels.
+                t["prep_plans"] = json!(options.iter().map(|(_, p)| field.to_plan(base, p)).collect::<Vec<_>>());
             }
         }
         if let Some(out) = runners {

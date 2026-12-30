@@ -53,7 +53,7 @@ impl<'d> Entry<'d> {
 }
 
 /// Derived apart from the match's own battles, so no candidate sees the fight that follows.
-fn seed(g: &Game, i: usize) -> u32 {
+pub(crate) fn seed(g: &Game, i: usize) -> u32 {
     g.seed.wrapping_mul(7919) ^ (g.round as u32).wrapping_mul(31337)
         ^ (i as u32 + 1).wrapping_mul(104729) ^ 0x5245_4831
 }

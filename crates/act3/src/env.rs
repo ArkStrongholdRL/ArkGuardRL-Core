@@ -498,10 +498,20 @@ impl<'d> RoundState<'d> {
         fresh: bool,
         start: Option<&Value>,
     ) {
-        if fresh && run.cfg.diy {
+        if fresh && run.cfg.diy && start.and_then(|v| v.get("screen")).is_none() {
             self.select_operators(run, start.and_then(|v| v.get("diy")));
         }
         if let Some(edit) = start {
+            // A screen replaces the seat as a whole, never mixed with piece edits.
+            let setup;
+            let edit = if let Some(screen) = edit.get("screen") {
+                assert!(fresh && crate::seat::mid(edit) && edit["round"].is_i64()
+                    && edit["round"] == screen["match"]["round"]
+                    && edit.as_object().unwrap().keys().all(|k| matches!(k.as_str(), "screen" | "round" | "mid" | "st" | "keep")),
+                    "start.screen: expected a fresh mid-prep screen with matching round");
+                setup = serde_json::json!({"mid": true, "round": edit["round"]});
+                &setup
+            } else { edit };
             self.r = crate::seat::apply_start(&mut self.g, &run.sh.d, self.r, fresh, edit)
                 .unwrap_or_else(|e| panic!("{e}"));
             self.g.wrs_s = self.wrs.s;
@@ -700,7 +710,10 @@ pub fn run_game_seat<'d>(
             break;
         }
     }
-    let real = state.real_output(&run);
+    // A capped rollout carries round details, never a fabricated terminal outcome.
+    let real = if state.outcome.is_none() && run.seat.as_deref().is_some_and(|seat| seat.max_rounds().is_some()) {
+        (None, None)
+    } else { state.real_output(&run) };
     #[cfg(feature = "legacy-tools")]
     let branches = alternate.map(|plan| plan.play(&mut run));
     #[cfg(not(feature = "legacy-tools"))]

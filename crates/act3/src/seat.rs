@@ -10,6 +10,8 @@ use crate::rng::{derive_seed, Rng};
 use serde_json::Value;
 
 pub trait Seat<'d> {
+    /// Optional short rollout, ending after the following PrepStart hook.
+    fn max_rounds(&self) -> Option<usize> { None }
     /// Optional second decision, after the built-in layout and before the prep ends.
     fn placement(&mut self, _boss: bool) -> Option<&mut dyn crate::placement::PlacementProvider> { None }
 
@@ -176,7 +178,7 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
             if x.is_null() { slots.push(None); continue; }
             let (kind, id, price) = piece(x.get("id").unwrap_or(&Value::Null))?;
             let flag = |k: &str| x.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
-            slots.push(Some(Slot { kind, id, base_price: num(x, "basePrice").unwrap_or(price), frozen: flag("frozen"), sold: flag("sold") }));
+            slots.push(Some(Slot { kind, id, base_price: num(x, "basePrice").unwrap_or(price), quoted: false, frozen: flag("frozen"), sold: flag("sold") }));
         }
         if slots.len() > (chess + items) as usize {
             return Err(format!("start.shop: too many slots for level {}", g.shop.level));
@@ -218,6 +220,7 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
 
 /// pieces, layers, funds, LP
 fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
+    let mut summoners = Vec::new();
     for (i, p) in v.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         let at = |e: String| format!("start.pieces[{}] {}: {}", i, id, e);
@@ -233,12 +236,18 @@ fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
             Some(x) if x == "field" || x.is_array() => field(g, uid, x).map_err(at)?,
             Some(x) => return Err(at(format!("at: {}", x))),
         }
+        if p.get("summons").and_then(Value::as_bool) == Some(true) && matches!(g.find(uid), Some(Loc::Board(_))) {
+            summoners.push(uid);
+        }
         for it in p.get("items").and_then(|x| x.as_array()).into_iter().flatten() {
             let ii = it.as_str().and_then(|s| d.iid(s)).ok_or_else(|| at(format!("unknown item {}", it)))?;
             let iu = g.acquire_item(ii, "start", true, false, false, false).ok_or_else(|| at(format!("item {} cannot be gained", it)))?;
             g.equip(iu, uid).map_err(|e| at(format!("item {}: {}", it, e)))?;
         }
     }
+    // Silent imports must not replay unrelated Gain effects. Grant each owner's
+    // normal stacks only after all operator tiles and equipment are in place.
+    for uid in summoners { g.grant_tokens_for(uid); }
     if let Some(l) = v.get("layers").and_then(|x| x.as_object()) {
         for (b, n) in l { let b = d.bid(b).ok_or_else(|| format!("start.layers: unknown bond {}", b))?; g.set_layers(b, n.as_f64().unwrap_or(0.0)); }
     }

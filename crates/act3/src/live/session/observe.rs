@@ -173,9 +173,7 @@ impl Session<'_> {
         }
         transaction::restore_observed(g, &own, &stats)?;
         g.sync_command();
-        if let Some(command) = own.get("command") {
-            restore_command(g, command)?;
-        }
+        import::restore_command_and_slots(g, &own)?;
         Ok(prep)
     }
 

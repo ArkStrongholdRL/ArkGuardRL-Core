@@ -24,14 +24,14 @@ pub use decision::{decision, kill_chance, weakest, Decision};
 pub use import::squad;
 pub use layout::{evaluate, layout, layout_with_prep, placement};
 pub use session::Session;
-pub use transaction::transaction;
+pub use transaction::{command as command_snapshot, transaction};
 pub use wave::preview;
 
-pub(crate) use import::{restore_command, restore_stats};
+pub(crate) use import::{restore_command, restore_stats, seat};
 #[cfg(test)]
 pub(crate) use import::restore_shop_level;
 
-use import::{chess, kind_id, restore_shop, seat};
+use import::{chess, kind_id, restore_shop};
 use crate::data::Data;
 use crate::diy::ViewGuard;
 use crate::env::Shared;
