@@ -120,6 +120,8 @@ impl Seat<'static> for Driver<'_> {
                     o.insert("stage".into(), json!(g.stage_id));
                     if for_start {
                         o.insert("boss".into(), json!(g.boss_id));
+                        o.insert("hidden".into(), json!(g.setup.hidden_boss_id));
+                        o.insert("prepStartLayers".into(), json!(g.rc.prep_start_layers));
                         o.insert("diy".into(), json!(g.diy.iter().flat_map(|s| s.roster.iter().map(|p| {
                             let c = s.cand(p);
                             json!({"id": c.char_id, "tier":p.tier, "skill":c.skill_index})

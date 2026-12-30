@@ -53,6 +53,28 @@ class RestartTest(unittest.TestCase):
         _, done = env.step(0)
         self.assertEqual(done['rounds'][0]['board'][0][2:5], [9, 3, 'RIGHT'])
 
+    def test_screen_purchase_resumes_regular_layout(self):
+        self.screen['self']['shop']['slots'] = [dict(kind='chess', id='chess_char_2_17_a', price=2)]
+        self.env.reset(3, start=self.start, placement='external')
+        choices = [a[0] for a in self.env.describe()['candidates']]
+        self.env.step(choices.index('buy'))
+        obs, _ = self.env.step(0)
+        self.assertNotEqual(obs['placement']['current'], [[1, '9,3', 'RIGHT']])
+
+    def test_portable_summons_and_hidden_boss(self):
+        start = dict(mid=True, round=12, hidden='boss_8', disabled=[], diy=[], lp=20, level=5,
+                     pieces=[dict(id='chess_char_3_14_a', golden=True, at='field', summons=True),
+                             dict(id='chess_char_4_05_a', at='field', summons=True)])
+        self.env.reset(137, start=start, placement='external')
+        self.assertNotIn('hidden', self.env.describe())
+        public = json.loads(self.env.pool.describe(0, for_start=True))
+        self.assertEqual(public['hidden'], 'boss_8')
+        self.assertIsNone(public['prepStartLayers'])
+        obs, _ = self.env.step(0)
+        summons = obs['placement']['summons']
+        self.assertCountEqual([s['id'] for s in summons], ['token_10028_vigil_wolf', 'token_10009_weedy_cannon'])
+        self.assertEqual(len({s['own'] for s in summons}), 2)
+
     def test_prepared_candidates(self):
         path = self.root / FORMATION
         if not path.is_file():

@@ -138,7 +138,12 @@ pub struct Bounty {
 pub struct BondState { pub count: f64, pub active: bool, pub tier: i64, pub layers: f64, pub harmony: f64 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct RoundStats { pub refreshes: i64, pub buys: i64, pub sells: i64, pub spent: f64, pub gained_chess: i64, pub arts: i64, pub extra: Vec<(String, f64)> }
+pub struct RoundStats {
+    pub refreshes: i64, pub buys: i64, pub sells: i64, pub spent: f64, pub gained_chess: i64, pub arts: i64, pub extra: Vec<(String, f64)>,
+    /// Actual PrepStart change only. A mid-prep import did not observe this hook.
+    #[serde(skip)]
+    pub prep_start_layers: Option<f64>,
+}
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub dmg_dealt: f64, pub kills: f64, pub leaks: f64, pub gold: f64, pub refreshes: i64, pub merges: i64, pub item_merges: i64, pub items_equipped: i64,

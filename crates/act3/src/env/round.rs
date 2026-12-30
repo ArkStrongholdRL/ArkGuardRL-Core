@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 /// Observed choices for this prep. The engine only publishes them with real battles.
 #[derive(Default)]
 struct Details {
+    changed: bool,
     actions: Vec<Value>,
     shop: BTreeSet<u16>,
     offers: BTreeSet<u16>,
@@ -136,7 +137,7 @@ impl<'d> RoundState<'d> {
         let keep = matches!(self.entry, RoundEntry::ImportedPrep { keep_layout: true });
         self.entry = RoundEntry::Start;
         self.play_prep(run, &mut details);
-        self.layout(run, keep);
+        self.layout(run, keep, details.changed);
         if !run.cfg.real && run.cfg.teach.is_none() && self.r >= self.g.d.boss_round() {
             return false;
         }
@@ -302,6 +303,7 @@ impl<'d> RoundState<'d> {
                 act,
             ) {
                 PrepResult::Draft => {
+                    details.changed = true;
                     if detail_on() {
                         let skill = self
                             .g
@@ -314,6 +316,7 @@ impl<'d> RoundState<'d> {
                 PrepResult::End => break,
                 PrepResult::Applied(ok) => {
                     if ok {
+                        details.changed = true;
                         details.actions.extend(detail);
                     }
                     if run.cfg.trace {

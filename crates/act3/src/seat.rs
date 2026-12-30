@@ -218,6 +218,7 @@ pub fn apply_mid(g: &mut Game, d: &Data, v: &Value) -> Result<[i64; 4], String> 
 
 /// pieces, layers, funds, LP
 fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
+    let mut summoners = Vec::new();
     for (i, p) in v.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().enumerate() {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         let at = |e: String| format!("start.pieces[{}] {}: {}", i, id, e);
@@ -225,6 +226,7 @@ fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
         let c = d.cid(id).or_else(brought).ok_or_else(|| at("unknown piece, or a 自选 operator not in start.diy".into()))?;
         let c = if p.get("golden").and_then(|x| x.as_bool()) == Some(true) { d.golden_chess(d.base_chess(c)).ok_or_else(|| at("no elite form".into()))? } else { c };
         let uid = g.acquire_chess(c, "start", true, true).ok_or_else(|| at("cannot be gained in this match (disabled or an unpicked 自选 slot)".into()))?;
+        if p.get("summons").and_then(Value::as_bool) == Some(true) { summoners.push(uid); }
         match p.get("at") {
             None | Some(Value::Null) => {}
             Some(Value::String(s)) if s == "hand" => {}
@@ -239,6 +241,9 @@ fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
             g.equip(iu, uid).map_err(|e| at(format!("item {}: {}", it, e)))?;
         }
     }
+    // Silent imports must not replay unrelated Gain effects. Grant each owner's
+    // normal stacks only after all operator tiles and equipment are in place.
+    for uid in summoners { g.grant_tokens_for(uid); }
     if let Some(l) = v.get("layers").and_then(|x| x.as_object()) {
         for (b, n) in l { let b = d.bid(b).ok_or_else(|| format!("start.layers: unknown bond {}", b))?; g.set_layers(b, n.as_f64().unwrap_or(0.0)); }
     }
