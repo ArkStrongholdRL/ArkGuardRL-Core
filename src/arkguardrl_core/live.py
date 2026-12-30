@@ -174,11 +174,6 @@ class LiveSession:
         """Return the on-gain multiplier for an active investor at known layers."""
         return self._request('invest_repeat', layers=layers)
 
-    def sync_layout(self, frame, *, hand, temp, board, uidBase):
-        """Replace the layout supplied by Harness."""
-        seat = dict(hand=hand, temp=temp, board=board, uidBase=uidBase)
-        return self._request('observe', frame=frame, state={'self': seat}, layout=True)
-
     def observe(self, frame, state, *, stats=None, round_start=False, rack=None, hand=None, board=None,
                 confirm=None):
         """Correct the supplied fields directly. Legacy confirm has no effect."""

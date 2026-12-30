@@ -45,9 +45,6 @@ fn cells(g: &Game, screen: &mut Screen, req: &Value) -> Res<Vec<(Loc, Value)>> {
                 out.push((loc, v.clone()));
             }
         } else if let Some(row) = own.get(area) {
-            if flag(req, "layout") && screen.needs.keys().any(|k| k == &field || k.starts_with(&prefix)) {
-                continue;
-            }
             let row = row.as_array().ok_or("invalid row")?;
             if row.len() < size || area == "hand" && row.len() != size {
                 return Err("invalid row size".into());
@@ -183,7 +180,7 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
         changes.push((loc, p));
     }
     let len = list(own, "temp").len();
-    if len > TEMP_SIZE || flag(req, "layout") && len == TEMP_SIZE {
+    if len > TEMP_SIZE {
         g.temp.resize(len, None);
     }
     for (loc, p) in changes {

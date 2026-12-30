@@ -127,7 +127,7 @@ waves/ 生成波次   +   battle/input 生成玩家输入
 | --- | --- | --- |
 | 单局训练 | `reset/step/place/load` 返回观测或终局结果。外部布阵仍需回传原请求 ID | 错误的动作索引或过期请求不得消费当前请求。训练存档保留回合起点和后续重放语义 |
 | 批量训练 | `Act3Pool` 继续区分决策、布阵、终局和错误，保留 `env/tn/kc` 分段顺序 | `ti` 为 int16 × 17，`tf` 为 float32 × 32，`ptr` 为 int16 × 2，`bond` 为 float32 × 4，`cd` 为 float32 × 48 或开启形态特征后的 92 |
-| 实机 | `issue(seq, action)`、`observe(frame, …)`、`sync_layout`、`view` 与 `inputs` | 同版本、同模式的可信 JSON 存档使用 schema 3，旧接口的空 pending 字段只用于输出。保留 partial 和需要重读的字段 |
+| 实机 | `issue(seq, action)`、`observe(frame, …)`、`view` 与 `inputs` | 同版本、同模式的可信 JSON 存档使用 schema 3，旧接口的空 pending 字段只用于输出。保留 partial 和需要重读的字段 |
 | Rust | `Game`、`PlacementProvider`、`teach` 导出、`env::sim_ctx`、`live::prep_end` 与 `live::LiveView` | 旧路径兼容。setup、shop、waves、draft、bots、meta 六条随机流各自保持消耗顺序 |
 
 #### 复现条件

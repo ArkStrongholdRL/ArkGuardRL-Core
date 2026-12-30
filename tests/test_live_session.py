@@ -283,8 +283,7 @@ class SessionTest(unittest.TestCase):
         own = s.view()['state']['self']
         piece = own['hand'][9]
         own['hand'][9] = None
-        s.sync_layout(1, hand=own['hand'], temp=own['temp'], board=[dict(piece, row=1, col=2, dir=1)],
-                      uidBase=own['uidBase'])
+        s.observe(1, {'self': dict(hand=own['hand'], board=[dict(piece, row=1, col=2, dir=1)])})
         s.observe(2, {'self': {'funds': 8}})
         self.assertEqual(s.view()['stats']['gold'], 2)
         self.assertEqual(s.view()['state']['self']['board'][0]['id'], CARD['id'])
