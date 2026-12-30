@@ -116,6 +116,13 @@ class BenchTest(unittest.TestCase):
     def test_candidate_preserves_original(self):
         model = Formation(os.environ['ACT3_FORMATION'])
         state = snapshot()
+        state['self']['board'].append(dict(kind='token', id='token_10009_weedy_cannon', count=1,
+                                           uid=2, ownerUid=1, row=9, col=4, dir='RIGHT'))
         before = json.dumps(state)
-        self.assertIn('leaks', self.engine.benchmark(state, model)['metrics'])
+        live = self.engine.layout(state, model, fill=False)
+        out = self.engine.benchmark(state, model)
+        self.assertIn('leaks', out['metrics'])
+        # Live returns moved summons separately. The benchmark returns the resulting board.
+        self.assertCountEqual([p[1:] for p in out['board']],
+                              [p[1:] for p in live['plan']] + [p[2:] for p in live['summons']])
         self.assertEqual(json.dumps(state), before)
