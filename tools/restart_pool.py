@@ -8,10 +8,24 @@ from arkguardrl_core.act3 import Act3Env
 from arkguardrl_core.live import VERSION
 if __package__:
     from .bench_cases import SCHEMA, TOLERANCE, digest, read_rows, write_rows
+    from . import prepare_data
     from .stronghold_bench import parity
 else:
     from bench_cases import SCHEMA, TOLERANCE, digest, read_rows, write_rows
+    import prepare_data
     from stronghold_bench import parity
+
+
+FORMATION_SHA = prepare_data.PINS['formation_sha256']
+
+
+def formation(root):
+    """Use the same weights as prepare_data. The legacy filename does not identify V3."""
+    from arkguardrl_core._act3 import Act3Formation
+    path = root / prepare_data.FORMATION
+    if prepare_data.digest(path) != FORMATION_SHA:
+        raise ValueError(f'{path} does not match the pinned Formation V3 weights, rebuild with prepare_data.py')
+    return Act3Formation(str(path))
 
 
 def entry(source, task, game, rnd, start, tags, **extra):
@@ -147,8 +161,7 @@ def main():
     env = Act3Env(args.data)
     items = list(live_entries(r for f in args.cases for r in read_rows(f)))
     if args.seeds:
-        from arkguardrl_core._act3 import Act3Formation
-        model = Act3Formation(str(args.data / 'models/formation-v2.genrs'))
+        model = formation(args.data)
         actor = import_module(args.actor).act
         start = json.loads(args.start.read_bytes()) if args.start else None
         for seed in args.seeds:

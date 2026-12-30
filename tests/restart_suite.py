@@ -2,11 +2,13 @@
 import os
 from pathlib import Path
 import random
+import tempfile
 import unittest
 
 import numpy as np
 
-from tools.restart_pool import Act3Env, SCHEMA, VERSION, collect, live_entries, replay, sample, signature
+from tools.prepare_data import FORMATION
+from tools.restart_pool import Act3Env, SCHEMA, VERSION, collect, formation, live_entries, replay, sample, signature
 from tools.restart_train import act, rollout, update
 from tests.bench_suite import snapshot
 
@@ -18,6 +20,14 @@ def cases():
 
 
 class PoolTest(unittest.TestCase):
+    def test_stale_weights(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / FORMATION
+            path.parent.mkdir()
+            path.write_bytes(b'stale')
+            with self.assertRaisesRegex(ValueError, 'pinned Formation V3'):
+                formation(Path(folder))
+
     def test_split_and_window(self):
         rows = list(cases())
         pool = list(live_entries(rows))
@@ -59,11 +69,10 @@ class PoolTest(unittest.TestCase):
     @unittest.skipUnless(os.getenv('ACT3_TEST_DATA'), 'set ACT3_TEST_DATA')
     def test_sim_prefix_and_group(self):
         root = Path(os.environ['ACT3_TEST_DATA'])
-        if not (root / 'models/formation-v2.genrs').exists():
-            self.skipTest('requires formation-v2.genrs')
+        if not (root / FORMATION).exists():
+            self.skipTest('requires Formation V3')
         env = Act3Env(root)
-        from arkguardrl_core._act3 import Act3Formation
-        model = Act3Formation(str(root / 'models/formation-v2.genrs'))
+        model = formation(root)
         reset = dict(seed=7, start=dict(mid=True, round=13, diy=[], disabled=[], lp=20,
                                        pieces=[dict(id='chess_char_4_05_a', at='field')]))
         pool = list(collect(env, reset, lambda obs, view: 0, model))

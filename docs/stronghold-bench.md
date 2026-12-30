@@ -4,7 +4,7 @@
 
 ```sh
 python tools/stronghold_bench.py static results/v1 extract logs/game*/decisions.jsonl
-python tools/stronghold_bench.py static results/run1 run results/v1/cases.jsonl --formation models/formation-v2.genrs --adjust-positional
+python tools/stronghold_bench.py static results/run1 run results/v1/cases.jsonl --formation formation-v3.genrs --adjust-positional
 ```
 
 在不展开通配符的终端逐一传入文件名。每次使用新的输出目录。提取先按局运行 `live_replay.Audit`，再检查整回合，包括最后一条回执。版本混用、缺失证据、未读格、账本或余额冲突、触控失败、波次不唯一等记录写入 `rejects.jsonl`。文件损坏时隔离整局。用首条记录的时间和模式计算局 ID，按局固定留出约 20% 为 eval，防止邻近回合泄漏。重复输入去重。小样本可用 `--split all` 自查，正式评测只用默认的 eval。
@@ -25,7 +25,7 @@ B 类可在单局提取时加 `--truth measurements.json`。先从提取结果�
 
 ## 从失败前缀重启
 
-训练使用带 Formation V2 的 Core bundle，和实局评测分进程运行。以下命令同时收集基准中 train 局的实机失败和几局仿真。仅需要实机时省去 `--seeds` 和 `--actor`。输出目录和权重文件须为新路径。
+训练使用带 [Formation V3](placement.md) 的 Core 数据目录，和实局评测分进程运行。按主线约定，`prepare_data.py` 会把下载的 `formation-v3.genrs` 存为 `models/formation-v2.genrs`。仿真采集和训练按 Core 固定的 SHA-256 校验实际内容。以下命令同时收集基准中 train 局的实机失败和几局仿真。仅需要实机时省去 `--seeds` 和 `--actor`。输出目录和权重文件须为新路径。
 
 ```sh
 python tools/restart_pool.py bundle results/failures --cases results/v1/cases.jsonl --seeds 137 138 139 --actor restart_train
@@ -39,4 +39,4 @@ python tools/restart_train.py bundle results/failures/pool.jsonl results/econ.js
 
 池构建时逐项重放、校验并按可见状态去重。训练时 `replay(env, item)` 重建决策点，组内使用同一个 `env.save()`，每条轨迹独立 `env.load()`。默认实机与重点标签各加权 2 倍，可用 `--live-weight` 和 `--focus-weight` 调整。RLOO 奖励取两场首领的进度之和，每经历一回合加 0.1，剩余 LP 每点加 0.01，计入漏怪每个扣 0.002，非法阵型回退每次扣 1。同组没有差异的奖励不产生梯度。
 
-输出是独立的线性策略权重，支持 `--init` 继续训练。原生 V2 和经济基础模型保持冻结。经济头可叠加 `--actor` 模块提供的 `logits(obs, view)`，未提供时从均匀分布开始。推理时用 `restart_train.probabilities(weights, economy_features(obs), prior).argmax()` 选动作。布阵头对 V2 输出及其合法备选打分，调用 `plans, features = layouts(model, request)` 后取 `plans[probabilities(weights, features).argmax()]`。训练不自动发布权重。
+输出是独立的线性策略权重，记录基础布阵模型的 SHA-256，支持 `--init` 在同一模型上继续训练。原生 V3 和经济基础模型保持冻结。经济头可叠加 `--actor` 模块提供的 `logits(obs, view)`，未提供时从均匀分布开始。推理时用 `restart_train.probabilities(weights, economy_features(obs), prior).argmax()` 选动作。布阵头对 V3 输出及其合法备选打分，调用 `plans, features = layouts(model, request)` 后取 `plans[probabilities(weights, features).argmax()]`。训练不自动发布权重。

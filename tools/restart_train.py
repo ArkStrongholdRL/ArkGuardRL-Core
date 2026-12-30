@@ -1,4 +1,4 @@
-"""Online RLOO for an economy action head or a reranker of Formation V2 proposals."""
+"""Online RLOO for an economy action head or a reranker of Formation V3 proposals."""
 import argparse
 from collections import Counter
 from importlib import import_module
@@ -9,9 +9,9 @@ import random
 import numpy as np
 
 if __package__:
-    from .restart_pool import Act3Env, VERSION, advance, read_rows, replay, sample, signature
+    from .restart_pool import Act3Env, FORMATION_SHA, VERSION, advance, formation, read_rows, replay, sample, signature
 else:
-    from restart_pool import Act3Env, VERSION, advance, read_rows, replay, sample, signature
+    from restart_pool import Act3Env, FORMATION_SHA, VERSION, advance, formation, read_rows, replay, sample, signature
 
 
 def act(obs, view):
@@ -140,13 +140,14 @@ def main():
         p.error('need group >= 2, steps >= 1 and positive rate')
     pool = list(read_rows(args.pool))
     env = Act3Env(args.data)
-    from arkguardrl_core._act3 import Act3Formation
-    model = Act3Formation(str(args.data / 'models/formation-v2.genrs'))
+    model = formation(args.data)
     actor = import_module(args.actor) if args.actor else None
     rng, draws = np.random.default_rng(args.seed), random.Random(args.seed)
     weights = {'first': 1.} if args.task == 'placement' else {}
     if args.init:
         head = json.loads(args.init.read_bytes())
+        if head.get('formationSha256') != FORMATION_SHA:
+            p.error('initial head requires the pinned Formation V3 weights')
         if (head['gameData'], head['task'], head['actor']) != (VERSION, args.task, args.actor):
             p.error('initial head version, task or actor mismatch')
         weights = head['weights']
@@ -160,7 +161,8 @@ def main():
         print(json.dumps(dict(step=step, game=row['game'], round=row['round'], mean=value,
                               rewards=[r for r, _ in group])))
     with args.out.open('x', encoding='utf-8') as stream:
-        json.dump(dict(gameData=VERSION, task=args.task, actor=args.actor, seed=args.seed, steps=args.steps,
+        json.dump(dict(gameData=VERSION, formationSha256=FORMATION_SHA, task=args.task,
+                       actor=args.actor, seed=args.seed, steps=args.steps,
                        group=args.group, rate=args.rate, weights=weights), stream, allow_nan=False)
 
 
