@@ -133,6 +133,11 @@ class LiveEngine:
         """
         return self._ask('evaluate', dict(options, state=state, actions=list(actions)), placement._placement)
 
+    def benchmark(self, state, placement=None, *, seed=1, stats=None, adjust_positional=False):
+        """Settle one known solo field, preserving recorded tiles unless testing a placement model."""
+        request = dict(state=state, seed=seed, stats=stats or {}, adjustPositional=adjust_positional)
+        return self._ask('benchmark', request, placement._placement if placement else None)
+
     def enemy_scale(self, round):
         """Solo HP, movement, ATK and attack speed bonus, or None outside the mode's rounds."""
         return self._live.enemy_scale(round)

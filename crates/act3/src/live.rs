@@ -7,6 +7,7 @@
 //! ScreenState: {"match": {round, stageId, bossId, hiddenBossId, disabledBonds, bondChoice, factions, sp}, "self": {lp, funds,
 //! bandId, command, deployCap, shop, hand, temp, board, bonds, bounties, commandMarks, nextEnemies, deployTiles, deployField, diy}}.
 
+mod bench;
 mod decision;
 mod import;
 mod layout;
@@ -18,6 +19,7 @@ mod wave;
 mod tests;
 
 pub use crate::game::{preview_prep_end as prep_end, LiveView};
+pub use bench::benchmark;
 pub use decision::{decision, kill_chance, weakest, Decision};
 pub use import::squad;
 pub use layout::{evaluate, layout, placement};

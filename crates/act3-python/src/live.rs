@@ -113,6 +113,13 @@ impl Act3Live {
     fn enemy_scale(&self, round: i64) -> Option<Vec<f64>> { self.sh.d.live_enemy_scale(round).map(Vec::from) }
     fn transaction(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::transaction) }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
+    #[pyo3(signature = (request, placement=None))]
+    fn benchmark(&self, py: Python<'_>, request: &str, placement: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
+        match placement {
+            Some(p) => self.place(py, request, p, |sh, f, q| stronghold_rs::live::benchmark(sh, Some(f), q)),
+            None => self.run(py, request, |sh, q| stronghold_rs::live::benchmark(sh, None, q)),
+        }
+    }
     fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
     fn evaluate(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
     fn preview(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::preview) }

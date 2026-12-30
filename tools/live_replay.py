@@ -141,15 +141,16 @@ class Audit:
         return dict(counts=self.counts, first=self.first, problems=self.problems,
                     median_ms={k: median(v) for k, v in self.times.items()})
 
-    def replay(self, paths, file):
+    def replay(self, paths, file, *, rows=None):
         engine = session = None
         attachments = {}
 
         def observe(snapshot, **options):
             session.observe(session.view()['frame'] + 1, snapshot, **options)
 
-        for line, raw in enumerate(file.read_text().splitlines(), 1):
-            event = json.loads(raw)
+        if rows is None:
+            rows = (json.loads(raw) for raw in file.read_text(encoding='utf-8-sig').splitlines())
+        for line, event in enumerate(rows, 1):
             result = event['result'] if isinstance(event.get('result'), dict) else {}
             receipt = result.get('receipt', result)
             if session and event.get('decision') == 'calibration':
@@ -197,7 +198,8 @@ class Audit:
                     action['consumeUid'] = result['target']
             if session is None:
                 engine = LiveEngine(*paths, mode=st['config']['modeId'])
-                session = engine.session(st, version=VERSION, opening=st['match']['round'] == 1)
+                session = engine.session(st, version=VERSION, opening=st['match']['round'] == 1,
+                                         stats=(event.get('ledger') or {}).get('stats'))
             else:
                 observe(st)
             if receipt.get('submitted') is False or receipt.get('clicked') is False:
@@ -227,6 +229,8 @@ class Audit:
                 if actual != predicted:
                     self.counts['receipt_conflicts'][key] += 1
                     self.first.setdefault('receipt', [file.name, line, seq, key, predicted, actual])
+                    self.problems.append(dict(file=str(file), line=line, reason=f'conflict: {key}',
+                                              predicted=predicted, actual=actual))
 
         if session:
             return session.view()

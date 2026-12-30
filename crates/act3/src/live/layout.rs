@@ -202,6 +202,19 @@ fn field(g: &mut Game, own: &Value, out: &mut Value, whole: bool) -> Vec<Value> 
     after.into_iter().filter(|a| !before.iter().any(|b| b.1 == a.1)).map(|(_, (id, owner, k, dir))| json!([g.d.token_ids[id as usize], owner, key_str(k), dir.as_str()])).collect()
 }
 
+/// Reposition only the recorded lineup. Never auto-equip or substitute a fallback.
+pub(super) fn benchmark_layout(g: &mut Game, place: Place, req: &Value) -> Res<()> {
+    let own = &req["state"]["self"];
+    let (first, whole) = generated(g, place, own, true)?;
+    let out = rehearsed(g, &[], req, first, whole, true, Instant::now())?;
+    if !out["fallback"].is_null() { return Err(format!("layout fallback: {}", out["fallback"])); }
+    let terms = Terms { start: plan::board_plan(g), tiles: tiles_of(own), whole, fill: true };
+    if !terms.settle(g, &crate::placement::parse_plan(&out["plan"])?) {
+        return Err("illegal candidate layout".into());
+    }
+    Ok(())
+}
+
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":
 /// "sell", "uid"}): {"loss", "leaks", "funds", "offers", "board": [[uid, id, "row,col", dir, [equipment id]]]}. The board is completed as in
 /// `layout`.
