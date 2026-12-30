@@ -113,7 +113,15 @@ impl Act3Live {
     fn enemy_scale(&self, round: i64) -> Option<Vec<f64>> { self.sh.d.live_enemy_scale(round).map(Vec::from) }
     fn transaction(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::transaction) }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
-    fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
+    fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> {
+        #[cfg(feature = "native-placement")]
+        if let Ok(model) = placement.extract::<PyRef<placement::Act3Formation>>() {
+            let model: &placement::Act3Formation = &model;
+            return self.run(py, request, |sh, q| stronghold_rs::live::layout_with_prep(
+                sh, &|s, prep| model.respond_with_prep(s, Some(prep)), q));
+        }
+        self.place(py, request, placement, stronghold_rs::live::layout)
+    }
     fn evaluate(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
     fn preview(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::preview) }
     fn kill_chance(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::kill_chance) }

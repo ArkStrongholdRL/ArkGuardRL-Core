@@ -54,6 +54,19 @@ pub fn fallback_count(rows: &[Value]) -> usize {
 
 static LOG_PLANS: LazyLock<bool> = LazyLock::new(|| std::env::var("SH_PLANS").as_deref() == Ok("1"));
 
+/// Board-local scoring capability. No game, seed or mutable state is exposed to a model.
+pub struct Prep<'a> {
+    pub(crate) score: &'a dyn Fn(&Plan) -> [f64; 2],
+    pub(crate) offers: &'a dyn Fn(&Plan) -> Vec<Plan>,
+}
+
+pub(crate) fn with_prep<T>(g: &Game, tiles: Option<&[crate::game::Key]>, f: impl FnOnce(&Prep<'_>) -> T) -> T {
+    f(&Prep {
+        score: &|plan| positional::phases(g, plan),
+        offers: &|plan| positional::candidates(g, plan, tiles, true),
+    })
+}
+
 pub struct Request<'a> {
     pub round: i64,
     pub boss: bool,
@@ -62,6 +75,7 @@ pub struct Request<'a> {
     pub summons: Value,
     pub current: &'a Plan,
     pub(crate) game_seed: u32,
+    pub(crate) prep: &'a Prep<'a>,
     pub(crate) positional: &'a dyn Fn(&Plan) -> f64,
 }
 
@@ -168,12 +182,13 @@ pub(crate) fn propose(
     };
     let seed = (g.seed ^ 0x2545f491).wrapping_mul(2654435761)
         ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
-    let request = Request {
+    let state = state_of(g, &wave, boss);
+    let summons = summon_info(g);
+    with_prep(g, None, |prep| provider.propose(Request {
         round: g.round, boss, seed, game_seed: g.seed,
-        state: state_of(g, &wave, boss), summons: summon_info(g),
+        state, summons, prep,
         current: start, positional: &|plan| prep_positional(g, plan),
-    };
-    provider.propose(request)
+    }))
 }
 
 pub fn decide(g: &mut Game, provider: &mut dyn PlacementProvider) -> Result<Option<Value>, String> {

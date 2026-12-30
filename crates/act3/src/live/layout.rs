@@ -75,7 +75,12 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
 /// generator has no legal layout, or the wave is unknown, the plan is the board as it stands, and `fallback` says why. With "fill" the
 /// board is completed first (`fill`): "equips" lists the [item uid, operator uid] pairs and "summons" the summons to field after
 /// the plan, [[id, owner uid, "row,col", dir]].
+type Prepared<'a> = &'a dyn Fn(&Value, &crate::placement::Prep) -> Res<Value>;
+
 pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
+    layout_with_prep(sh, &|s, _| place(s), req)
+}
+pub fn layout_with_prep(sh: &Shared, place: Prepared, req: &Value) -> Res<Value> {
     let began = Instant::now();
     let _view = ViewGuard::new();
     let (mut g, known) = seat(sh, req)?;
@@ -147,11 +152,12 @@ fn rehearsed(g: &Game, others: &[Pick], req: &Value, mut out: Value, whole: bool
 }
 /// The caller's layout, and whether its rows decide the summons too ("whole", a bundle with the summon phase). The summons that
 /// wait in hand are shown only when the caller lets the board be completed: their rows make no sense to one who moves operators alone.
-fn generated(g: &mut Game, place: Place, own: &Value, fill: bool) -> Res<(Value, bool)> {
+fn generated(g: &mut Game, place: Prepared, own: &Value, fill: bool) -> Res<(Value, bool)> {
     if g.deploy_count() == 0 { return Ok((json!({ "plan": [], "changed": false, "fallback": null }), false)); }
     let mut state = generator_state(g, own);
     if fill { state["summons"] = snapshot::summon_info(g); }
-    let mut out = place(&state)?;
+    let tiles = tiles_of(own);
+    let mut out = crate::placement::with_prep(g, tiles.as_deref(), |prep| place(&state, prep))?;
     let whole = out.as_object_mut().and_then(|o| o.remove("whole")).is_some_and(|x| x == json!(true)) && out["fallback"].is_null();
     Ok((out, whole))
 }
@@ -219,7 +225,7 @@ pub fn evaluate(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
     }
     let (funds, offers, lp) = (g.funds, g.offers.len(), g.lp);
     fill(&mut g, own);
-    let (mut plan, whole) = generated(&mut g, place, own, true)?;
+    let (mut plan, whole) = generated(&mut g, &|s, _| place(s), own, true)?;
     field(&mut g, own, &mut plan, whole);
     prep_end(&mut g);
     let wave = full_wave(&g);

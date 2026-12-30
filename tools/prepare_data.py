@@ -65,8 +65,8 @@ def fingerprint(root, *, static=False):
     info = dict(version=VERSION, reference=REFERENCE, generator=ALPHA, sha256=hashes)
     if static:
         info['profile'] = 'static-solo'
-        if hashes[FORMATION] != PINS['formation_v2_sha256']:
-            raise ValueError('Unexpected formation-v2.genrs SHA-256')
+        if hashes[FORMATION] != PINS['formation_sha256']:
+            raise ValueError('Unexpected default formation SHA-256')
         rules = sim['game']['bossRules']
         if rules['modeId'] != 'mode_single_20' or not rules['poolHp'] or sim['potential'] != 1:
             raise ValueError(f'Wrong solo battle data in {SIM}')
@@ -224,7 +224,7 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='verify an existing bundle without rebuilding')
     mode.add_argument('--static', type=Path, help='assemble solo data from a Harness Static checkout')
-    p.add_argument('--model', type=Path, help='published formation-v2.genrs for --static')
+    p.add_argument('--model', type=Path, help='published formation-v3.genrs for --static')
     mode.add_argument('--alphaark', type=Path, help='AlphaArk Git checkout containing v0.3.2')
     p.add_argument('--source', type=Path, help='training inputs, defaults to --alphaark')
     p.add_argument('--reference', type=Path, default=os.getenv('SP_REPO'))
