@@ -133,10 +133,22 @@ class LiveEngine:
         """
         return self._ask('evaluate', dict(options, state=state, actions=list(actions)), placement._placement)
 
-    def benchmark(self, state, placement=None, *, seed=1, stats=None, adjust_positional=False):
-        """Settle one known solo field, preserving recorded tiles unless testing a placement model."""
-        request = dict(state=state, seed=seed, stats=stats or {}, adjustPositional=adjust_positional)
-        return self._ask('benchmark', request, placement._placement if placement else None)
+    def benchmark(self, state, placement=None, *, seed=1, battles=1, stats=None, adjust_positional=False):
+        """Fight the same solo field on consecutive seeds. Missing metrics have no samples."""
+        if type(battles) is not int or battles < 1 or type(seed) is not int or not 0 <= seed <= 2**32 - battles:
+            raise ValueError('expected positive battles and a valid u32 seed range')
+        request = dict(state=state, stats=stats or {}, adjustPositional=adjust_positional)
+        runs = [self._ask('benchmark', dict(request, seed=i), placement._placement if placement else None)
+                for i in range(seed, seed + battles)]
+        if battles == 1:
+            return runs[0]
+        samples = {}
+        for run in runs:
+            for name, value in run['metrics'].items():
+                samples.setdefault(name, []).append(value)
+        return dict(seed=seed, battles=battles, board=runs[0]['board'],
+                    metrics={k: sum(v) / len(v) for k, v in samples.items()},
+                    ranges={k: dict(n=len(v), min=min(v), max=max(v)) for k, v in samples.items()})
 
     def enemy_scale(self, round):
         """Solo HP, movement, ATK and attack speed bonus, or None outside the mode's rounds."""

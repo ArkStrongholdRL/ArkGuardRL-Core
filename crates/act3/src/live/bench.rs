@@ -68,6 +68,7 @@ pub fn benchmark(sh: &Shared, place: Option<Prepared>, req: &Value) -> Res<Value
         settlement::settle_normal(&mut g, &pp);
         metrics["leaks"] = json!(g.stats.leaks);
         metrics["leaked"] = json!(g.stats.leaks > 0.);
+        metrics["died"] = json!(g.lp <= 0.);
     }
     metrics["loss"] = json!(lp - g.lp);
     metrics["layers"] = json!(layers(&g) - before);
