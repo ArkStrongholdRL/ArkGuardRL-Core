@@ -161,6 +161,31 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(sorted(row[0] for row in open_board['plan']), [1, 3])
         self.assertTrue(open_board['summons'])
 
+    @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
+    def test_layout_without_fill_keeps_roster_and_equipment_while_placing_summons(self):
+        formation = Formation(os.environ['ACT3_FORMATION'])
+        st = state()
+        st['match'].update(round=9, stageId='act3autochess_m10')
+        own = st['self']
+        own.update(deployCap=8, nextEnemies=['enemy_1148_dssbr', 'enemy_1148_dssbr_2', 'enemy_1439_dslntf'],
+                   board=[dict(kind='chess', id='chess_char_4_05_a', uid=1, row=9, col=3, dir='RIGHT', items=[ITEM]),
+                          dict(SUMMON, uid=2, ownerUid=1, row=9, col=4, dir='RIGHT')])
+        own['hand'][0] = dict(CARD, uid=3)
+        own['temp'][0] = dict(kind='item', id='chess_item_1_02_e_a', uid=4)
+        result = self.engine.evaluate(st, formation, fill=False)
+        self.assertEqual([(p[0], p[4]) for p in result['board']], [(1, [ITEM])])
+        for known, options in [(True, {}), (True, dict(rehearse=(4, 1))), (False, {})]:
+            if not known:
+                own['nextEnemies'] = []
+                own['deployTiles'] = {'9,3': {}, '9,5': {}, '10,4': {}, '10,5': {}}
+            out = self.engine.layout(st, formation, fill=False, **options)
+            self.assertNotIn('equips', out)
+            self.assertEqual([p[0] for p in out['plan'] if p[0] != 2], [1])
+            tiles = [p[1] for p in out['plan']] + [p[2] for p in out['summons']]
+            self.assertEqual(len(tiles), len(set(tiles)))
+            if not known:
+                self.assertEqual([p[:2] for p in out['summons']], [[SUMMON['id'], 1]])
+
     def test_explicit_observation_overrides_prediction(self):
         s = self.start()
         s.issue(1, BUY)
