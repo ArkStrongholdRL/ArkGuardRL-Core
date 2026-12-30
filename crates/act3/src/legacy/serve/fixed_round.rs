@@ -37,37 +37,35 @@ fn next_prep(g: &mut Game) -> Value {
     json!({"round":r,"draft":draft,"all_layers":layers(g)-before,"links":ev.prep_credit})
 }
 
-// Each candidate owns its seat. Use common battle seeds and the same prep/draft
-// streams. Score measured prep and settlement gains once, without positional estimates.
-fn labels(original: &Game, plans: &[Value], battles: usize, carry: bool) -> (Value, Value) {
+// One row per proposal in prep_inputs order. Leave the utility and scale to the trainer.
+fn labels(original: &Game, plans: &[Value], battles: usize, carry: bool) -> Value {
     let initial = sig_of(&board_plan(original));
     let before = layers(original);
     let sim = battle::sim_ctx();
-    let score = |rows: &Value| -> Option<(f64, f64)> {
+    let measure = |rows: &Value| -> Option<[f64; 6]> {
         let plan = crate::placement::parse_plan(rows).ok()?;
         let mut ready = original.clone();
         if sig_of(&plan) != initial { crate::placement::apply(&mut ready, &plan).ok()?; }
         ready.set_ready(true).ok()?;
         ready.resolve_stash();
         ready.finish_prep(|_| ());
-        let mut next = 0.;
-        let mut trials = Vec::with_capacity(battles);
+        let mut sums = [0.; 6];
         for i in 0..battles {
             let mut seat = ready.clone();
             seat.seed = crate::rehearsal::seed(original, i);
-            let (mut metrics, _) = normal_round(&mut seat, &sim, before, original.lp);
+            let (metrics, _) = normal_round(&mut seat, &sim, before, original.lp);
+            for (total, value) in sums.iter_mut().zip(metrics) { *total += value; }
             if carry {
-                let gain = next_prep(&mut seat)["all_layers"].as_f64().unwrap_or(0.);
-                metrics[2] += gain;
-                next += gain;
+                // Only positional sources, including their nested Gain effects.
+                // A branch that died contributes zero to the unconditional mean.
+                let prep = next_prep(&mut seat);
+                sums[5] += prep["links"].as_array().into_iter().flatten()
+                    .filter_map(|link| link["delta"][0].as_f64()).sum::<f64>();
             }
-            trials.push(metrics);
         }
-        Some((crate::rehearsal::normal_score(&trials, 0., 1.), next / battles as f64))
+        Some(sums.map(|x| x / battles as f64))
     };
-    let values: Vec<_> = plans.iter().map(score).collect();
-    (json!(values.iter().map(|v| v.map(|x| x.0)).collect::<Vec<_>>()),
-     json!(values.iter().map(|v| v.map(|x| x.1)).collect::<Vec<_>>()))
+    json!(plans.iter().map(measure).collect::<Vec<_>>())
 }
 
 fn normal_round(g: &mut Game, sim: &battle::SimCtx, before: f64, lp: f64) -> ([f64; 5], Value) {
@@ -166,9 +164,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: 
         let mut experience = record[3].clone();
         let plans = experience.as_object_mut().unwrap().remove("prep_plans");
         if let (Some(original), Some(Value::Array(plans))) = (original, plans) {
-            let (scores, next) = labels(&original, &plans, battles, carry);
-            experience["rehearsal"] = scores;
-            if carry { experience["next_layers"] = next; }
+            experience["label_metrics"] = labels(&original, &plans, battles, carry);
         }
         // Preserve the score of the committed plan from Generator::propose.
         experience["return"] = json!(metrics);

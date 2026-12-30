@@ -151,4 +151,4 @@ legacy-tools 的 fixed_round 请求可加 `"next_prep": true`，只允许一个�
 
 `next_prep.links` 按方向或同行位置特质记录触发者和效果。`delta` 依次记录永久层数、获得棋子数、免费刷新、特定盟约刷新、物品净变化和含待结算部分的资金变化。嵌套 Gain 由外层触发统一计入。`all_layers` 包含其他来源，仅用于排查。
 
-单模型 cookbook 采样可指定 `label_battles`（2–64）。设置 `ECON_FORMATION_SAMPLE` 且规则含 `prep_head` 时，普通回合的 `experience.rehearsal` 与 `prep_inputs` 按候选对齐。每个合法候选在相同波次和同组种子上独立结算，使用预演的评分公式，以实际叠层取代位置估计。无效候选记为 null。启用 `next_prep` 时，分数计入各候选下一准备期的层数增量（阵亡为零），各自的均值保存在 `experience.next_layers`。顶层 `next_prep` 仍只记录实际提交的方案。
+单模型 cookbook 采样可指定 `label_battles`（2–64）。设置 `ECON_FORMATION_SAMPLE` 且规则含 `prep_head` 时，普通回合的 `experience.label_metrics` 与 `prep_inputs` 按候选对齐。每个合法候选在相同波次和同组种子上独立结算，返回六个均值 `[净损血, 计入漏怪数, 永久增层, 击杀数, 临时增层, 下回合位置增层]`。无效候选记为 null。永久增层自本次提交前计算至战斗结算。最后一列仅在启用 `next_prep` 时统计各分支的 `links[].delta[0]`，阵亡计零，排除无关来源。顶层 `next_prep` 仍只记录实际提交的方案。标签由训练脚本组合，线上预演评分不变。
