@@ -10,6 +10,8 @@ use crate::rng::{derive_seed, Rng};
 use serde_json::Value;
 
 pub trait Seat<'d> {
+    /// Optional short rollout, ending after the following PrepStart hook.
+    fn max_rounds(&self) -> Option<usize> { None }
     /// Optional second decision, after the built-in layout and before the prep ends.
     fn placement(&mut self, _boss: bool) -> Option<&mut dyn crate::placement::PlacementProvider> { None }
 
@@ -226,7 +228,6 @@ fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
         let c = d.cid(id).or_else(brought).ok_or_else(|| at("unknown piece, or a 自选 operator not in start.diy".into()))?;
         let c = if p.get("golden").and_then(|x| x.as_bool()) == Some(true) { d.golden_chess(d.base_chess(c)).ok_or_else(|| at("no elite form".into()))? } else { c };
         let uid = g.acquire_chess(c, "start", true, true).ok_or_else(|| at("cannot be gained in this match (disabled or an unpicked 自选 slot)".into()))?;
-        if p.get("summons").and_then(Value::as_bool) == Some(true) { summoners.push(uid); }
         match p.get("at") {
             None | Some(Value::Null) => {}
             Some(Value::String(s)) if s == "hand" => {}
@@ -234,6 +235,9 @@ fn side(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
             Some(x) if x.is_array() && mid(v) && !keep(v) => if field(g, uid, x).is_err() { field(g, uid, &Value::Null).map_err(at)? },
             Some(x) if x == "field" || x.is_array() => field(g, uid, x).map_err(at)?,
             Some(x) => return Err(at(format!("at: {}", x))),
+        }
+        if p.get("summons").and_then(Value::as_bool) == Some(true) && matches!(g.find(uid), Some(Loc::Board(_))) {
+            summoners.push(uid);
         }
         for it in p.get("items").and_then(|x| x.as_array()).into_iter().flatten() {
             let ii = it.as_str().and_then(|s| d.iid(s)).ok_or_else(|| at(format!("unknown item {}", it)))?;

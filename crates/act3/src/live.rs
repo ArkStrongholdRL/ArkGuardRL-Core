@@ -24,7 +24,7 @@ pub use decision::{decision, kill_chance, weakest, Decision};
 pub use import::squad;
 pub use layout::{evaluate, layout, layout_with_prep, placement};
 pub use session::Session;
-pub use transaction::transaction;
+pub use transaction::{command as command_snapshot, transaction};
 pub use wave::preview;
 
 pub(crate) use import::{restore_command, restore_stats, seat};

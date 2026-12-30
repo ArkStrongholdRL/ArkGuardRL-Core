@@ -24,6 +24,7 @@ type Kept = Arc<Mutex<SendState>>;
 #[derive(Clone)]
 pub(super) struct Job {
     seed: u32,
+    max_rounds: Option<usize>,
     band: String,
     pub(super) core: Option<String>,
     start: Option<String>,
@@ -79,6 +80,7 @@ impl Driver<'_> {
 }
 
 impl Seat<'static> for Driver<'_> {
+    fn max_rounds(&self) -> Option<usize> { self.job.max_rounds }
     fn placement(&mut self, _boss: bool) -> Option<&mut dyn PlacementProvider> {
         if self.job.policy.replayable() { Some(self) } else { None }
     }
@@ -121,6 +123,7 @@ impl Seat<'static> for Driver<'_> {
                     if for_start {
                         o.insert("boss".into(), json!(g.boss_id));
                         o.insert("hidden".into(), json!(g.setup.hidden_boss_id));
+                        o.insert("command".into(), json!(stronghold_rs::live::command_snapshot(g)));
                         o.insert("prepStartLayers".into(), json!(g.rc.prep_start_layers));
                         o.insert("diy".into(), json!(g.diy.iter().flat_map(|s| s.roster.iter().map(|p| {
                             let c = s.cand(p);
@@ -255,8 +258,11 @@ impl Act3Pool {
     fn unresolved_garrisons(&self) -> usize { self.data.unresolved_garrisons }
 
     /// A new match. `core`: the bond to play (its briefing group is kept); `start`: JSON, see stronghold_rs::seat::apply_start.
-    #[pyo3(signature = (env, seed, band="band_bonus", core=None, start=None, placement=None, layouts=None))]
-    fn reset(&mut self, env: usize, seed: u32, band: &str, core: Option<String>, start: Option<String>, placement: Option<&str>, layouts: Option<&str>) -> PyResult<()> {
+    #[pyo3(signature = (env, seed, band="band_bonus", core=None, start=None, placement=None, layouts=None, *, max_rounds=None))]
+    fn reset(&mut self, env: usize, seed: u32, band: &str, core: Option<String>, start: Option<String>, placement: Option<&str>, layouts: Option<&str>, max_rounds: Option<usize>) -> PyResult<()> {
+        if max_rounds == Some(0) || (max_rounds.is_some() && !stronghold_rs::env::detail_on()) {
+            return Err(bad("max_rounds requires a positive limit and SH_DETAIL=1"));
+        }
         self.data.validate_band(band).map_err(bad)?;
         if let Some(c) = &core { if !BONDS[..10].contains(&c.as_str()) { return Err(bad(format!("unknown core bond {c}"))); } }
         if let Some(s) = &start { serde_json::from_str::<Value>(s).map_err(bad)?; }
@@ -277,7 +283,7 @@ impl Act3Pool {
             #[cfg(feature = "native-placement")]
             Some(name) => Policy::Native(self.models.get(name).cloned().ok_or_else(|| bad(format!("unknown placement {name}")))?),
         };
-        self.begin(env, Job { seed, band: band.into(), core, start, from: None, acts: vec![], policy, layouts: vec![] })
+        self.begin(env, Job { seed, max_rounds, band: band.into(), core, start, from: None, acts: vec![], policy, layouts: vec![] })
     }
     /// Continue from a saved decision; with `start`, from the start of that round with the edits applied (its choices dropped).
     #[pyo3(signature = (env, state, start=None))]

@@ -10,6 +10,7 @@ mod receipt;
 pub(super) use action::resolve;
 pub(super) use input::restore_observed;
 pub(super) use output::{counters, own};
+pub use output::command;
 use receipt::uncertain;
 use session::Screen;
 

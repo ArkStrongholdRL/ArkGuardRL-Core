@@ -710,7 +710,10 @@ pub fn run_game_seat<'d>(
             break;
         }
     }
-    let real = state.real_output(&run);
+    // A capped rollout carries round details, never a fabricated terminal outcome.
+    let real = if state.outcome.is_none() && run.seat.as_deref().is_some_and(|seat| seat.max_rounds().is_some()) {
+        (None, None)
+    } else { state.real_output(&run) };
     #[cfg(feature = "legacy-tools")]
     let branches = alternate.map(|plan| plan.play(&mut run));
     #[cfg(not(feature = "legacy-tools"))]

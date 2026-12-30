@@ -124,6 +124,12 @@ impl<'d> RoundState<'d> {
                 self.draft(run, &mut details);
             }
             self.g.enter_prep();
+            if let Some(limit) = run.seat.as_deref().and_then(|seat| seat.max_rounds()) {
+                if self.report.det.len() >= limit {
+                    self.report.det.last_mut().unwrap()["nextPrepLayers"] = json!(self.g.rc.prep_start_layers);
+                    return false;
+                }
+            }
             self.st = match import {
                 Some(data) => self.import_prep(run.sh, data),
                 None => St::default(),

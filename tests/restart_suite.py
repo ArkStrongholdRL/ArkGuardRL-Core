@@ -93,3 +93,38 @@ class RestartTest(unittest.TestCase):
         bare = json.loads(Act3Formation(str(path)).place(json.dumps(dict(req, alternatives=True))))
         self.assertIn('alternatives', bare)
         env.place(answer['plan'], req['request_id'])
+
+    def test_drafted_command_survives_portable_start(self):
+        env = self.env
+        env.reset(137, band='band_random', start={'diy': []}, placement='builtin')
+        self.assertEqual(env.describe()['phase'], 'card')
+        env.step(0)
+        before = json.loads(env.pool.describe(0, for_start=True))
+        self.assertEqual(before['phase'], 'econ')
+        command = before['command']
+        self.assertTrue(command['effectId'])
+        self.assertIn('usesLeft', command)
+        start = dict(round=before['r'], mid=True, diy=[], command=command)
+        env.reset(325, band='band_random', start=start, placement='builtin')
+        after = json.loads(env.pool.describe(0, for_start=True))
+        self.assertEqual(after['phase'], 'econ')
+        self.assertEqual(after['command'], command)
+
+    def test_one_round_stops_after_next_prep_start(self):
+        pool = self.env.pool
+        with self.assertRaises(ValueError):
+            pool.reset(0, 137, max_rounds=0)
+        start = dict(round=4, mid=True, lp=20, disabled=[], diy=[],
+                     pieces=[dict(id='chess_char_4_05_a', at='hand', summons=True)])
+        pool.reset(0, 137, start=json.dumps(start), placement='builtin', max_rounds=1)
+        batch, _, errors = pool.recv()
+        self.assertFalse(errors)
+        self.assertEqual(len(self.env.describe()['hand']), 1)
+        while batch:
+            pool.act([0], [0])
+            batch, done, errors = pool.recv()
+            self.assertFalse(errors)
+        result = json.loads(done[0][1])
+        self.assertIsNone(result['result'])
+        self.assertEqual(len(result['rounds']), 1)
+        self.assertIsNotNone(result['rounds'][0]['nextPrepLayers'])
