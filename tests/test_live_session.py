@@ -289,6 +289,56 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.view()['stats']['gold'], 2)
         self.assertEqual(s.view()['state']['self']['board'][0]['id'], CARD['id'])
 
+    def test_observed_wolf_follows_vigil_after_restore(self):
+        s = self.start()
+        vigil = dict(kind='chess', id='chess_char_3_14_a', uid=7)
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        s.observe(1, {'match': {'round': 12}}, board={(9, 4): wolf, (9, 3): vigil})
+        s = self.engine.restore_session(s.save())
+        result = s.issue(1, {'op': 'move', 'from': dict(row=9, col=3), 'to': dict(area='hand', slot=0)})
+        self.assertTrue(result['applied'], result)
+        self.assertEqual(s.view()['state']['self']['board'], [])
+
+    def test_summon_needs_one_owner_across_hand_and_board(self):
+        s = self.start()
+        owner = dict(kind='chess', id='chess_char_4_05_a', uid=7)
+        s.observe(1, {}, hand={0: owner, 1: SUMMON}, board={(9, 3): dict(owner, uid=8), (9, 4): dict(SUMMON, ownerUid=8)})
+        own = s.view()['state']['self']
+        self.assertIsNone(own['hand'][1]['ownerUid'])
+        self.assertEqual(next(p for p in own['board'] if p['kind'] == 'token')['ownerUid'], 8)
+        s.observe(2, {}, board={(9, 3): None}, hand={1: SUMMON})
+        self.assertEqual(s.view()['state']['self']['hand'][1]['ownerUid'], 7)
+        s.observe(3, {}, hand={0: None, 1: SUMMON})
+        self.assertIsNone(s.view()['state']['self']['hand'][1]['ownerUid'])
+
+    def test_departing_holder_returns_unique_equipment(self):
+        st = state()
+        passbook = 'chess_item_3_15_e_a'
+        st['self']['uidBase'] = 21
+        st['self']['hand'][0] = dict(CARD, uid=6)
+        st['self']['board'] = [dict(CARD, row=9, col=3, uid=7, items=[passbook], itemUids=[9])]
+        s = self.start(st)
+        s.observe(1, {}, board={(9, 3): None}, rack={4: dict(kind='item', id=passbook)},
+                  stats={'counters': {'passbook:9': 4}})
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.view()['state']['self']['temp'][4]['uid'], 9)
+        self.assertTrue(s.issue(1, dict(op='equip', itemUid=9, targetUid=6))['applied'])
+        self.assertEqual(s.view()['state']['self']['funds'], 15)  # 10 + base 1 + saved 4
+
+    def test_equipment_requires_unique_departure_and_destination(self):
+        for old, new, moved in [(2, 1, False), (1, 2, False), (1, 1, True)]:
+            with self.subTest(old=old, new=new, moved=moved):
+                st = state()
+                for i in range(old):
+                    st['self']['hand'][i] = dict(CARD, uid=i+1, items=[ITEM], itemUids=[9+i])
+                s = self.start(st)
+                s.observe(1, {}, hand={i: None for i in range(old)}, board={(9, 3): CARD} if moved else {},
+                          rack={i: dict(kind='item', id=ITEM) for i in range(new)})
+                own = s.view()['state']['self']
+                self.assertTrue(all(p['uid'] >= 9+old for p in own['temp'] if p))
+                if moved:
+                    self.assertEqual(own['board'][0]['itemUids'], [9])
+
     def test_same_frame_moves_and_uid_reservations(self):
         st = state()
         st['self']['hand'][1] = dict(CARD, uid=1, items=[ITEM], itemUids=[6])

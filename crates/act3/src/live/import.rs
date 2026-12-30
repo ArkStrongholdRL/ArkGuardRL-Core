@@ -20,6 +20,18 @@ pub(super) fn kind_id(d: &Data, v: &Value) -> Res<(Kind, u16)> {
     }
 }
 
+pub(super) fn summon_owners(g: &mut Game) {
+    let roster = g.hand.iter().flatten().chain(g.board.v.iter().map(|(_, p)| p));
+    let owners: Vec<_> = roster.filter(|p| p.kind == Kind::Chess).map(|p| (p.uid, p.id)).collect();
+    let pieces = g.hand.iter_mut().chain(&mut g.temp).flatten().chain(g.board.v.iter_mut().map(|(_, p)| p));
+    for token in pieces.filter(|p| p.kind == Kind::Token && p.owner_uid.is_none()) {
+        let mut matches = owners.iter().filter(|(_, id)| g.d.econ().placeable_tokens(*id).iter().any(|&(t, _)| t == token.id));
+        if let (Some(&(uid, _)), None) = (matches.next(), matches.next()) {
+            token.owner_uid = Some(uid);
+        }
+    }
+}
+
 pub(super) fn piece(d: &Data, v: &Value, old: Option<&Piece>, mut item_uid: impl FnMut() -> u32) -> Res<Option<Piece>> {
     if v.is_null() || (flag(v, "occupied") && text(v, "id").is_none()) { return Ok(None); }
     let (kind, id) = kind_id(d, v)?;
@@ -31,7 +43,7 @@ pub(super) fn piece(d: &Data, v: &Value, old: Option<&Piece>, mut item_uid: impl
     if v.get("dir").is_some() { p.dir = text(v, "dir").and_then(Dir::parse); }
     if kind == Kind::Token {
         p.count = int(v, "count").or(p.count).or(Some(1));
-        if v.get("ownerUid").is_some() { p.owner_uid = v["ownerUid"].as_u64().map(|x| x as u32); }
+        p.owner_uid = v["ownerUid"].as_u64().map(|x| x as u32);
     }
     if kind == Kind::Chess && v.get("items").is_some() {
         let mut items = Vec::new();
@@ -150,6 +162,7 @@ pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
         let k = (int(v, "row").ok_or("missing row")? as i32, int(v, "col").ok_or("missing col")? as i32);
         if let Some(p) = decode(v)? { g.board.set(k, p); }
     }
+    summon_owners(&mut g);
     let top = g.all_chess().into_iter().chain(g.hand.iter().chain(g.temp.iter()).flatten().map(|p| p.uid)).max().unwrap_or(0);
     g.uid_seq = top.max(item_uid).saturating_add(1000);
     stock(&mut g);
