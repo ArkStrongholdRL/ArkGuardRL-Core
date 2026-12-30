@@ -45,14 +45,16 @@ while obs is not None:
 
 `register_placement` 也接受直接布阵权重（bundle 内带 `formation` 段），用法与其他原生权重相同。这类权重自己给出最终阵型，引擎不再对该回合运行旧版教师搜索和战斗预演。没有该段的权重行为不变。默认布阵 `models/formation-v2.genrs` 属于这一类。
 
-权重由 ModelScope 的 [HarcoChen/ark-field](https://modelscope.cn/models/HarcoChen/ark-field) 单独分发。按数据目录中 `reference.json` 的版本下载，核对 [SHA256SUMS](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/SHA256SUMS) 后保存为 `models/formation-v2.genrs`。两个版本的文件同名，不能混用。
+权重由 ModelScope 的 [HarcoChen/ark-field](https://modelscope.cn/models/HarcoChen/ark-field) 单独分发。按数据目录中 `reference.json` 的版本下载，核对 [SHA256SUMS](https://modelscope.cn/models/HarcoChen/ark-field/resolve/3ca8f73c3a80f831ab627b9feaafce92ec321d69/placement/SHA256SUMS) 后保存为 `models/formation-v2.genrs`。本地文件名沿用旧约定。已有数据目录需替换权重文件才能升级。
 
-| 游戏数据 | V2 权重 | SHA-256 |
+| 游戏数据 | 默认权重 | SHA-256 |
 | --- | --- | --- |
-| `act3autochess@V3_1_2` | [下载 V3.1.2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_2/formation-v2.genrs) | `5c8475d20d13caad1a403d75df954d1c57f0d5f6ebcbab6d4e2d02c699265a33` |
-| `act3autochess@V3_1_1` | [下载 V3.1.1](https://modelscope.cn/models/HarcoChen/ark-field/resolve/961bea573522fc1b8fb1c103faec6213d8454a23/placement/v3_1_1/formation-v2.genrs) | `124c6c1ed4545a34b6d7747c9938fe6dab3cc5d79eae59c9d8493918a84b2161` |
+| `act3autochess@V3_1_2` | [V4.2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/3ca8f73c3a80f831ab627b9feaafce92ec321d69/placement/v3_1_2/formation-v4.2.genrs) | `5be2a38e5ebd22924d03be1e7a12504f6ddd730fa5e3942a141ae5612bcccda7` |
+| `act3autochess@V3_1_1` | [V2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/3ca8f73c3a80f831ab627b9feaafce92ec321d69/placement/v3_1_1/formation-v2.genrs) | `124c6c1ed4545a34b6d7747c9938fe6dab3cc5d79eae59c9d8493918a84b2161` |
 
-验证布阵时，将 `ACT3_TEST_DATA` 指向数据目录，运行 `python -m unittest discover -s tests -p test_placement.py -v`。设置 `ACT3_SH_ENV` 为启用 `legacy-tools` 构建的 `sh_env` 可执行文件路径，还会验证单回合结算失败后能否重试。缺少权重时依赖 V2 的测试会跳过。
+V4.2 在入场 LP 大于 10 的 R2–13 和 R14 首领关使用新评分，其余回合沿用 V2。需要对照时，可另外注册 [V3.1.2 的 V2](https://modelscope.cn/models/HarcoChen/ark-field/resolve/3ca8f73c3a80f831ab627b9feaafce92ec321d69/placement/v3_1_2/formation-v2.genrs)。
+
+验证布阵时，将 `ACT3_TEST_DATA` 指向数据目录，运行 `python -m unittest discover -s tests -p test_placement.py -v`。设置 `ACT3_SH_ENV` 为启用 `legacy-tools` 构建的 `sh_env` 可执行文件路径，还会验证单回合结算失败后能否重试。缺少权重时依赖默认权重的测试会跳过。
 
 只需要布阵、不推进对局时，可用 `Act3Formation` 常驻加载同一份权重。它不需要数据目录，推理时释放 GIL，可跨线程共用。
 

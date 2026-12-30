@@ -12,7 +12,7 @@ cd ArkGuardRL-Core
 python -m pip install .
 ```
 
-按[数据准备](docs/commander.md#准备训练数据)从固定参考服和 AlphaArk v0.3.2 生成数据目录。默认布阵使用 V2，请[下载与游戏数据版本一致的权重](docs/placement.md#直接布阵权重)，放到数据目录的 `models/formation-v2.genrs`。要沿用旧布阵，用 `register_placement` 注册 `placement-v0.2.0.genrs` 并在 `reset` 指定。使用内置规则、外部布阵或回放时无需权重。
+按[数据准备](docs/commander.md#准备训练数据)从固定参考服和 AlphaArk v0.3.2 生成数据目录。V3.1.2 默认布阵使用 V4.2，请[下载与游戏数据版本一致的权重](docs/placement.md#直接布阵权重)，放到数据目录的 `models/formation-v2.genrs`。要沿用旧布阵，用 `register_placement` 注册 `placement-v0.2.0.genrs` 并在 `reset` 指定。使用内置规则、外部布阵或回放时无需权重。
 
 [布阵与回放](docs/placement.md) · [规则维护与对拍](docs/commander.md)
 
