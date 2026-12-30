@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 impl GenRs {
     /// Accept a bare observation or the native {"state": ...} envelope.
     pub fn place_snapshot(&self, input: &mut Value) -> Result<Value, String> {
+        let alternatives = input.get("alternatives").and_then(Value::as_bool).unwrap_or(false);
         let mut state = if input["state"].is_object() {
             let mut state = input["state"].take();
             // External requests send summons alongside the public board.
@@ -59,12 +60,14 @@ impl GenRs {
         {
             return Err("missing stage, wave, deployMap or pieces".into());
         }
-        let mut req = json!({"mode":"b"});
+        let mut req = json!({"mode":"b", "alternatives":alternatives});
         req["state"] = state;
         let mut r = self.respond(&req)?;
         if let Some(reason) = r["fallback"].as_str() {
             return Err(format!("no direct deployment: {reason}"));
         }
-        Ok(json!({"plan":r["plan"].take(),"source":r["src"],"ms":r["ms"],"version":self.version}))
+        let mut out = json!({"plan":r["plan"].take(),"source":r["src"],"ms":r["ms"],"version":self.version});
+        if alternatives { out["alternatives"] = r["alternatives"].take(); }
+        Ok(out)
     }
 }

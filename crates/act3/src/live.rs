@@ -27,11 +27,11 @@ pub use session::Session;
 pub use transaction::transaction;
 pub use wave::preview;
 
-pub(crate) use import::{restore_command, restore_stats};
+pub(crate) use import::{restore_command, restore_stats, seat};
 #[cfg(test)]
 pub(crate) use import::restore_shop_level;
 
-use import::{chess, kind_id, restore_shop, seat};
+use import::{chess, kind_id, restore_shop};
 use crate::data::Data;
 use crate::diy::ViewGuard;
 use crate::env::Shared;

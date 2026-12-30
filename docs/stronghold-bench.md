@@ -22,3 +22,21 @@ B 类可在单局提取时加 `--truth measurements.json`。先从提取结果�
 ```
 
 `layers` 为战前至结算完成的永久层数总增量，不能混入下一次准备开始的收益。首领进度为扣除血池的比例。手工值和自动读数冲突时隔离。默认绝对误差上限为损血 1、层数 2、进度 0.05、击杀时间 3 秒，漏怪数和布尔值要求相同。可用 `--tolerance '{"loss":0}'` 覆盖。逐例结果含波次和标签，各指标单独计数，没有观测时均值为 null。运行返回 1 表示报警或执行错误，2 表示无有效数据或缺少必需分母。
+
+## 从失败前缀重启
+
+训练使用带 Formation V2 的 Core bundle，和实局评测分进程运行。以下命令同时收集基准中 train 局的实机失败和几局仿真。仅需要实机时省去 `--seeds` 和 `--actor`。输出目录和权重文件须为新路径。
+
+```sh
+python tools/restart_pool.py bundle results/failures --cases results/v1/cases.jsonl --seeds 137 138 139 --actor restart_train
+python tools/restart_train.py bundle results/failures/pool.jsonl results/placement.json --task placement --steps 10 --group 4
+python tools/restart_train.py bundle results/failures/pool.jsonl results/econ.json --task econ --steps 10 --group 4
+```
+
+示例的 `restart_train.act` 是简单的升级、买入、结束规则，可能在 R10 前全灭。正式采集用可信的本地策略模块，提供 `act(obs, view) -> int`，接收经济观测和 `env.describe()`，返回下标。可指定 `--band`、`--core` 和指向普通开局 JSON 的 `--start`。每局的实际动作和布阵前缀可用 `collect(env, reset, actor, formation)` 直接采集。只收 R10–15 失败局，布阵取失败回合，经济取前一到两回合且只保留 R10–13。
+
+实机通过 `env.reset(**row["reset"], placement="external")` 导入 `mid=True` 和 `screen`，复用 Game 的屏幕导入逻辑，保留召唤物归属和当前波次。隐藏信息和未来抽取由种子补齐。布阵微调仍经过训练环境的常规初始布阵，原阵对拍请用 B。已有 B 且超出默认误差的失败目标自动排除。只想采纳分诊确认的样本时，用分诊导出的 `stronghold.jsonl`。不能用战后汇总代替动作前缀。
+
+池构建时逐项重放、校验并按可见状态去重。训练时 `replay(env, item)` 重建决策点，组内使用同一个 `env.save()`，每条轨迹独立 `env.load()`。默认实机与重点标签各加权 2 倍，可用 `--live-weight` 和 `--focus-weight` 调整。RLOO 奖励取两场首领的进度之和，每经历一回合加 0.1，剩余 LP 每点加 0.01，计入漏怪每个扣 0.002，非法阵型回退每次扣 1。同组没有差异的奖励不产生梯度。
+
+输出是独立的线性策略权重，支持 `--init` 继续训练。原生 V2 和经济基础模型保持冻结。经济头可叠加 `--actor` 模块提供的 `logits(obs, view)`，未提供时从均匀分布开始。推理时用 `restart_train.probabilities(weights, economy_features(obs), prior).argmax()` 选动作。布阵头对 V2 输出及其合法备选打分，调用 `plans, features = layouts(model, request)` 后取 `plans[probabilities(weights, features).argmax()]`。训练不自动发布权重。

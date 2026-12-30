@@ -7,6 +7,13 @@ import unittest
 from arkguardrl_core.act3 import Act3Env
 
 
+def load_tests(loader, tests, pattern):
+    # Restarts share the training engine. Never initialize LiveEngine in this process.
+    from tests import restart_suite
+    tests.addTests(loader.loadTestsFromModule(restart_suite))
+    return tests
+
+
 @unittest.skipUnless(os.environ.get("ACT3_TEST_DATA"), "set ACT3_TEST_DATA to the Act3 data directory")
 class PlacementTest(unittest.TestCase):
     def hidden_start(self):

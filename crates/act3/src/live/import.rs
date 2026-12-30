@@ -132,7 +132,7 @@ pub(super) fn set_match(g: &mut Game, state: &Value, scale: &Value) -> Option<Ve
 }
 
 /// The seat of a standalone request. Keep a ViewGuard while using it.
-pub(super) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
+pub(crate) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec<Pick>>)> {
     let d = &sh.d;
     let state = req.get("state").ok_or("no state")?;
     let (m, own) = (state.get("match").ok_or("state.match")?, state.get("self").ok_or("state.self")?);
