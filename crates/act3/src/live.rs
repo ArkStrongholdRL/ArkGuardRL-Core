@@ -22,7 +22,7 @@ pub use crate::game::{preview_prep_end as prep_end, LiveView};
 pub use bench::benchmark;
 pub use decision::{decision, kill_chance, weakest, Decision};
 pub use import::squad;
-pub use layout::{evaluate, layout, placement};
+pub use layout::{evaluate, layout, layout_with_prep, placement};
 pub use session::Session;
 pub use transaction::transaction;
 pub use wave::preview;

@@ -17,6 +17,24 @@ pub(crate) fn directional(g: &Game, uid: u32) -> bool {
     g.piece(uid).is_some_and(|p| traits(g.d, p).any(|h| row_dependent(h) || !offsets(g, h).is_empty()))
 }
 
+#[cfg(feature = "legacy-tools")]
+pub(crate) fn next_trigger(h: &Garrison) -> bool {
+    // The hook is firing now, not at the end of the preceding round.
+    h.hook == Some(Hook::PrepStart) && (row_dependent(h)
+        || matches!(h.layer, Some(Layer::Position { .. }))
+        || gain_ray(h).is_some())
+}
+
+fn gain_ray(h: &Garrison) -> Option<i32> {
+    let s = &h.raw["bbStr"];
+    if !matches!(s["event"].as_str().unwrap_or(""), "" | "SERVER_GAIN") { return None; }
+    match h.effect_key.as_str() {
+        "SERVER_TRIGGER_ANOTHER" if s["scope"] == "front" => Some(1),
+        "SERVER_TRIGGER_FRONT_COUNT" => Some(bnum(h.bb.get("count"), 1.).min(8.) as i32),
+        _ => None,
+    }
+}
+
 fn row_dependent(h: &Garrison) -> bool {
     h.same_row.is_some() || matches!(h.layer, Some(Layer::Scaled { method: Method::SameRow, .. }))
 }
@@ -27,12 +45,11 @@ fn pays_this_layout(g: &Game, h: &Garrison) -> bool {
 
 // Signed offsets, including the whole ray for a multi-tile trigger.
 fn offsets(g: &Game, h: &Garrison) -> std::ops::RangeInclusive<i32> {
-    let s = &h.raw["bbStr"];
-    let gain = matches!(s["event"].as_str().unwrap_or(""), "" | "SERVER_GAIN");
     if !pays_this_layout(g, h) { return 1..=0; }
+    if h.hook == Some(Hook::PrepStart) {
+        if let Some(n) = gain_ray(h) { return 1..=n; }
+    }
     match (h.hook, h.effect_key.as_str()) {
-        (Some(Hook::PrepStart), "SERVER_TRIGGER_ANOTHER") if gain && s["scope"] == "front" => 1..=1,
-        (Some(Hook::PrepStart), "SERVER_TRIGGER_FRONT_COUNT") if gain => 1..=bnum(h.bb.get("count"), 1.).min(8.) as i32,
         (Some(Hook::PrepEnd), COPY) => 1..=1,
         (Some(Hook::PrepStart | Hook::PrepEnd), _) => match h.layer {
             Some(Layer::Position { offset, .. }) => offset..=offset,
@@ -122,16 +139,22 @@ fn value(g: &Game, at: &[Unit], x: Unit, h: &Garrison, source: &Piece, upgrades:
 }
 
 pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
+    phases(g, plan).iter().sum()
+}
+
+pub(crate) fn phases(g: &Game, plan: &Plan) -> [f64; 2] {
     let at: Vec<_> = plan.iter().filter_map(|&(uid, k, dir)| {
         let p = g.board.v.iter().find(|(_, p)| p.uid == uid && p.kind == Kind::Chess)?;
         Some(Unit { p: &p.1, k, dir })
     }).collect();
     let mut upgrades = HashMap::new();
-    let mut total = 0.;
+    let mut total = [0.; 2];
     for &x in &at {
         for h in traits(g.d, x.p) {
+            // Classification belongs to the trigger, not the copied effect.
+            let phase = usize::from(h.hook == Some(Hook::PrepStart));
             if row_dependent(h) || matches!(h.layer, Some(Layer::Position { .. })) {
-                if pays_this_layout(g, h) { total += value(g, &at, x, h, x.p, &mut upgrades); }
+                if pays_this_layout(g, h) { total[phase] += value(g, &at, x, h, x.p, &mut upgrades); }
                 continue;
             }
             for n in offsets(g, h) {
@@ -151,7 +174,7 @@ pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
                 if t.p.uid == x.p.uid { continue; }
                 let (actor, times) = if event == Hook::Gain { (t, g.invest_repeat()) } else { (x, 1) };
                 for a in traits(g.d, t.p).filter(|a| a.source_event == Some(event) && a.hook == Some(event)) {
-                    for _ in 0..times { total += value(g, &at, actor, a, t.p, &mut upgrades); }
+                    for _ in 0..times { total[phase] += value(g, &at, actor, a, t.p, &mut upgrades); }
                 }
             }
         }
@@ -169,7 +192,7 @@ pub(crate) fn direct(g: &Game, base: &Plan, tiles: Option<&[Key]>) -> Option<Pla
     candidates(g, base, tiles, true).pop()
 }
 
-fn candidates(g: &Game, base: &Plan, tiles: Option<&[Key]>, keep_high: bool) -> Vec<Plan> {
+pub(super) fn candidates(g: &Game, base: &Plan, tiles: Option<&[Key]>, keep_high: bool) -> Vec<Plan> {
     if tiles.is_some_and(|ts| base.iter().any(|&(u, k, _)| !ts.contains(&k)
         && !g.board.get(k).is_some_and(|p| p.uid == u))) { return vec![]; }
     let before = prep_positional(g, base);

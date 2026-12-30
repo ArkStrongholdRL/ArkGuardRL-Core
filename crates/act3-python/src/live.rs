@@ -115,12 +115,26 @@ impl Act3Live {
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
     #[pyo3(signature = (request, placement=None))]
     fn benchmark(&self, py: Python<'_>, request: &str, placement: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
+        #[cfg(feature = "native-placement")]
+        if let Some(model) = placement.and_then(|p| p.extract::<PyRef<placement::Act3Formation>>().ok()) {
+            let model: &placement::Act3Formation = &model;
+            return self.run(py, request, |sh, q| stronghold_rs::live::benchmark(
+                sh, Some(&|s, prep| model.respond_with_prep(s, Some(prep))), q));
+        }
         match placement {
-            Some(p) => self.place(py, request, p, |sh, f, q| stronghold_rs::live::benchmark(sh, Some(f), q)),
+            Some(p) => self.place(py, request, p, |sh, f, q| stronghold_rs::live::benchmark(sh, Some(&|s, _| f(s)), q)),
             None => self.run(py, request, |sh, q| stronghold_rs::live::benchmark(sh, None, q)),
         }
     }
-    fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::layout) }
+    fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> {
+        #[cfg(feature = "native-placement")]
+        if let Ok(model) = placement.extract::<PyRef<placement::Act3Formation>>() {
+            let model: &placement::Act3Formation = &model;
+            return self.run(py, request, |sh, q| stronghold_rs::live::layout_with_prep(
+                sh, &|s, prep| model.respond_with_prep(s, Some(prep)), q));
+        }
+        self.place(py, request, placement, stronghold_rs::live::layout)
+    }
     fn evaluate(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> { self.place(py, request, placement, stronghold_rs::live::evaluate) }
     fn preview(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::preview) }
     fn kill_chance(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::kill_chance) }

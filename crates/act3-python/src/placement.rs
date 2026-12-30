@@ -53,11 +53,14 @@ impl Act3Formation {
 impl Act3Formation {
     /// A live seat's layout and the runners-up, as `live::layout` reads them.
     pub(super) fn respond(&self, state: &Value) -> Result<Value, String> {
+        self.respond_with_prep(state, None)
+    }
+    pub(super) fn respond_with_prep(&self, state: &Value, prep: Option<&stronghold_rs::placement::Prep>) -> Result<Value, String> {
         let want = stronghold_rs::version::version();
         if self.model.version != want {
             return Err(format!("formation weights are for {}, this engine runs {want}", self.model.version));
         }
-        let mut r = self.model.respond(&json!({ "state": state, "mode": "b", "alternatives": true }))?;
+        let mut r = self.model.respond_with_prep(&json!({ "state": state, "mode": "b", "alternatives": true }), prep)?;
         Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"], "fallback": r["fallback"].take(),
                    "source": r["src"].take(), "alternatives": r["alternatives"].take(), "whole": self.model.has_summon() }))
     }

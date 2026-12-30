@@ -157,28 +157,7 @@ impl<'d> RoundState<'d> {
 
     fn start_round(&mut self, run: &Session<'d, '_, '_, '_>) {
         let (g, r) = (&mut self.g, self.r);
-        let d = g.d;
-        g.phase = Phase::RoundStart;
-        g.round = r;
-        g.wave = None;
-        g.boss_wave = None;
-        if r == d.boss_round() || Some(r) == d.hidden_round() {
-            let boss = if r == d.boss_round() {
-                &g.boss_id
-            } else {
-                &g.setup.hidden_boss_id
-            };
-            g.boss_wave = Some(crate::waves::build_boss_wave(
-                d,
-                &g.setup,
-                r,
-                boss.as_deref().unwrap_or_default(),
-                true,
-            ));
-        } else {
-            g.wave = Some(crate::waves::build_normal_wave(d, &g.setup, r));
-        }
-        g.ps_start_round(r);
+        g.open_round(r);
         if !run.cfg.real {
             g.econ_inject(&run.sh.gains, &mut self.wrs);
         }
@@ -364,5 +343,33 @@ impl<'d> RoundState<'d> {
                 }
             }
         }
+    }
+}
+
+impl Game<'_> {
+    pub(crate) fn open_round(&mut self, r: i64) {
+        let g = self;
+        let d = g.d;
+        g.phase = Phase::RoundStart;
+        g.round = r;
+        g.wave = None;
+        g.boss_wave = None;
+        if r == d.boss_round() || Some(r) == d.hidden_round() {
+            let boss = if r == d.boss_round() {
+                &g.boss_id
+            } else {
+                &g.setup.hidden_boss_id
+            };
+            g.boss_wave = Some(crate::waves::build_boss_wave(
+                d,
+                &g.setup,
+                r,
+                boss.as_deref().unwrap_or_default(),
+                true,
+            ));
+        } else {
+            g.wave = Some(crate::waves::build_normal_wave(d, &g.setup, r));
+        }
+        g.ps_start_round(r);
     }
 }

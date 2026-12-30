@@ -47,15 +47,15 @@ pub fn direct_formation(_boss: bool) -> bool {
 /// Ask the native bundle first, falling back to the server selected by match seed.
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
     #[cfg(feature = "native-placement")]
-    return post_generator(gen_model(g), g.seed, gc, body);
+    return post_generator(gen_model(g), g.seed, gc, body, None);
     #[cfg(not(feature = "native-placement"))]
     post_remote(g.seed, gc, body)
 }
 
 #[cfg(feature = "native-placement")]
-fn post_generator(m: Option<&crate::gen::GenRs>, seed: u32, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
+fn post_generator(m: Option<&crate::gen::GenRs>, seed: u32, gc: &GenCfg, body: &Value, prep: Option<&crate::placement::Prep>) -> Result<(u16, String, Option<Value>), String> {
     if let Some(m) = m {
-        match m.respond(body) {
+        match m.respond_with_prep(body, prep) {
             Ok(v) => return Ok((200, String::new(), Some(v))),
             Err(e) if gc.ports.is_empty() => return Err(format!("gen: {} (ECON_GEN_RS without ECON_GEN servers)", e)),
             Err(_) => {}
@@ -145,7 +145,7 @@ impl crate::placement::PlacementProvider for Generator<'_> {
                     body["formation_sample"]=json!(request.seed ^ *salt);
                 }
             }
-            post_generator(self.backend.model, request.game_seed, gc, &body)?
+            post_generator(self.backend.model, request.game_seed, gc, &body, Some(request.prep))?
         };
         #[cfg(not(feature = "native-placement"))]
         let (status, out, r) = post_remote(request.game_seed, gc, &body)?;

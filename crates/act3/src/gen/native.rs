@@ -600,6 +600,9 @@ impl GenRs {
     }
     /// serve_gen.py process() for one request (see the module notes) → its reply; Err: a request this port does not serve
     pub fn respond(&self, req: &Value) -> Result<Value, String> {
+        self.respond_with_prep(req, None)
+    }
+    pub fn respond_with_prep(&self, req: &Value, prep: Option<&crate::placement::Prep>) -> Result<Value, String> {
         let t0 = std::time::Instant::now();
         let s = &req["state"];
         let mode = req.get("mode").and_then(|x| x.as_str()).filter(|m| !m.is_empty()).unwrap_or("b");
@@ -639,7 +642,7 @@ impl GenRs {
             if let (Some(form), (Some(base), _)) = (&self.formation, &props[0]) {
                 let sample=if cfg!(feature="legacy-tools"){req.get("formation_sample").and_then(Value::as_u64)}else{None};
                 let mut runners = truthy(req.get("alternatives")).then(Vec::new);
-                let choice = form.choose(self, s, &c, base, sample, runners.as_mut());
+                let choice = form.choose(self, s, &c, base, sample, runners.as_mut(), prep);
                 let runners = json!(runners);
                 if let Some((source, plan, trace)) = choice {
                     let mut out=reply(&plan, source, Value::Null, 0, Value::Null);
