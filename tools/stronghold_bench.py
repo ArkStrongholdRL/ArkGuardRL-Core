@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 
 from arkguardrl_core.live import LiveEngine, VERSION, resource_paths
 if __package__:
@@ -58,6 +59,8 @@ def issue(row, rnd):
             or any(not p or not p.get('id') or p.get('uid') is None
                    for area in ('board', 'hand', 'temp') for p in own[area] if p is not None or area == 'board')):
         return 'vision', 'incomplete holdings, LP or funds'
+    if name == 'starting battle' and any(p.get('dir') not in ('UP', 'RIGHT', 'DOWN', 'LEFT') for p in own['board']):
+        return 'evidence', 'missing or invalid board direction'
 
 
 def outcome(rnd, state, events, following, measured):
@@ -76,7 +79,8 @@ def outcome(rnd, state, events, following, measured):
                 if actual['cleared'] and result.get('killRemaining') is not None and result.get('countdownSeconds') is not None:
                     actual['killSeconds'] = result['countdownSeconds']
     for k, v in measured.items():
-        if k not in TOLERANCE or not isinstance(v, (int, float)) or not math.isfinite(v) or actual.get(k, v) != v:
+        valid = type(v) is bool if k in ('died', 'leaked', 'cleared') else type(v) in (int, float) and math.isfinite(v)
+        if k not in TOLERANCE or not valid or actual.get(k, v) != v:
             raise ValueError(f'invalid or conflicting measurement: {k}')
         actual[k] = v
     return actual
@@ -158,10 +162,13 @@ def main():
     reports = list(inspect(rows, paths, LiveEngine(*paths), selected=args.round, battles=args.battles,
                            seed=args.seed, truth=json.loads(args.truth.read_bytes()) if args.truth else None))
     print(json.dumps([r for r, _ in reports], ensure_ascii=False))
+    if args.export_start:
+        if reports and reports[0][1] is not None:
+            args.export_start.write_text(json.dumps(reports[0][1], ensure_ascii=False), encoding='utf-8')
+        else:
+            print(f'Round {args.round}: no verified start, did not write {args.export_start}', file=sys.stderr)
     if not reports:
         return 2
-    if args.export_start and reports[0][1]:
-        args.export_start.write_text(json.dumps(reports[0][1], ensure_ascii=False), encoding='utf-8')
     return int(any(r['route'] not in ('consistent', 'replay-only') for r, _ in reports))
 
 

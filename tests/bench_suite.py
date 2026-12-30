@@ -80,6 +80,30 @@ class BenchTest(unittest.TestCase):
         self.assertIn('died', sim['ranges'])
         self.assertEqual(self.check_round(truth={'9': {'loss': 99}})[0]['route'], 'realfix')
 
+    def test_direction_required_only_at_battle_start(self):
+        self.rows[1]['state'] = snapshot()
+        self.rows[1]['state']['self']['board'][0].pop('dir')
+        self.assertIsNotNone(self.check_round()[1])
+        state = self.rows[2]['state']
+        for direction in (None, 'up', ''):
+            state['self']['board'][0]['dir'] = direction
+            report, start = self.check_round()
+            self.assertIsNone(start)
+            self.assertEqual(report['route'], 'evidence')
+            self.assertEqual(report['issues'][0]['line'], 3)
+            with self.assertRaisesRegex(RuntimeError, 'direction'):
+                self.engine.benchmark(state)
+
+    def test_seed_boundaries_and_measurement_types(self):
+        for seed in (0, 2**32 - 1):
+            with self.assertRaises(ValueError):
+                self.engine.benchmark(snapshot(), seed=seed, battles=2)
+        self.assertEqual(self.engine.benchmark(snapshot(), seed=2**32-2, battles=2)['battles'], 2)
+        for measurement in ({'loss': True}, {'died': 1}, {'leaked': 2}, {'cleared': 0}):
+            report, start = self.check_round(truth={'9': measurement})
+            self.assertEqual(report['route'], 'evidence')
+            self.assertIsNone(start)
+
     def test_only_use_independent_lp(self):
         self.rows[-1] = dict(round=10, decision='screen read', lp=10, lpCarried=True)
         self.assertEqual(self.check_round()[0]['route'], 'replay-only')
