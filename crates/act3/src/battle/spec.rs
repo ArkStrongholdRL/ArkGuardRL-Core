@@ -70,11 +70,9 @@ fn normal_spec(g: &mut Game, seat: &SeatTables, wave: &WaveJs, preview: Option<(
     if preview.is_none() { g.dispatch_battle_start(g.round, "normal"); }
     input["contentInfo"] = content_info(g, "normal");
     let mut spawns = sanitize_spawns(g.d, spawns, Some("ai_0"));
+    if let Some(v) = &g.live { v.rescale(&enemy_scale(g.d, g.round), &mut spawns); }
     let (seed, field) = match preview {
-        Some((_, seed)) => {
-            if let Some(v) = &g.live { v.rescale(&enemy_scale(g.d, g.round), &mut spawns); }
-            (seed, "r:ai_0")
-        }
+        Some((_, seed)) => (seed, "r:ai_0"),
         None => (crate::rng::derive_seed(g.seed, &format!("n:{}:0", g.round)), "n:ai_0"),
     };
     json!({
@@ -131,22 +129,11 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
     };
     let spawns = boss_field_spawns(g.d, g.round, wave, &g.bounties, "ai_0");
     let mut spawns = sanitize_spawns(g.d, spawns, None);
-    let (mut input, seed, field_id, hp, scale) = match field {
+    let (mut input, seed, field_id, hp, mut scale) = match field {
         BossField::Preview { plan, .. } => {
             let mut input = preview_input(g, &sim.seat, plan);
             input["lpForBoss"] = jn(crate::jsmath::max(0.0, g.lp));
-            let mut scale = boss_flag_scale(g.d, g.round);
-            if let Some(v) = &g.live {
-                let base = enemy_scale(g.d, g.round);
-                v.rescale(&base, &mut spawns);
-                // The leader's mid-fight summons use the scale and its per-enemy overrides.
-                if let Some(m) = scale.as_object_mut() {
-                    v.rescale_mods(&base, m);
-                    if let Some(keys) = m.get_mut("byKey").and_then(Value::as_object_mut) {
-                        for own in keys.values_mut().filter_map(Value::as_object_mut) { v.rescale_mods(&base, own); }
-                    }
-                }
-            }
+            let scale = boss_flag_scale(g.d, g.round);
             let seed = crate::rng::derive_seed(0xA11CE, &format!("fa:{}:0", g.round));
             (input, seed, "rb:ai_0", crate::realfix::pool_extra(hp, 1).unwrap_or(hp), scale)
         }
@@ -164,6 +151,17 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
             (input, seed, "b1", hp, scale)
         }
     };
+    if let Some(v) = &g.live {
+        let base = enemy_scale(g.d, g.round);
+        v.rescale(&base, &mut spawns);
+        // Include the leader's mid-fight summons in both previews and recorded fights.
+        if let Some(m) = scale.as_object_mut() {
+            v.rescale_mods(&base, m);
+            if let Some(keys) = m.get_mut("byKey").and_then(Value::as_object_mut) {
+                for own in keys.values_mut().filter_map(Value::as_object_mut) { v.rescale_mods(&base, own); }
+            }
+        }
+    }
     input["contentInfo"] = content_info(g, kind);
     let preview = matches!(field, BossField::Preview { .. });
     let mut flags = field_flags(g.d, !preview || g.d.boss_layer_gains_enabled());

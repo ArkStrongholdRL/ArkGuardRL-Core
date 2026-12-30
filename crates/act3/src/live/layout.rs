@@ -71,7 +71,7 @@ fn fill(g: &mut Game, own: &Value) -> Vec<(u32, u32)> {
     out
 }
 
-type Prepared<'a> = &'a dyn Fn(&Value, &crate::placement::Prep) -> Res<Value>;
+pub type Prepared<'a> = &'a dyn Fn(&Value, &crate::placement::Prep) -> Res<Value>;
 
 /// Plan operators and summons together. Only "fill" deploys reserves and assigns passive equipment.
 pub fn layout(sh: &Shared, place: Place, req: &Value) -> Res<Value> {
@@ -199,6 +199,19 @@ fn field(g: &mut Game, own: &Value, out: &mut Value, whole: bool) -> Vec<Value> 
         rows.extend(before.iter().filter(|b| after.iter().any(|a| a.1 == b.1)).map(|(u, (_, _, k, dir))| json!([u, key_str(*k), dir.as_str()])));
     }
     after.into_iter().filter(|a| !before.iter().any(|b| b.1 == a.1)).map(|(_, (id, owner, k, dir))| json!([g.d.token_ids[id as usize], owner, key_str(k), dir.as_str()])).collect()
+}
+
+/// Reposition only the recorded lineup. Never auto-equip or substitute a fallback.
+pub(super) fn benchmark_layout(g: &mut Game, place: Prepared, req: &Value) -> Res<()> {
+    let own = &req["state"]["self"];
+    let (first, whole) = generated(g, place, own)?;
+    let out = rehearsed(g, &[], req, first, whole, Instant::now())?;
+    if !out["fallback"].is_null() { return Err(format!("layout fallback: {}", out["fallback"])); }
+    let terms = Terms { start: plan::board_plan(g), tiles: tiles_of(own), whole };
+    if !terms.settle(g, &crate::placement::parse_plan(&out["plan"])?) {
+        return Err("illegal candidate layout".into());
+    }
+    Ok(())
 }
 
 /// A normal round fought once with the seat's own pieces, after the hypothetical "actions" ({"name": "buy", "slot"} or {"name":

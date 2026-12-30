@@ -902,5 +902,12 @@ class SessionTest(unittest.TestCase):
         self.assertFalse(s.view()['needs'])
 
 
+def load_tests(loader, tests, pattern):
+    # Exercise the bench against the same live tables in the live-only CI process.
+    from tests import bench_suite
+    tests.addTests(loader.loadTestsFromModule(bench_suite))
+    return tests
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -113,6 +113,19 @@ impl Act3Live {
     fn enemy_scale(&self, round: i64) -> Option<Vec<f64>> { self.sh.d.live_enemy_scale(round).map(Vec::from) }
     fn transaction(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::transaction) }
     fn placement(&self, py: Python<'_>, request: &str) -> PyResult<String> { self.run(py, request, stronghold_rs::live::placement) }
+    #[pyo3(signature = (request, placement=None))]
+    fn benchmark(&self, py: Python<'_>, request: &str, placement: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
+        #[cfg(feature = "native-placement")]
+        if let Some(model) = placement.and_then(|p| p.extract::<PyRef<placement::Act3Formation>>().ok()) {
+            let model: &placement::Act3Formation = &model;
+            return self.run(py, request, |sh, q| stronghold_rs::live::benchmark(
+                sh, Some(&|s, prep| model.respond_with_prep(s, Some(prep))), q));
+        }
+        match placement {
+            Some(p) => self.place(py, request, p, |sh, f, q| stronghold_rs::live::benchmark(sh, Some(&|s, _| f(s)), q)),
+            None => self.run(py, request, |sh, q| stronghold_rs::live::benchmark(sh, None, q)),
+        }
+    }
     fn layout(&self, py: Python<'_>, request: &str, placement: &Bound<'_, PyAny>) -> PyResult<String> {
         #[cfg(feature = "native-placement")]
         if let Ok(model) = placement.extract::<PyRef<placement::Act3Formation>>() {
