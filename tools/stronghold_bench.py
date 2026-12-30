@@ -157,6 +157,8 @@ def main():
     args = p.parse_args()
     if args.battles < 2 or (args.export_start and args.round is None):
         p.error('use at least two battles and select --round for export')
+    if not 1 <= args.seed <= 2**32 - args.battles:
+        p.error('battle seeds must stay within 1..4294967295')
     paths = resource_paths(args.data)
     rows = [json.loads(line) for line in args.log.read_text(encoding='utf-8-sig').splitlines()]
     reports = list(inspect(rows, paths, LiveEngine(*paths), selected=args.round, battles=args.battles,
