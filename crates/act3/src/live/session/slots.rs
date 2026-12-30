@@ -45,9 +45,6 @@ fn cells(g: &Game, screen: &mut Screen, req: &Value) -> Res<Vec<(Loc, Value)>> {
                 out.push((loc, v.clone()));
             }
         } else if let Some(row) = own.get(area) {
-            if flag(req, "layout") && screen.needs.keys().any(|k| k == &field || k.starts_with(&prefix)) {
-                continue;
-            }
             let row = row.as_array().ok_or("invalid row")?;
             if row.len() < size || area == "hand" && row.len() != size {
                 return Err("invalid row size".into());
@@ -106,7 +103,7 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
         }
     }
     let explicit = claimed.clone();
-    let old = reads
+    let mut old = reads
         .iter()
         .filter_map(|(loc, _)| at(g, *loc))
         .chain(g.temp.iter().skip(TEMP_SIZE).flatten())
@@ -130,6 +127,18 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
         } else {
             *unexplained.entry(v["id"].to_string()).or_insert(0) += 1;
         }
+    }
+    // A holder may still move to an ID-only destination in this frame.
+    // Only expose attachments from measured departures to the same matcher.
+    for (loc, v) in &reads {
+        let Some(p) = at(g, *loc) else { continue };
+        if p.items.is_empty() || claimed.contains(&p.uid) || flag(v, "occupied") && text(v, "id").is_none() {
+            continue;
+        }
+        if reads.iter().any(|(_, dest)| dest.get("uid").is_none() && text(dest, "id") == Some(&g.d.ch(p.id).id)) {
+            continue;
+        }
+        old.extend(p.items.iter().filter(|it| it.uid != 0).map(|it| (it.uid, it)));
     }
     let mut changes = Vec::new();
     for (loc, mut v) in reads {
@@ -171,7 +180,7 @@ pub(super) fn correct(g: &mut Game, screen: &mut Screen, req: &Value) -> Res<()>
         changes.push((loc, p));
     }
     let len = list(own, "temp").len();
-    if len > TEMP_SIZE || flag(req, "layout") && len == TEMP_SIZE {
+    if len > TEMP_SIZE {
         g.temp.resize(len, None);
     }
     for (loc, p) in changes {

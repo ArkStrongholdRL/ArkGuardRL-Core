@@ -283,11 +283,78 @@ class SessionTest(unittest.TestCase):
         own = s.view()['state']['self']
         piece = own['hand'][9]
         own['hand'][9] = None
-        s.sync_layout(1, hand=own['hand'], temp=own['temp'], board=[dict(piece, row=1, col=2, dir=1)],
-                      uidBase=own['uidBase'])
+        s.observe(1, {'self': dict(hand=own['hand'], board=[dict(piece, row=1, col=2, dir=1)])})
         s.observe(2, {'self': {'funds': 8}})
         self.assertEqual(s.view()['stats']['gold'], 2)
         self.assertEqual(s.view()['state']['self']['board'][0]['id'], CARD['id'])
+
+    def test_issued_summon_keeps_owner_through_observations_and_restore(self):
+        st = state()
+        st['self']['hand'][0] = dict(kind='chess', id='chess_char_3_14_a', uid=7)
+        s = self.start(st)
+        s.observe(1, {'match': {'round': 12}})
+        tile = dict(row=9, col=3)
+        result = s.issue(1, {'op': 'move', 'from': dict(area='hand', slot=0), 'to': tile, 'dir': 'RIGHT'})
+        self.assertTrue(result['applied'], result)
+        hand = s.view()['state']['self']['hand']
+        slot = next(i for i, p in enumerate(hand) if p and p['kind'] == 'token')
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        self.assertEqual((hand[slot]['id'], hand[slot]['ownerUid']), (wolf['id'], 7))
+        s.observe(2, {}, hand={slot: wolf})
+        self.assertEqual(s.view()['state']['self']['hand'][slot]['ownerUid'], 7)
+        s.observe(3, {}, hand={slot: None}, board={(9, 4): wolf})
+        s.observe(4, {}, board={(9, 4): None, (9, 5): wolf})
+        s = self.engine.restore_session(json.loads(json.dumps(s.save())))
+        own = s.view()['state']['self']
+        moved = next(p for p in own['board'] if p['kind'] == 'token')
+        self.assertEqual((moved['col'], moved['uid'], moved['ownerUid']), (5, hand[slot]['uid'], 7))
+        result = s.issue(2, {'op': 'move', 'from': tile, 'to': dict(area='hand', slot=0)})
+        self.assertTrue(result['applied'], result)
+        own = s.view()['state']['self']
+        self.assertEqual(own['board'], [])
+        self.assertEqual(own['hand'][0]['uid'], 7)
+        self.assertFalse(any(p and p['kind'] == 'token' for p in own['hand'] + own['temp']))
+
+    def test_takeover_does_not_infer_summon_owner(self):
+        st = state()
+        st['match']['round'] = 12
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st['self']['board'] = [dict(kind='chess', id='chess_char_3_14_a', uid=7, row=9, col=3),
+                               dict(wolf, uid=8, row=9, col=4)]
+        s = self.engine.session(st, version=VERSION, stats={})
+        for frame, read, owner in [(0, None, None), (1, wolf, None), (2, dict(wolf, ownerUid=7), 7)]:
+            if read:
+                s.observe(frame, {}, board={(9, 4): read})
+            token = next(p for p in s.view()['state']['self']['board'] if p['kind'] == 'token')
+            self.assertEqual(token['ownerUid'], owner)
+
+    def test_departing_holder_returns_unique_equipment(self):
+        st = state()
+        passbook = 'chess_item_3_15_e_a'
+        st['self']['uidBase'] = 21
+        st['self']['hand'][0] = dict(CARD, uid=6)
+        st['self']['board'] = [dict(CARD, row=9, col=3, uid=7, items=[passbook], itemUids=[9])]
+        s = self.start(st)
+        s.observe(1, {}, board={(9, 3): None}, rack={4: dict(kind='item', id=passbook)},
+                  stats={'counters': {'passbook:9': 4}})
+        s = self.engine.restore_session(s.save())
+        self.assertEqual(s.view()['state']['self']['temp'][4]['uid'], 9)
+        self.assertTrue(s.issue(1, dict(op='equip', itemUid=9, targetUid=6))['applied'])
+        self.assertEqual(s.view()['state']['self']['funds'], 15)  # 10 + base 1 + saved 4
+
+    def test_equipment_requires_unique_departure_and_destination(self):
+        for old, new, moved in [(2, 1, False), (1, 2, False), (1, 1, True)]:
+            with self.subTest(old=old, new=new, moved=moved):
+                st = state()
+                for i in range(old):
+                    st['self']['hand'][i] = dict(CARD, uid=i+1, items=[ITEM], itemUids=[9+i])
+                s = self.start(st)
+                s.observe(1, {}, hand={i: None for i in range(old)}, board={(9, 3): CARD} if moved else {},
+                          rack={i: dict(kind='item', id=ITEM) for i in range(new)})
+                own = s.view()['state']['self']
+                self.assertTrue(all(p['uid'] >= 9+old for p in own['temp'] if p))
+                if moved:
+                    self.assertEqual(own['board'][0]['itemUids'], [9])
 
     def test_same_frame_moves_and_uid_reservations(self):
         st = state()

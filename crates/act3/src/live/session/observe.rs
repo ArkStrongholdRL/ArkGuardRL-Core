@@ -125,8 +125,7 @@ impl Session<'_> {
         }
 
         // Read missing prep inputs before the hooks. Other observations are final values.
-        let prep_due = self.prep_due && !flag(req, "layout");
-        let first = prep_due && !screen.missing(g, "prep", None).is_empty();
+        let first = self.prep_due && !screen.missing(g, "prep", None).is_empty();
         if first {
             self.correct_cells(req)?;
             if let Some(level) = int(&own["shop"], "level") {
@@ -135,7 +134,7 @@ impl Session<'_> {
             }
         }
         let mut prep = None;
-        if prep_due {
+        if self.prep_due {
             let result = self.advance("prep", &json!({"op":"prep"}))?;
             self.prep_due = !flag(&result, "applied");
             prep = Some(result);

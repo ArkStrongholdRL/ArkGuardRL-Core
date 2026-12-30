@@ -66,10 +66,11 @@ def apply_layout(session, actions):
     """Use completed move receipts, never a desired layout or deferred command."""
     view = session.view()
     own = view['state']['self']
-    if not all(k in own for k in ('hand', 'board', 'temp', 'uidBase')):
+    if not all(k in own for k in ('hand', 'board')):
         return 0
-    hand = own['hand']
-    board = {(p['row'], p['col']): p for p in own['board']}
+    hand = own['hand'].copy()
+    previous = {(p['row'], p['col']): p for p in own['board']}
+    board = previous.copy()
     count = 0
     for step in actions:
         r = step.get('receipt') or {}
@@ -86,7 +87,7 @@ def apply_layout(session, actions):
         elif op == 'bench' and slot is not None:
             if board.get(dest, {}).get('uid') != uid or hand[slot]:
                 continue
-            hand[slot] = board.pop(dest)
+            hand[slot] = board.pop(dest).copy()
             for k in ('row', 'col', 'dir'):
                 hand[slot].pop(k, None)
             count += 1
@@ -103,8 +104,9 @@ def apply_layout(session, actions):
         board[dest] = dict(piece, row=dest[0], col=dest[1], dir=r.get('facing'))
         count += 1
     if count:
-        session.sync_layout(view['frame']+1, hand=hand, temp=own['temp'], board=list(board.values()),
-                            uidBase=own['uidBase'])
+        session.observe(view['frame']+1, {},
+                        hand={i: p for i, p in enumerate(hand) if p != own['hand'][i]},
+                        board={k: board.get(k) for k in previous.keys() | board.keys() if board.get(k) != previous.get(k)})
     return count
 
 
