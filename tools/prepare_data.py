@@ -224,7 +224,7 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='verify an existing bundle without rebuilding')
     mode.add_argument('--static', type=Path, help='assemble solo data from a Harness Static checkout')
-    p.add_argument('--model', type=Path, help='published formation-v4.2.genrs for --static')
+    p.add_argument('--model', type=Path, help='published formation-v3.genrs for --static')
     mode.add_argument('--alphaark', type=Path, help='AlphaArk Git checkout containing v0.3.2')
     p.add_argument('--source', type=Path, help='training inputs, defaults to --alphaark')
     p.add_argument('--reference', type=Path, default=os.getenv('SP_REPO'))
