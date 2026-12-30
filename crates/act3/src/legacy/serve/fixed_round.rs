@@ -14,7 +14,30 @@ fn layers(g: &Game) -> f64 {
     g.layers.iter().map(|(_, n)| *n).sum()
 }
 
-fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Result<Value, String> {
+// Continue the already committed seat once. No fresh game or alternative plan.
+fn next_prep(g: &mut Game) -> Value {
+    let r = g.round + 1;
+    if !g.alive || g.lp <= 0. || !g.d.supports_round(r) { return Value::Null; }
+    g.open_round(r);
+    g.finish_round_start();
+    let mut draft = Value::Null;
+    if g.d.sp_rounds().contains(&r) {
+        if let Some((_, cards)) = crate::choices::generate_draft(g, r) {
+            g.phase = Phase::SpDraft;
+            if let Some(card) = cards.iter().find(|c| c["kind"] != "item" ||
+                c["id"].as_str().and_then(|id| g.d.iid(id)).is_some_and(|id| g.item_can_gain(id))) {
+                g.apply_card(card);
+                draft = card["id"].clone();
+            }
+        }
+    }
+    let before = layers(g);
+    let mut ev = crate::ev::Ev { prep_credit: Some(Vec::new()), ..Default::default() };
+    g.enter_prep_event(&mut ev);
+    json!({"round":r,"draft":draft,"all_layers":layers(g)-before,"links":ev.prep_credit})
+}
+
+fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: bool) -> Result<Value, String> {
     let mut g = game.0;
     if normal20
         && (g.d.mode_id != "mode_single_20"
@@ -109,6 +132,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
         .sum();
     let mut result =
         json!({"prep_phases":prep_phases,"sig":signature,"source":record[5],"mode":record[4],"ms":ms,"result":metrics});
+    if carry && !kind { result["next_prep"] = next_prep(&mut g); }
     if record[3].is_object() {
         // Sampling is gated by ECON_FORMATION_SAMPLE in the training binary.
         // Only the chosen action has a target. The committed layer difference
@@ -116,6 +140,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
         let mut experience = record[3].clone();
         // Preserve the score of the committed plan from Generator::propose.
         experience["return"] = json!(metrics);
+        if carry { experience["next_prep"] = result["next_prep"].clone(); }
         result["experience"] = experience;
     }
     Ok(result)
@@ -139,8 +164,9 @@ impl Server {
         if paths.is_empty() || req.get("plans").is_some() || req.get("seeds").is_some() {
             return Err("expected fixed models and game IDs".into());
         }
-        if paths.len() != 1 && std::env::var_os("ECON_FORMATION_SAMPLE").is_some() {
-            return Err("training rollouts require a single policy".into());
+        let carry = req["next_prep"].as_bool().unwrap_or(false);
+        if paths.len() != 1 && (carry || std::env::var_os("ECON_FORMATION_SAMPLE").is_some()) {
+            return Err("one policy per training field".into());
         }
         let mut models = vec![];
         let mut names = HashSet::new();
@@ -172,7 +198,7 @@ impl Server {
             for model in &models {
                 let game = SendGame::of(&b.g.0);
                 let policy = Arc::clone(model);
-                jobs.push(Box::new(move || settle(game, policy, normal20)));
+                jobs.push(Box::new(move || settle(game, policy, normal20, carry)));
             }
         }
         let mut rows = vec![];

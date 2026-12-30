@@ -133,3 +133,16 @@ while remaining:
         plans = [json.dumps(row["current"]) for row in rows]
         pool.place(list(ids), plans, [row["request_id"] for row in rows])
 ```
+
+## 可选的跨回合位置收益
+
+在完整 Game 的 formation.policy.rules[round] 中设置 `prep_head`。未设置时沿用原策略。仅在 R2–13、LP 大于 10 的普通回合启用，独立快照缺少计数器，仍走原路径。使用该策略时不要再叠加 live 的 `adjustPositional`。
+
+- `prep_head: {}` 用于采集候选特征。第一个候选为原方案，另提供至多两个保护高台的低扰动方案。`direct: true` 用于对照直接调整的效果。
+- `prep_inputs` 与 `actions` 对齐。八维依次为本次休整结束估分、下次休整开始估分、回合数除以 13、被治疗覆盖人数、被治疗覆盖的路上阻挡人数、第一阻挡点火力、第二阻挡点火力、未阻挡路线火力。评分头以首个候选为基准，用 `clip` 限制分差修正。`prep_phases` 是两阶段估分，训练时应与实际结算区分。
+
+### 采集下次休整结算
+
+legacy-tools 的 fixed_round 请求可加 `"next_prep": true`，只允许一个模型。普通回合按已选方案结算一次，存活且支持下一回合时继续到下次休整开始事件结束。SP 选牌取第一张合法牌，不执行后续经营或战斗。未存活或无后续回合时返回 null。
+
+`next_prep.links` 按方向或同行位置特质记录触发者和效果。`delta` 依次记录永久层数、获得棋子数、免费刷新、特定盟约刷新、物品净变化和含待结算部分的资金变化。嵌套 Gain 由外层触发统一计入。`all_layers` 包含其他来源，仅用于排查。
