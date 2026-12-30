@@ -119,12 +119,30 @@ impl Game<'_> {
         ks.sort();
         ks
     }
+    #[cfg(feature = "legacy-tools")]
+    fn prep_balances(&self) -> [f64; 6] {
+        let pieces = self.hand.iter().chain(&self.temp).flatten().chain(self.board.v.iter().map(|x| &x.1));
+        let items = pieces.map(|p| p.items.len() + usize::from(p.kind == Kind::Item)).sum::<usize>();
+        [self.layers.iter().map(|x| x.1).sum(), self.rc.gained_chess as f64,
+         self.shop.free_refreshes as f64, self.shop.bond_refresh.iter().map(|x| x.1).sum::<i64>() as f64,
+         items as f64, self.funds + self.pending_funds]
+    }
     fn run_piece_garrisons(&mut self, piece: &Piece, area: &'static str, hook: Hook, ev: &mut Ev) {
         for gid in &self.d.ch(piece.id).garrisons {
             let Some(g) = self.d.garrison(gid) else { continue };
             if g.hook != Some(hook) || (area == "hand" && g.board_only) { continue; }
             let repeat = if hook == Hook::Gain { self.invest_repeat() } else { 1 };
+            #[cfg(feature = "legacy-tools")]
+            let before = (hook == Hook::PrepStart && area == "board" && ev.prep_credit.is_some()
+                && crate::placement::positional::next_trigger(g)).then(|| self.prep_balances());
             for _ in 0..repeat { self.garrison_handler(g, piece, None, ev); }
+            #[cfg(feature = "legacy-tools")]
+            if let (Some(old), Some(rows)) = (before, ev.prep_credit.as_mut()) {
+                // Nested Gain handlers are part of this source, never a second label.
+                let mut delta = self.prep_balances();
+                for (v,b) in delta.iter_mut().zip(old) { *v -= b; }
+                rows.push(json!({"unit":self.d.ch(piece.id).id, "uid":piece.uid, "effect":gid,"delta":delta}));
+            }
         }
     }
     /// triggerGarrisons(piece, eventType, { asPiece })

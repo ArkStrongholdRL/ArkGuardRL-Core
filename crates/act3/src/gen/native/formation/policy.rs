@@ -233,8 +233,91 @@ impl Net {
     }
 }
 
+// Only used when a full seat is present. Standalone snapshots retain the
+// original policy, rather than guessing counters or economy from unit ids.
+#[derive(Deserialize)]
+struct PrepHead {
+    #[serde(default)]
+    direct: bool,
+    #[serde(default)]
+    hidden: Vec<[f32; 8]>,
+    #[serde(default)]
+    bias: Vec<f32>,
+    #[serde(default)]
+    readout: Vec<f32>,
+    #[serde(default)]
+    next: f32,
+    #[serde(default)]
+    clip: f32,
+}
+impl PrepHead {
+    fn score(&self, x: &[f32; 8]) -> f32 {
+        let learned = self
+            .hidden
+            .iter()
+            .zip(&self.bias)
+            .zip(&self.readout)
+            .map(|((w, b), v)| v * (b + w.iter().zip(x).map(|(a, z)| a * z).sum::<f32>()).tanh())
+            .sum::<f32>();
+        learned + self.next * x[1]
+    }
+}
+
+impl Field<'_> {
+    fn prep_input(&self, p: &[usize], phases: [f64; 2]) -> [f32; 8] {
+        let mut x = [0.; 8];
+        x[0] = phases[0] as f32;
+        x[1] = phases[1] as f32;
+        x[2] = self.round as f32 / 13.;
+        let mut blockers = 0;
+        for (i, u) in self.units.iter().enumerate() {
+            let e = u.edges[p[i]];
+            if u.info.block > 0. && !u.loadout.mobile {
+                blockers |= e.tile;
+            }
+            if u.info.heal {
+                for (j, v) in self.units.iter().enumerate() {
+                    let t = v.edges[p[j]].tile;
+                    if i != j && !v.info.immune && e.hit & t != 0 {
+                        x[3] += 1.;
+                        x[4] += flag(v.info.block > 0. && t & self.wave.ground != 0);
+                    }
+                }
+            }
+        }
+        for l in &self.wave.lanes {
+            let weight = l.count / self.wave.count.max(1.);
+            let mut seen = 0;
+            let mut k = 0;
+            for &tile in &l.path {
+                if tile & blockers == 0 || tile & seen != 0 {
+                    continue;
+                }
+                seen |= tile;
+                let mut fire = 0.;
+                for (i, u) in self.units.iter().enumerate() {
+                    if u.info.heal || u.loadout.mobile {
+                        continue;
+                    }
+                    let e = u.edges[p[i]];
+                    fire += u.power * (flag(e.hit & tile != 0) + 0.25 * flag(e.skill & tile != 0));
+                }
+                x[5 + k] += weight * (1. + fire).ln();
+                k += 1;
+                if k == 2 {
+                    break;
+                }
+            }
+            x[7] += weight * flag(k == 0);
+        }
+        x
+    }
+}
+
 #[derive(Deserialize)]
 struct Rule {
+    #[serde(default)]
+    prep_head: Option<PrepHead>,
     #[serde(default)]
     egir: Option<egir::Head>,
     weights: [f32; 8],
@@ -269,6 +352,7 @@ impl Model {
         base: &[Value],
         training: Option<u64>,
         runners: Option<&mut Vec<(&'static str, Vec<Value>)>>,
+        prep: Option<&crate::placement::Prep>,
     ) -> Option<(&'static str, Vec<Value>, Option<Value>)> {
         let policy = self.policy.as_ref()?;
         if policy.nets.is_empty()
@@ -326,7 +410,51 @@ impl Model {
         if options.len() <= 1 {
             return None;
         }
-        let (chosen, scores, mut trace) = policy.rank(g, rule, &field, &options, training)?;
+        let mut inputs = Vec::new();
+        if let Some((head, prep)) = rule
+            .prep_head
+            .as_ref()
+            .zip(prep)
+            .filter(|_| !field.wave.leader && (2..=13).contains(&field.round) && field.lp > 10.)
+        {
+            let (first, _, _) = policy.rank(g, rule, &field, &options, None, &[])?;
+            let to_plan = |p: &[usize]| {
+                crate::placement::parse_plan(&Value::Array(field.to_plan(base, p))).ok()
+            };
+            let original = to_plan(&options[first].1)?;
+            let mut offers = (prep.offers)(&original);
+            if head.direct && training.is_none() {
+                if let Some(p) = offers.pop() {
+                    let rows = crate::placement::plan::plan_out(&p);
+                    return Some(("positional", rows.as_array()?.clone(), None));
+                }
+            } else {
+                for plan in offers {
+                    let rows = crate::placement::plan::plan_out(&plan);
+                    let Some(p) = field.from_plan(base, rows.as_array()?) else {
+                        continue;
+                    };
+                    if !options.iter().any(|(_, q)| *q == p)
+                        && p.iter()
+                            .enumerate()
+                            .all(|(i, &z)| field.units[i].edges[z].legal)
+                        && g.tab.plan_legal(s, &field.to_plan(base, &p)).is_none()
+                    {
+                        options.push(("prep52", p));
+                    }
+                }
+                for (_, p) in &options {
+                    inputs.push(field.prep_input(p, (prep.score)(&to_plan(p)?)));
+                }
+            }
+        }
+        let (chosen, scores, mut trace) =
+            policy.rank(g, rule, &field, &options, training, &inputs)?;
+        if !inputs.is_empty() {
+            if let Some(t) = &mut trace {
+                t["prep_inputs"] = json!(inputs);
+            }
+        }
         if let Some(out) = runners {
             // Best score first, for a caller that compares them by battle.
             let mut order: Vec<_> = (0..options.len()).filter(|&j| j != chosen).collect();
@@ -388,6 +516,7 @@ impl Policy {
         field: &Field,
         options: &[(&str, Vec<usize>)],
         training: Option<u64>,
+        inputs: &[[f32; 8]],
     ) -> Option<(usize, Vec<f32>, Option<Value>)> {
         let constraints = rule.require_feasible || rule.penalty.iter().any(|&a| a != 0.);
         let violations: Vec<_> = if constraints {
@@ -437,7 +566,18 @@ impl Policy {
             .as_ref()
             .map(|h| field.egir_adjustments(h, options))
             .unwrap_or_default();
+        let offset = rule
+            .prep_head
+            .as_ref()
+            .zip(inputs.first())
+            .map(|(h, x)| (h, h.score(x)));
         let adjust = |j: usize, v: f32| {
+            let v = if let Some((head, base)) = offset {
+                let limit = head.clip.max(0.);
+                v + (head.score(&inputs[j]) - base).clamp(-limit, limit)
+            } else {
+                v
+            };
             let v = v + bonus.get(j).copied().unwrap_or(0.);
             if !constraints {
                 return v;
@@ -518,7 +658,7 @@ impl GenRs {
                 p,
             ));
         }
-        let (_, _, trace) = policy.rank(self, rule, &field, &options, Some(0))?;
+        let (_, _, trace) = policy.rank(self, rule, &field, &options, Some(0), &[])?;
         Some(json!({"x":features,"prior":trace?["scores"]}))
     }
     /// Offline comparison with a fixed list of supplied operator placements.
@@ -545,7 +685,7 @@ impl GenRs {
             options.push((name, p));
             indices.push(i);
         }
-        let (best, _, _) = policy.rank(self, rule, &field, &options, None)?;
+        let (best, _, _) = policy.rank(self, rule, &field, &options, None, &[])?;
         indices.get(best).copied()
     }
 }

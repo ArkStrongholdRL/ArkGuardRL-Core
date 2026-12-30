@@ -1,5 +1,5 @@
 //! Single-field replay. No shop decisions, inventory fill, wave draws or replacement of a failed layout.
-use super::{import::seat, layout::benchmark_layout, list, wave::live_leader, Place, Res};
+use super::{import::seat, layout::{benchmark_layout, Prepared}, list, wave::live_leader, Res};
 use crate::battle;
 use crate::diy::ViewGuard;
 use crate::env::Shared;
@@ -19,7 +19,7 @@ fn checked_plan(g: &mut Game) -> Res<Value> {
     Ok(plan)
 }
 
-pub fn benchmark(sh: &Shared, place: Option<Place>, req: &Value) -> Res<Value> {
+pub fn benchmark(sh: &Shared, place: Option<Prepared>, req: &Value) -> Res<Value> {
     let _view = ViewGuard::new();
     let (mut g, others) = seat(sh, req)?;
     if !g.d.is_solo() || !others.is_some_and(|v| v.is_empty()) {
