@@ -44,6 +44,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
             g.round, model.path, record[6]
         ));
     }
+    let prep_phases = crate::placement::positional::phases(&g, &board_plan(&g));
     let signature = sig_of(&board_plan(&g));
     let kind = crate::placement::round_kind(&g).ok_or("missing live wave")?;
     g.set_ready(true).map_err(|e| format!("ready: {e:?}"))?;
@@ -107,13 +108,13 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool) -> Resu
         .filter_map(Value::as_f64)
         .sum();
     let mut result =
-        json!({"sig":signature,"source":record[5],"mode":record[4],"ms":ms,"result":metrics});
+        json!({"prep_phases":prep_phases,"sig":signature,"source":record[5],"mode":record[4],"ms":ms,"result":metrics});
     if record[3].is_object() {
         // Sampling is gated by ECON_FORMATION_SAMPLE in the training binary.
         // Only the chosen action has a target. The committed layer difference
         // already includes the end-of-prep effects.
         let mut experience = record[3].clone();
-        experience["position"] = json!(0);
+        // Preserve the score of the committed plan from Generator::propose.
         experience["return"] = json!(metrics);
         result["experience"] = experience;
     }

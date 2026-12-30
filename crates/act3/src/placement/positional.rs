@@ -122,16 +122,22 @@ fn value(g: &Game, at: &[Unit], x: Unit, h: &Garrison, source: &Piece, upgrades:
 }
 
 pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
+    phases(g, plan).iter().sum()
+}
+
+pub(crate) fn phases(g: &Game, plan: &Plan) -> [f64; 2] {
     let at: Vec<_> = plan.iter().filter_map(|&(uid, k, dir)| {
         let p = g.board.v.iter().find(|(_, p)| p.uid == uid && p.kind == Kind::Chess)?;
         Some(Unit { p: &p.1, k, dir })
     }).collect();
     let mut upgrades = HashMap::new();
-    let mut total = 0.;
+    let mut total = [0.; 2];
     for &x in &at {
         for h in traits(g.d, x.p) {
+            // Classification belongs to the trigger, not the copied effect.
+            let phase = usize::from(h.hook == Some(Hook::PrepStart));
             if row_dependent(h) || matches!(h.layer, Some(Layer::Position { .. })) {
-                if pays_this_layout(g, h) { total += value(g, &at, x, h, x.p, &mut upgrades); }
+                if pays_this_layout(g, h) { total[phase] += value(g, &at, x, h, x.p, &mut upgrades); }
                 continue;
             }
             for n in offsets(g, h) {
@@ -151,7 +157,7 @@ pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
                 if t.p.uid == x.p.uid { continue; }
                 let (actor, times) = if event == Hook::Gain { (t, g.invest_repeat()) } else { (x, 1) };
                 for a in traits(g.d, t.p).filter(|a| a.source_event == Some(event) && a.hook == Some(event)) {
-                    for _ in 0..times { total += value(g, &at, actor, a, t.p, &mut upgrades); }
+                    for _ in 0..times { total[phase] += value(g, &at, actor, a, t.p, &mut upgrades); }
                 }
             }
         }
@@ -169,7 +175,7 @@ pub(crate) fn direct(g: &Game, base: &Plan, tiles: Option<&[Key]>) -> Option<Pla
     candidates(g, base, tiles, true).pop()
 }
 
-fn candidates(g: &Game, base: &Plan, tiles: Option<&[Key]>, keep_high: bool) -> Vec<Plan> {
+pub(super) fn candidates(g: &Game, base: &Plan, tiles: Option<&[Key]>, keep_high: bool) -> Vec<Plan> {
     if tiles.is_some_and(|ts| base.iter().any(|&(u, k, _)| !ts.contains(&k)
         && !g.board.get(k).is_some_and(|p| p.uid == u))) { return vec![]; }
     let before = prep_positional(g, base);
