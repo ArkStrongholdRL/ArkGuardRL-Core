@@ -13,3 +13,21 @@ python tools/stronghold_bench.py static decisions.jsonl --round 12 --battles 16 
 CLI 默认 8 场。普通回合用下一回合首次独立 LP 读数算净损血，终局用 passedRounds 核对是否致死。首领用明确胜负及击杀计时。可用 `--truth measurements.json` 补录实测值，如 `{"12":{"leaks":2,"layers":4},"14":{"cleared":true,"killSeconds":71}}`。无真值标为 replay-only，仍可导出。观测超出模拟范围和容差时标为 realfix，提示复查，不能据此认定机制错误。额外容差为损血 1、永久层数增量 2、首领进度 0.05、击杀时间 3 秒，其余为 0。退出码 1 表示有疑点或证据不全，2 表示未找到回合或参数错误。
 
 指定回合且盘面完整时，`--export-start` 输出含 `mid`、`keep`、`screen` 和 `st` 的 start 对象，需使用支持 start.screen 的训练环境。导出文件包含盘面和原始观测，请留在本地。
+
+## 在训练进程复现
+
+```python
+import json
+from pathlib import Path
+from arkguardrl_core.act3 import Act3Env
+
+start = json.loads(Path("start.json").read_bytes())
+env = Act3Env("bundle", all_diy=True)
+obs, done = env.reset(137, band=start["screen"]["self"]["bandId"], start=start)
+```
+
+单人规程 20 的 `screen` 必须与回合、指挥官和唯一波次匹配。它只用于新开局的准备期，不能叠加到已有存档上。要复现战斗，选择结束准备。导出时默认 `keep=true`，不会重排、补员或自动装备。要测试其他阵型，将其改成 false，使用已注册的模型或 external。导入回合保留实机敌人倍率和首领半场，后续回合恢复模拟规则。屏幕没有记录抽牌历史，按当前持有的普通、精英和自选干员份数估算库存。现有商店保留已折扣报价，新刷商品正常计价。隐藏信息和未来抽取由种子确定。
+
+`all_diy=True` 使用同版本的全量自选表，需要包含相应战斗数据的 bundle。常规训练仍使用默认自选池。进程初始化后不能更换自选表或切换实局接口。自选信息不完整时应补齐源数据。
+
+模拟研究使用 ArkGuardRL 的 cookbook。为了导出独立起点，`pool.describe(i, for_start=True)` 在经济决策时还提供头目、自选列表和带原价的商店信息。跨策略起点只还原公开字段。精确恢复当前分支请用 `save/load`。

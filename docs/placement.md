@@ -66,6 +66,8 @@ policy = Act3Formation("formation.genrs")
 plan = json.loads(policy.place(json.dumps(snapshot)))["plan"]
 ```
 
+独立快照可加 `alternatives: true`，读取 `alternatives` 中的来源和备选阵型。要使用 V3 准备期评分，在 `external` 决策处调用 `env.propose("已注册模型名", request_id)` 或 `pool.propose(i, request_id, name)`。候选由当前环境的准备期上下文计算，不推进游戏。调用方选好后仍需提交 `place`。独立 JSON 缺少计数器，不能替代这一步。
+
 `snapshot` 可以直接传入 `external` 返回的 `obs["placement"]`，也可以传入带 `summons` 的备战盘面。两处都提供召唤物时，优先使用 `state.summons`。返回的 `plan` 格式同上。`policy.version` 是权重对应的数据版本，独立调用时，仅当盘面带 `version` 才检查两者是否一致。目前只支持单人规程的 1–15 回合，14、15 回合须为 `boss=true`。权重不随仓库分发。
 
 ### 预演选阵
@@ -148,3 +150,5 @@ while remaining:
 legacy-tools 的 fixed_round 请求可加 `"next_prep": true`，只允许一个模型。普通回合按已选方案结算一次，存活且支持下一回合时继续到下次休整开始事件结束。SP 选牌取第一张合法牌，不执行后续经营或战斗。未存活或无后续回合时返回 null。
 
 `next_prep.links` 按方向或同行位置特质记录触发者和效果。`delta` 依次记录永久层数、获得棋子数、免费刷新、特定盟约刷新、物品净变化和含待结算部分的资金变化。嵌套 Gain 由外层触发统一计入。`all_layers` 包含其他来源，仅用于排查。
+
+单模型 cookbook 采样可指定 `label_battles`（2–64）。设置 `ECON_FORMATION_SAMPLE` 且规则含 `prep_head` 时，普通回合的 `experience.rehearsal` 与 `prep_inputs` 按候选对齐。每个合法候选在相同波次和同组种子上独立结算，使用预演的评分公式，以实际叠层取代位置估计。无效候选记为 null。启用 `next_prep` 时，分数计入各候选下一准备期的层数增量（阵亡为零），各自的均值保存在 `experience.next_layers`。顶层 `next_prep` 仍只记录实际提交的方案。
