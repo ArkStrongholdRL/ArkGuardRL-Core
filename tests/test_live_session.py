@@ -113,6 +113,27 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(sorted(row[0] for row in fought['plan']), [1, 2, 3, 4])
 
     @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
+    def test_coop_leader_layouts_rehearse_on_both_halves(self):
+        formation = Formation(os.environ['ACT3_FORMATION'])
+        engine = LiveEngine(*self.paths, mode='mode_multi_abyss')
+        waves = {14: ['enemy_1005_yokai', 'enemy_1006_shield_2', 'enemy_9013_acstmk'],
+                 15: ['enemy_1005_yokai', 'enemy_1111_ucommd_2', 'enemy_9029_acfnc_2']}
+        ids = ['chess_char_4_03_a', 'chess_char_5_03_a', 'chess_char_3_03_a', 'chess_char_5_05_a']
+        tiles = [(11, 7), (10, 7), (11, 6), (10, 8)]  # own-board coordinates on both halves
+        for number, kinds in waves.items():
+            for field in ('bossLeft', 'bossRight'):
+                st = state()
+                st['match'].update(round=number, stageId='act3autochess_m10', bossId='boss_1', hiddenBossId='boss_14')
+                st['self'].update(lp=20, deployCap=8, deployField=field, nextEnemies=kinds, shop=dict(slots=[], level=5), board=[
+                    dict(kind='chess', id=i, uid=n + 1, row=r, col=c, dir='RIGHT') for n, (i, (r, c)) in enumerate(zip(ids, tiles))])
+                with self.subTest(round=number, field=field):
+                    self.assertIsNone(engine.layout(st, formation, fill=True)['fallback'])
+                    fought = engine.layout(st, formation, fill=True, rehearse=(16, 6))
+                    self.assertTrue(fought['source'].startswith('rehearsal:'))
+                    self.assertGreaterEqual(fought['gain'], 0)
+                    self.assertEqual(sorted(row[0] for row in fought['plan']), [1, 2, 3, 4])
+
+    @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
     def test_unknown_leader_keeps_direct_layout(self):
         formation = Formation(os.environ['ACT3_FORMATION'])
         st = state()

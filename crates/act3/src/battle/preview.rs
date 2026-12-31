@@ -70,12 +70,13 @@ pub(crate) fn boss(
     g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, s: u32, hidden: bool, log: Option<&mut Vec<Record>>,
 ) -> Option<[f64; 5]> {
     if plan.is_empty() { return None; }
-    let br = &sim.data.raw["game"]["bossRules"];
+    let br = &super::boss_rules(g.d, sim);
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan());
     let after = lt.unwrap_or(br["overtimeAfterReal"].as_f64().unwrap());
     let (ts, drain) = (boss_time_scale(br, g.d.is_solo()), br["overtimeDrainReal"].as_f64().unwrap());
     let due = |gt: f64| { let over = gt / ts - after; if over >= 1.0 { over.floor() * drain } else { 0.0 } };
-    let lp0 = crate::jsmath::max(1.0, g.lp);
+    // A co-op team pays for leaks and overtime together. The screen does not show the other seats' life, so there it counts as like this one's.
+    let lp0 = crate::jsmath::max(1.0, g.coop_team_lp.unwrap_or(g.lp * if g.d.is_solo() { 1.0 } else { 4.0 }));
     let mut spec = boss_candidate_opts(g, sim, wave, plan, hidden);
     let pool_hp = spec["boss"]["poolHp"].as_f64().unwrap();
     spec["seed"] = json!(s);

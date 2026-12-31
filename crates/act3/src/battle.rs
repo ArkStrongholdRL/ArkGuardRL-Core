@@ -27,6 +27,21 @@ impl SimCtx {
     }
 }
 
+/// The leader rules one seat of this match plays by: its share of the pool and the countdown. Simdata carries those of one mode,
+/// 单人规程 20 in the published files, and SH_BOSSRULES replaces them for the whole process. A co-op match of another mode takes its
+/// pools from the game data, and its countdown runs at the solo speed.
+pub(crate) fn boss_rules<'a>(d: &crate::data::Data, sim: &'a SimCtx) -> std::borrow::Cow<'a, serde_json::Value> {
+    use std::borrow::Cow;
+    let own = &sim.data.raw["game"]["bossRules"];
+    if d.is_solo() || own["modeId"] == d.mode_id { return Cow::Borrowed(own); }
+    let mut rules = own.clone();
+    for (id, hp) in rules["poolHp"].as_object_mut().into_iter().flatten() {
+        if let Some(n) = d.rec("bosses", id).map(|b| &b["bloodByMode"][&d.mode_id]).filter(|n| n.is_number()) { *hp = n.clone(); }
+    }
+    rules["timeScale"] = crate::realfix::timing::boss_time_scale(own, true).into();
+    Cow::Owned(rules)
+}
+
 thread_local! {
     /// the battle data of this thread (SH_SIMDATA, default scratch/simdata.json): the sim's defs are not Send
     static SIM: std::cell::RefCell<Option<Rc<SimCtx>>> = const { std::cell::RefCell::new(None) };
