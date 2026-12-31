@@ -70,7 +70,7 @@ pub(crate) struct Arena {
 impl Arena {
     pub fn new(g: &Game, boss: bool, waves: Vec<WaveJs>) -> Self {
         let sim = crate::battle::sim_ctx();
-        let rules = &sim.data.raw["game"]["bossRules"];
+        let rules = &crate::battle::boss_rules(g.d, &sim);
         let level_time = rules["levelTime"].get(g.round.to_string()).and_then(Value::as_f64).filter(|x| *x > 0.0)
             .unwrap_or_else(|| rules["overtimeAfterReal"].as_f64().unwrap_or(120.0));
         Self {

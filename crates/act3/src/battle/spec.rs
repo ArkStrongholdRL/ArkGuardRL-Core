@@ -3,7 +3,7 @@ use super::{battle_input, content_info, SeatTables, SimCtx};
 use crate::data::Data;
 use crate::game::{Board, Game, LiveView, Plan};
 use crate::jsv::{self, jn};
-use crate::waves::field::{boss_field_spawns, boss_flag_scale, boss_wave, enemy_scale, with_bounties, WaveJs};
+use crate::waves::field::{boss_flag_scale, boss_wave, enemy_scale, with_bounties, with_bounties_side, WaveJs};
 use serde_json::{json, Map, Value};
 
 impl LiveView {
@@ -114,11 +114,16 @@ pub(super) fn live_boss_opts(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: 
     boss_spec(g, sim, hidden, BossField::Live { team_lp, normal20 })
 }
 
+/// Whether the seat fights on the right half of a co-op leader field, from the match or the screen. Plans are mirrored there but the
+/// leader's route is not, so a rehearsal on the left half would meet it from the wrong end.
+fn right_half(g: &Game) -> bool {
+    g.coop_boss_side.map_or_else(|| g.live.as_ref().is_some_and(|v| v.right_half), |(side, _)| side == "R")
+}
+
 fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Value, u32, f64) {
     let kind = if hidden { "hidden" } else { "boss" };
     let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let br = &sim.data.raw["game"]["bossRules"];
-    let hp = br["poolHp"][&bid].as_f64().unwrap();
+    let hp = super::boss_rules(g.d, sim)["poolHp"][&bid].as_f64().unwrap();
     let live_wave;
     let wave = match field {
         BossField::Preview { wave, .. } => wave,
@@ -127,11 +132,13 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
             &live_wave
         }
     };
-    let spawns = boss_field_spawns(g.d, g.round, wave, &g.bounties, "ai_0");
+    let right = matches!(field, BossField::Preview { .. }) && right_half(g);
+    let spawns = with_bounties_side(g.d, g.round, wave, &g.bounties, "ai_0", Some(if right { "R" } else { "L" }));
     let mut spawns = sanitize_spawns(g.d, spawns, None);
     let (mut input, seed, field_id, hp, mut scale) = match field {
         BossField::Preview { plan, .. } => {
             let mut input = preview_input(g, &sim.seat, plan);
+            if right { (input["side"], input["colOffset"]) = (json!("R"), json!(8)); }
             input["lpForBoss"] = jn(crate::jsmath::max(0.0, g.lp));
             let scale = boss_flag_scale(g.d, g.round);
             let seed = crate::rng::derive_seed(0xA11CE, &format!("fa:{}:0", g.round));

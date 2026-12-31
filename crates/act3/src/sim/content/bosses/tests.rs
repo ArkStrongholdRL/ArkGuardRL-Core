@@ -123,3 +123,104 @@ fn pipe_summons_match_initial_echo_at_each_difficulty() {
         assert_eq!(b.error_count, 0, "{:?}", b.errors);
     }
 }
+
+#[test]
+fn leader_preview_stands_on_the_seats_own_half() {
+    use crate::battle::{spec::boss_candidate_opts, SeatTables, SimCtx};
+    use crate::data::{version_dir, Data};
+    use crate::game::{Dir, Game, Kind, LiveView, Phase};
+    use crate::waves::field::boss_wave;
+
+    let data = test_data();
+    let sim = SimCtx { seat: SeatTables::from_simdata(&data.raw), data };
+    let d = Data::load(&version_dir(), "mode_multi_abyss");
+    let mut g = Game::new(&d, 137);
+    g.round = d.boss_round();
+    g.phase = Phase::Prep;
+    g.stage_id = Some("act3autochess_m02".into());
+    g.boss_id = Some("boss_1".into());
+    let piece = g.new_piece(Kind::Chess, d.cid("chess_char_3_13_a").unwrap());
+    let uid = piece.uid;
+    g.board.set((10, 4), piece);
+    let wave = boss_wave(&d, &g.setup, g.round, "boss_1");
+    let plan = vec![(uid, (10, 4), Dir::Right)];
+    let right = LiveView { right_half: true, ..Default::default() };
+    // In a match the pairing tells the half, in live play the screen does.
+    for (half, live, tile, dir) in [
+        (None, None, (3, 4), Dir::Right),
+        (Some(("L", 0)), None, (3, 4), Dir::Right),
+        (Some(("R", 8)), None, (3, 16), Dir::Left),
+        (None, Some(LiveView::default()), (3, 4), Dir::Right),
+        (None, Some(right), (3, 16), Dir::Left),
+    ] {
+        (g.coop_boss_side, g.live) = (half, live);
+        let spec = boss_candidate_opts(&mut g, &sim, &wave, &plan, false);
+        let b = Battle::new(sim.data.clone(), &spec, 137, "test");
+        let unit = b.units.iter().find(|u| u.uid == Some(uid as i64)).unwrap();
+        assert_eq!((unit.home_r, unit.home_c, unit.dir), (tile.0, tile.1, dir));
+    }
+}
+
+#[test]
+fn leader_preview_plays_by_the_rules_of_its_own_mode() {
+    use crate::battle::{boss_rules, spec::boss_candidate_opts, SeatTables, SimCtx};
+    use crate::data::{version_dir, Data};
+    use crate::game::{Game, Phase};
+    use crate::waves::field::boss_wave;
+
+    let data = test_data();
+    let sim = SimCtx { seat: SeatTables::from_simdata(&data.raw), data };
+    for (mode, hp) in [
+        ("mode_single_20", 4_334_000.0),
+        ("mode_multi_funny", 312_048.0),
+        ("mode_multi_normal", 1_040_160.0),
+        ("mode_multi_hard", 2_600_400.0),
+        ("mode_multi_abyss", 6_501_000.0),
+    ] {
+        let d = Data::load(&version_dir(), mode);
+        let mut g = Game::new(&d, 137);
+        g.round = d.boss_round();
+        g.phase = Phase::Prep;
+        g.stage_id = Some("act3autochess_m02".into());
+        g.boss_id = Some("boss_1".into());
+        let wave = boss_wave(&d, &g.setup, g.round, "boss_1");
+        let spec = boss_candidate_opts(&mut g, &sim, &wave, &vec![], false);
+        assert_eq!(spec["boss"]["poolHp"].as_f64(), crate::realfix::pool_extra(hp, 1).or(Some(hp)), "{mode}");
+        // Every leader has a pool of its own in every mode, and the countdown runs at one speed.
+        let rules = boss_rules(&d, &sim);
+        for (id, n) in rules["poolHp"].as_object().unwrap() {
+            assert_eq!(*n, d.rec("bosses", id).unwrap()["bloodByMode"][mode], "{mode} {id}");
+        }
+        assert_eq!(crate::realfix::timing::boss_time_scale(&rules, d.is_solo()), 1.5, "{mode}");
+    }
+}
+
+#[test]
+fn leader_preview_lasts_on_the_life_of_the_whole_team() {
+    use crate::battle::{preview, SeatTables, SimCtx};
+    use crate::data::{version_dir, Data};
+    use crate::game::{Dir, Game, Kind, Phase};
+    use crate::waves::field::boss_wave;
+
+    let data = test_data();
+    let sim = SimCtx { seat: SeatTables::from_simdata(&data.raw), data };
+    // One operator does not kill the leader: the fight goes on until leaks and the overtime have used up the life at stake.
+    let seconds = |mode: &str| {
+        let d = Data::load(&version_dir(), mode);
+        let mut g = Game::new(&d, 137);
+        g.round = d.boss_round();
+        g.phase = Phase::Prep;
+        g.stage_id = Some("act3autochess_m02".into());
+        g.boss_id = Some("boss_1".into());
+        g.lp = 20.0;
+        let piece = g.new_piece(Kind::Chess, d.cid("chess_char_3_13_a").unwrap());
+        let uid = piece.uid;
+        g.board.set((10, 4), piece);
+        let wave = boss_wave(&d, &g.setup, g.round, "boss_1");
+        let row = preview::boss(&mut g, &sim, &wave, &vec![(uid, (10, 4), Dir::Right)], 137, false, None).unwrap();
+        assert_eq!(row[1], 0.0, "{mode}");
+        row[2]
+    };
+    let (solo, coop) = (seconds("mode_single_20"), seconds("mode_multi_abyss"));
+    assert!(coop > solo + 30.0, "{solo} {coop}");
+}
