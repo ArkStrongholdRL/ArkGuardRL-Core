@@ -115,9 +115,11 @@ pub(super) fn live_boss_opts(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: 
 }
 
 /// Whether the seat fights on the right half of a co-op leader field, from the match or the screen. Plans are mirrored there but the
-/// leader's route is not, so a rehearsal on the left half would meet it from the wrong end.
-fn right_half(g: &Game) -> bool {
-    g.coop_boss_side.map_or_else(|| g.live.as_ref().is_some_and(|v| v.right_half), |(side, _)| side == "R")
+/// leader's route is not, so a rehearsal on the left half would meet it from the wrong end. A one-seat wave comes down the left half
+/// only, so boards ranked on it stay there wherever their seat will stand.
+fn right_half(g: &Game, wave: &WaveJs) -> bool {
+    let one_seat = wave.template_id.as_deref().and_then(|id| g.d.rec("waves", id)).is_some_and(|w| w["solo"] == true);
+    !one_seat && g.coop_boss_side.map_or_else(|| g.live.as_ref().is_some_and(|v| v.right_half), |(side, _)| side == "R")
 }
 
 fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Value, u32, f64) {
@@ -132,7 +134,7 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
             &live_wave
         }
     };
-    let right = matches!(field, BossField::Preview { .. }) && right_half(g);
+    let right = matches!(field, BossField::Preview { .. }) && right_half(g, wave);
     let spawns = with_bounties_side(g.d, g.round, wave, &g.bounties, "ai_0", Some(if right { "R" } else { "L" }));
     let mut spawns = sanitize_spawns(g.d, spawns, None);
     let (mut input, seed, field_id, hp, mut scale) = match field {

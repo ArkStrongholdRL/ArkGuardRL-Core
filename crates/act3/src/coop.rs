@@ -1051,7 +1051,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         if alive.is_empty() { outcome = Some((false, false, false)); break; }
         // ---- ROUND_START: the round's wave (boss rounds: the pairs and their templates), every seat's startRound, then every
         // seat's onRoundStart, then recompute
-        c.set_all(|g| { g.phase = Phase::RoundStart; g.round = r; g.wave = None; g.boss_wave = None; g.coop_boss_side = None; });
+        c.set_all(|g| { g.phase = Phase::RoundStart; g.round = r; g.wave = None; g.boss_wave = None; g.coop_boss_side = None; g.coop_team_lp = None; });
         let boss_round = r == d.boss_round() || Some(r) == d.hidden_round();
         let mut pairs: Vec<Vec<usize>> = vec![];
         if boss_round {
@@ -1110,6 +1110,11 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut preps[i], bans_on, diy_obs, obs_dim)
         });
         if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
+        if boss_round {
+            // What the fight will start from: the living seats' life at the Final Assault, and what that left at the Hidden Core.
+            let team = if r == d.boss_round() { alive.iter().map(|&i| crate::jsmath::max(0.0, c.seats[i].lp)).sum() } else { team_lp };
+            c.set_all(|g| g.coop_team_lp = Some(team));
+        }
         for &i in &alive {
             prep_finish(c.take(i), sh, cfg, &mut runs[i], r, &mut layouts[i])
                 .map_err(|e| format!("seat {i}: {e}"))?;

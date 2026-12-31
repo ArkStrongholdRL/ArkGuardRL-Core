@@ -285,6 +285,8 @@ pub struct Game<'d> {
     pub boss_wave: Option<Wave>,
     /// Co-op leader field (side, column offset). Plans stay in seat-local coordinates.
     pub(crate) coop_boss_side: Option<(&'static str, i64)>,
+    /// The team's life in a simulated co-op leader round. The screen shows only the seat's own.
+    pub(crate) coop_team_lp: Option<f64>,
     pub hidden_layer_sum: f64,
     pub dispatch_depth: u32,
     // ---- player (PlayerState)

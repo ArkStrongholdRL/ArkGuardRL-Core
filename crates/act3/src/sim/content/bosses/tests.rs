@@ -125,11 +125,11 @@ fn pipe_summons_match_initial_echo_at_each_difficulty() {
 }
 
 #[test]
-fn leader_preview_stands_on_the_seats_own_half() {
+fn leader_preview_stands_on_the_half_its_enemies_come_down() {
     use crate::battle::{spec::boss_candidate_opts, SeatTables, SimCtx};
     use crate::data::{version_dir, Data};
-    use crate::game::{Dir, Game, Kind, LiveView, Phase};
-    use crate::waves::field::boss_wave;
+    use crate::game::{Bounty, Dir, Game, Kind, LiveView, Phase};
+    use crate::waves::field::boss_wave_solo;
 
     let data = test_data();
     let sim = SimCtx { seat: SeatTables::from_simdata(&data.raw), data };
@@ -142,22 +142,35 @@ fn leader_preview_stands_on_the_seats_own_half() {
     let piece = g.new_piece(Kind::Chess, d.cid("chess_char_3_13_a").unwrap());
     let uid = piece.uid;
     g.board.set((10, 4), piece);
-    let wave = boss_wave(&d, &g.setup, g.round, "boss_1");
+    let card = json!({ "enemyKey": "enemy_1006_shield_2", "count": 1 });
+    g.bounties.push(Bounty { id: "bounty".into(), card, rounds_left: 1, chooser: None, econ_pick: None });
     let plan = vec![(uid, (10, 4), Dir::Right)];
     let right = LiveView { right_half: true, ..Default::default() };
-    // In a match the pairing tells the half, in live play the screen does.
-    for (half, live, tile, dir) in [
-        (None, None, (3, 4), Dir::Right),
-        (Some(("L", 0)), None, (3, 4), Dir::Right),
-        (Some(("R", 8)), None, (3, 16), Dir::Left),
-        (None, Some(LiveView::default()), (3, 4), Dir::Right),
-        (None, Some(right), (3, 16), Dir::Left),
+    // In a match the pairing tells the half, in live play the screen does. The pair's wave comes down both halves. The one-seat wave,
+    // on which offline search ranks boards, comes down the left half wherever the seat will stand.
+    for (one_seat, half, live, col, dir) in [
+        (false, None, None, 4, Dir::Right),
+        (false, Some(("L", 0)), None, 4, Dir::Right),
+        (false, Some(("R", 8)), None, 16, Dir::Left),
+        (false, None, Some(LiveView::default()), 4, Dir::Right),
+        (false, None, Some(right.clone()), 16, Dir::Left),
+        (true, None, None, 4, Dir::Right),
+        (true, Some(("L", 0)), None, 4, Dir::Right),
+        (true, Some(("R", 8)), None, 4, Dir::Right),
+        (true, None, Some(right), 4, Dir::Right),
     ] {
+        let wave = boss_wave_solo(&d, &g.setup, g.round, "boss_1", one_seat);
         (g.coop_boss_side, g.live) = (half, live);
         let spec = boss_candidate_opts(&mut g, &sim, &wave, &plan, false);
         let b = Battle::new(sim.data.clone(), &spec, 137, "test");
         let unit = b.units.iter().find(|u| u.uid == Some(uid as i64)).unwrap();
-        assert_eq!((unit.home_r, unit.home_c, unit.dir), (tile.0, tile.1, dir));
+        assert_eq!((unit.home_r, unit.home_c, unit.dir), (3, col, dir), "one seat {one_seat}, half {half:?}");
+        // The leader stands in the middle, on column 10. The guards and the seat's own bounty walk to one end of the field.
+        let ends_right = |tag: Option<&str>| spec["spawns"].as_array().unwrap().iter().filter(|s| s["tag"].as_str() == tag)
+            .map(|s| spec["routes"][s["routeIndex"].as_u64().unwrap() as usize]["end"][1].as_i64().unwrap() > 10).collect::<Vec<_>>();
+        let (guards, bounty) = (ends_right(None), ends_right(Some("bounty")));
+        assert_eq!(bounty, [col > 10], "one seat {one_seat}, half {half:?}");
+        assert!(guards.contains(&(col > 10)) && guards.contains(&true) != one_seat, "one seat {one_seat}: {guards:?}");
     }
 }
 
@@ -205,14 +218,14 @@ fn leader_preview_lasts_on_the_life_of_the_whole_team() {
     let data = test_data();
     let sim = SimCtx { seat: SeatTables::from_simdata(&data.raw), data };
     // One operator does not kill the leader: the fight goes on until leaks and the overtime have used up the life at stake.
-    let seconds = |mode: &str| {
+    let seconds = |mode: &str, team: Option<f64>| {
         let d = Data::load(&version_dir(), mode);
         let mut g = Game::new(&d, 137);
         g.round = d.boss_round();
         g.phase = Phase::Prep;
         g.stage_id = Some("act3autochess_m02".into());
         g.boss_id = Some("boss_1".into());
-        g.lp = 20.0;
+        (g.lp, g.coop_team_lp) = (20.0, team);
         let piece = g.new_piece(Kind::Chess, d.cid("chess_char_3_13_a").unwrap());
         let uid = piece.uid;
         g.board.set((10, 4), piece);
@@ -221,6 +234,10 @@ fn leader_preview_lasts_on_the_life_of_the_whole_team() {
         assert_eq!(row[1], 0.0, "{mode}");
         row[2]
     };
-    let (solo, coop) = (seconds("mode_single_20"), seconds("mode_multi_abyss"));
+    let (solo, coop) = (seconds("mode_single_20", None), seconds("mode_multi_abyss", None));
     assert!(coop > solo + 30.0, "{solo} {coop}");
+    // A simulated match knows the team's life. Unknown, it counts as four seats like this one, which is too much for the last one left.
+    assert_eq!(seconds("mode_multi_abyss", Some(80.0)), coop);
+    let last = seconds("mode_multi_abyss", Some(20.0));
+    assert!(last + 30.0 < coop, "{last} {coop}");
 }

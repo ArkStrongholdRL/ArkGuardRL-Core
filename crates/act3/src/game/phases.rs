@@ -47,6 +47,7 @@ impl<'d> Game<'d> {
             wave: None,
             boss_wave: None,
             coop_boss_side: None,
+            coop_team_lp: None,
             hidden_layer_sum: 0.0,
             dispatch_depth: 0,
             band_id: None,
