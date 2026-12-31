@@ -57,7 +57,7 @@ fn field(g: &mut Game, uid: u32, at: &Value) -> Result<(), String> {
     Err(format!("no tile takes it (deployed {} of {})", g.deploy_count(), g.deploy_cap()))
 }
 
-/// `start`'s "disabled", "stage" and "boss" (a fresh match, before the 自选 are brought)
+/// Match settings before the 自选 are brought. Only the hidden core can change on resume.
 pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
     if let Some(a) = v.get("disabled").and_then(|x| x.as_array()) {
         let mut off = vec![];
@@ -86,6 +86,10 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
     if let Some(hidden) = v.get("hidden") {
         let x = hidden.as_str().ok_or("start.hidden: expected a hidden core ID")?;
         if !d.boss_weights(true).iter().any(|(id, _)| id == x) { return Err(format!("start.hidden: not a hidden core of this mode: {}", x)); }
+        // Imported preps skip open_round, so their selected wave is already in the save.
+        if Some(g.round) == d.hidden_round() && g.round != d.boss_round() && g.setup.hidden_boss_id.as_deref() != Some(x) {
+            g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, g.round, x, true));
+        }
         g.setup.hidden_boss_id = Some(x.into());
     }
     Ok(())
@@ -96,7 +100,7 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
 ///    "diy": [{"id": charId, "tier", "skill"}] (fresh match only: the 自选 brought, instead of the policy's choice),
 ///    "pieces": [{"id" (a brought 自选 operator by its charId), "golden", "at": "hand" (default) | "field" | [row, col, facing], "items": [id, …]}]}
 /// Acquire triggers stay silent, and `layers` is set last. Returns the round to start at.
-/// A recorded match's setting (fresh match only): "disabled": [bond, …], "stage", "boss", "hidden" (the Hidden Core).
+/// "hidden" can also override a saved match. "disabled", "stage" and "boss" require a fresh match.
 /// "mid": true (fresh match only) restores a recorded moment inside round `round`'s prep: the round start runs first (no draft),
 /// then `apply_mid` replaces the player's side by the fields above and
 ///   "shop": {"slots": [{"id", "frozen", "sold"} | null, …], "upgradePrice", "freeRefreshes", "frozen"}, "offer": [id, …] (a pending
@@ -104,7 +108,12 @@ pub fn setup(g: &mut Game, d: &Data, v: &Value) -> Result<(), String> {
 pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Result<i64, String> {
     let o = v.as_object().ok_or("start: not an object")?;
     if let Some(k) = o.keys().find(|k| !["seed", "round", "clear", "lp", "funds", "level", "layers", "diy", "pieces", "disabled", "stage", "boss", "hidden", "mid", "shop", "offer", "items", "command", "st", "deploy", "keep"].contains(&k.as_str())) { return Err(format!("start: unknown key {:?}", k)); }
-    if let (false, Some(k)) = (fresh, ["diy", "disabled", "stage", "boss", "hidden", "mid"].iter().find(|k| v.get(**k).is_some())) { return Err(format!("start.{}: only for a fresh match", k)); }
+    if !fresh {
+        if let Some(k) = ["diy", "disabled", "stage", "boss", "mid"].iter().find(|k| v.get(**k).is_some()) {
+            return Err(format!("start.{}: only for a fresh match", k));
+        }
+        setup(g, d, v)?;
+    }
     if !mid(v) {
         for key in ["shop", "offer", "items", "command", "st", "deploy", "keep"] {
             if v.get(key).is_some() { return Err(format!("start.{key}: requires mid=true")); }
@@ -131,7 +140,7 @@ pub fn apply_start(g: &mut Game, d: &Data, r: i64, fresh: bool, v: &Value) -> Re
             }
         }
     }
-    if mid(v) || (!fresh && o.keys().all(|k| matches!(k.as_str(), "round" | "seed"))) { return Ok(r); }
+    if mid(v) || (!fresh && o.keys().all(|k| matches!(k.as_str(), "round" | "seed" | "hidden"))) { return Ok(r); }
     let phase = std::mem::replace(&mut g.phase, Phase::Prep);
     let ready = std::mem::replace(&mut g.ready, false);
     if v.get("clear").and_then(|x| x.as_bool()) == Some(true) {

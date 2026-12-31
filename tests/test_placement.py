@@ -38,6 +38,46 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(done["result"]["faEndLp"], 12)
         self.assertTrue(done["result"]["hid"])
 
+    def test_load_hidden_core(self):
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        start = self.hidden_start()
+        env.reset(1, start=start, placement="external")
+        saved = env.save()
+
+        def finish(decision):
+            obs, _ = decision
+            hidden = int(obs["ti"][0, 5])
+            while "placement" not in obs:
+                obs, _ = env.step(0)
+            request = obs["placement"]
+            _, done = env.place(request["current"], request["request_id"])
+            done["result"].pop("pickMs", None)  # Wall-clock time varies across runs.
+            return hidden, request["state"], done
+
+        original = finish(env.load(saved))
+        self.assertEqual(finish(env.load(saved, {"hidden": "boss_8"})), original)
+        changed = finish(env.load(saved, {"hidden": "boss_16"}))
+        self.assertNotEqual(changed[0], original[0])
+        self.assertEqual(changed[1]["bossId"], "boss_16")
+        self.assertNotEqual(changed[1]["wave"]["id"], original[1]["wave"]["id"])
+        self.assertEqual(changed[2]["result"]["hcBoss"], "boss_16")
+        self.assertEqual(changed, finish(env.reset(1, start=dict(start, hidden="boss_16"), placement="external")))
+
+    def test_load_hidden_validation_and_round_start(self):
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        env.reset(1, start=dict(round=15, hidden="boss_8", diy=[]), placement="external")
+        saved = env.save()
+        for value in ("bad", "boss_1", 123):
+            with self.subTest(hidden=value), self.assertRaisesRegex(RuntimeError, "start[.]hidden"):
+                env.load(saved, {"hidden": value})
+        for key in ("diy", "disabled", "stage", "boss", "mid"):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, f"start[.]{key}: only for a fresh match"):
+                env.load(saved, {"hidden": "boss_16", key: None})
+        obs, _ = env.load(saved, dict(hidden="boss_16", round=15, seed=7))
+        self.assertEqual(obs["ti"][0, 5], 6)
+        obs, _ = env.load(saved)
+        self.assertEqual(obs["ti"][0, 5], 1)
+
     def v2_path(self):
         path = Path(os.environ["ACT3_TEST_DATA"]) / "models/formation-v2.genrs"
         if not path.is_file():
