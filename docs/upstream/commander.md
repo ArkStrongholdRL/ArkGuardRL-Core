@@ -1,0 +1,107 @@
+# 指挥官规则维护与对拍
+
+以下命令从 Core 根目录运行，只用 CPU。按[安装说明](../../README.md)准备同版数据。JS 对拍还需要 Node.js 和独立的 Stronghold Protocol 检出目录。
+
+## 固定参考服
+
+参考服固定在 `dev` 的 [r130 · 9a1ffcc4](https://github.com/sganggs/Stronghold-Protocol/commit/9a1ffcc4aa0de0067794478abfefd9653a1b6f4b)。对拍与数据准备共用[版本清单](../../crates/act3/data/reference.json)。升级时一并审查提交号、数据树和 [SHA-256 清单](../../tools/reference/act3autochess-v3_1_2.sha256)。
+
+## 准备训练数据
+
+单人训练按[数据准备](../data.md)生成 `$DATA`。工具保留全池实机表，另按 `diy_pool.json` 的顺序从全池选择对应技能。倍率表直接来自 Static 的 `alpha-ark/training/econ/full/enemy_buffs_single20.json`。
+
+需要多人首领规则或重新导出战斗定义时，使用完整构建流程。需要 Git、Node.js 和 [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/v0.3.2) 的 Git 检出目录。使用独立的参考服检出目录，输出路径必须尚不存在。
+
+```sh
+export SP_REPO=/path/to/Stronghold-Protocol
+export DATA=/path/to/act3-data
+git -C "$SP_REPO" switch --detach 9a1ffcc4aa0de0067794478abfefd9653a1b6f4b
+python3 tools/prepare_data.py "$DATA" --alphaark /path/to/alpha-ark
+python3 tools/prepare_data.py --check "$DATA"
+```
+
+迁移已有训练包时，在生成命令后加 `--source /path/to/old-data`，沿用原技能、模组、自选池、经济表和敌方增益记录。工具从参考服复制 16 份游戏表，用固定版本的 AlphaArk 脚本重建布阵表、自选表和战斗数据。可选的 `models/*.genrs` 按原名复制，权重不计入校验。准备完成后，把 `$DATA` 传给 `Act3Env`。运行模拟器无需两个上游仓库。
+
+V3_1_2 沿用 AlphaArk 的 V3_1_1 训练输入。训练读取限定自选池，实战读取全池，两者共用全池战斗定义。联合模拟按模式设置 `SH_BOSSRULES`，例如 `$DATA/data/bossrules_mode_multi_abyss.json`。r130 更新单人等级 15–19 的敌方倍率，等级 20 不变。保留 Core 的战斗时钟，未移植 r129 的通用攻击计帧逻辑。
+
+## 运行 Rust 测试
+
+```sh
+export ECON_VERSION=act3autochess@V3_1_2
+export SH_DATA_DIR="$DATA/data/stronghold-protocol/act3autochess-v3_1_2"
+export SH_SOLO_MOVE=training
+export SH_TABLES="$DATA/engine/tables_v3_1_2.json"
+export SH_LOADOUT="$DATA/data/loadout_v3_1_2.json"
+export SH_ECON_DIR="$DATA/training/econ"
+export SH_SIMDATA="$DATA/data/simdata_v3_1_2_diy_p1.json"
+export SH_LOADOUT_ID=0
+cargo test --locked -p stronghold_rs --lib
+```
+
+## 数据更新
+
+```sh
+python3 tools/coverage.py "$SH_DATA_DIR" --upstream "$SP_REPO" --prev "$SP_REPO/data/versions/act3autochess-v3_1_1"
+cargo test --locked -p stronghold_rs --lib garrison_audit -- --nocapture
+```
+
+先看 `[CHECK]`（退出码 1），再看 `[NEW]` 和 `[CHANGED]` 的新增键和参数名变化。指挥官扫描与引擎共用 [rules.json](../../crates/act3/src/band/rules.json)。其他领域主要靠源码字符串匹配，触发时机和数值仍需对拍。
+
+第二条命令只读 `SH_DATA_DIR` 下的 `garrisons.json`，可直接指向候选版本。经济侧特质按引擎的时点映射和[参数表](../../crates/act3/src/effects/rules.rs)检查。未知键、无法分发的时点、未支持的参数或枚举值会使测试失败。输出中的 `desc` 标出依赖描述文本的记录，更新文案时需复核。测试不检查战斗特质、动态 ID 的有效性或实际结算结果。
+
+加载时，Rust 的 `Data.unresolved_garrisons` 和 Python 的 `env.pool.unresolved_garrisons` 统计无法匹配处理时点的经济特质记录。非零时会打印汇总警告，仍可开局。计数为零时也要运行参数审计，并单独核对装备池数量、敌人倍率等数值变化。
+
+- 新指挥官复用已支持的效果时，由 [support.rs](../../crates/act3/src/band/support.rs) 按模式和整条技能链判定可用性。数值、目标和升级关系由游戏数据提供。
+- 新效果键在 `buffs` 中映射到主动指令、被动或战斗处理器。标记引用的效果放在 `marks`，技能字段取值放在 `fields`，暂未支持的键在 `unsupported` 注明原因。新增行为还需扩展 [registry.rs](../../crates/act3/src/band/registry.rs) 的枚举和对应 Rust 分支。注册表编译进引擎，改后需重新构建。
+- Python 用 `env.pool.bands` 读取当前数据可用的指挥官。`load(data).BANDS` 和 Rust 的 `PORTED_BANDS` 保留 V3_1_1 兼容快照。模型 token 编号由 [strategy_ids.json](../../crates/act3/data/strategy_ids.json) 固定。新 ID 暂按名称排序追加，正式固化时只追加并保留旧编号。
+
+开局选人按当前模式过滤。追随者和骰子的技能池按上游顺序遍历所有可执行的技能链。单人局禁用的 `band_protect` 仍可从第 4 回合起抽到「献身护卫」，使用时没有其他玩家可选，会在扣费和扣次数前失败。多人模式下该效果仍未实现。
+
+## 特殊补丁
+
+[补丁清单](../../crates/act3/src/fixes.rs)只列出[真机校准](../../crates/act3/src/realfix.rs)和[准备结束的盟约层数](../../crates/act3/src/livefix.rs)。每项在对应模块声明一次名称、位号和说明。新增补丁保留已有位号。普通构建默认启用，`audit-switches` 构建才完整解析 `SH_REAL_FIXES` 和 `SH_LIVE_LAYERS`，空值会关闭对应组。
+
+[真机计时与移速](../../crates/act3/src/realfix/timing.rs)有独立开关。
+
+| 开关 | 作用 |
+| --- | --- |
+| `bossclock` | 单人首领倒计时和超时扣血按每现实秒 1.5 个模拟秒换算。多人沿用 `bossRules.timeScale`。 |
+| `bossstep` | 首领和隐藏关每模拟秒 20 步，普通战斗 30 步。 |
+| `fixedstep` | 用 2⁻³² 秒为单位表示步长。 |
+| `solomove` | 单人规程 20 使用记录的敌方效果时，按「急行军」修正移速。 |
+
+Python 的 [load()](../../src/arkguardrl_core/act3.py) 使用 `SH_REAL_FIXES=all,-solomove` 和 `SH_SOLO_MOVE=training`。数据版本为 V3_1_1 或 V3_1_2 时，训练补丁在单人规程 20 第 3–15 回合把基础移速倍率 1.0 调为 1.3。已有的 1.3 和其他自定义倍率保持原值。波次、首领战中途召唤和布阵估算共用此规则，真机时钟独立控制。
+
+普通 Rust 构建还可选 `SH_SOLO_MOVE=0` 沿用表内移速，或 `1` 按记录的敌方效果校准。换表时一起记录 `SH_DATA_DIR`、`SH_SIMDATA` 与 `SH_ENEMY_BUFFS` 的来源。同一版本的波次表和首领召唤表可能来自不同数据包。
+
+## JS 逐步对拍
+
+```sh
+unset PARITY_ANY_REF PARITY_STRICT
+cargo test --locked -p stronghold_rs --lib js_parity -- --ignored --nocapture
+PARITY_STRICT=1 cargo test --locked -p stronghold_rs --lib econ_walk_js_parity -- --ignored --nocapture
+```
+
+第一条运行定向案例和经济阶段逐步对拍。JS 选择动作，Rust 重放，每例报告首个差异。可用 `PARITY_BANDS=band_equipment,band_bonus` 缩小范围，或用 `PARITY_SEEDS` 增加种子数。
+
+`original matches` 统计原轨迹完全一致的用例。准备结束时若仅盟约或层数不同，默认从原种子按[参考层数规则](../../crates/act3/src/livefix.rs)重跑，全程一致才计入 `reference-only matches`。两类状态比较次数也分开统计。严格模式关闭重跑，原轨迹有差异即失败。逐步对拍关闭禁用盟约，使用空战斗完美结算，未覆盖机变选取、实际战斗和完整环境循环。
+
+## 两次构建的整局回归
+
+在两个独立 Python 环境分别安装基线版和候选版，保持架构、Python 版本和数据一致。基线文件使用新路径。
+
+```sh
+mkdir -p .local
+BEFORE=/path/to/baseline/bin/python
+AFTER=/path/to/candidate/bin/python
+"$BEFORE" tools/episode_parity.py record .local/before.json.gz --data "$DATA" --leaders
+"$AFTER" tools/episode_parity.py check .local/before.json.gz --data "$DATA"
+```
+
+脚本默认用内置布阵和真实战斗，按记录的动作索引比较决策输入、局面、布阵、逐回合详情和结局，忽略耗时。部分用例还检查读档和布阵回放。`--leaders` 追加两局从第 14 回合打到第 15 回合的用例，分别保留和重排导入阵型，另加一局直接从第 15 回合开始。记录时加 `--placement default` 可使用训练包内的 V3 权重，校验时沿用记录的布阵方式和用例。整局回归仅检查两次构建在这些轨迹上的一致性。
+
+用当前脚本调用旧版（如 `ad9733c`）时，脚本在创建环境前清除 `ECON_GEN_RS`，基线标记为 `placements=false`。跨版本检查只排除旧版没有的布阵记录，候选版仍须提供布阵记录并在读档用例中独立验证回放。反向用旧版检查含布阵记录的基线会报错。
+
+录制时加 `--placement default` 走环境的默认原生布阵路径。若数据包里的权重文件名不同，可显式加 `--model NAME.genrs`，从 `DATA/models/` 选择。检查时自动读取录制策略，并验证权重摘要和关键规则开关。经济动作仍由脚本选择。
+
+新版基线记录游戏表、战斗数据、配装和经济输入文件的 SHA-256，仅保存数据包内的相对路径。检查时若有变动会先列出文件并停止。只有专门验证换表影响时才在 `check` 加 `--allow-data-change`。旧版基线缺少文件指纹，读取时会警告。

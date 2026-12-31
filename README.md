@@ -1,116 +1,40 @@
-# ArkGuardRL-Core
+<img src="docs/images/title.svg" alt="ArkGuardRL-Core · 卫戍协议强化学习环境" width="100%">
 
-《卫戍协议：盟约》单人规程 20（`act3autochess@V3_1_2`，`mode_single_20`）的强化学习环境。Rust 引擎跑完整对局，买牌、升级、上阵、装备等决策交给 Python。策略研究在 [ArkGuardRL](https://github.com/HarcoChen/ArkGuardRL)。
+《明日方舟》「卫戍协议」的 Rust 模拟器。同时负责训练和 [ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness) 的模拟。
 
-## 安装
+- **跑得快**　一台 Apple M5，每秒打完 52 局，每局 14 回合，全是真实战斗。
+- **布阵好**　会看地图、敌人路线和干员技能来摆位，普通关布阵一次 2.2 ms，R14 首领关 4.9 ms。
+- **随时用**　任意决策点都能存档、读档，也能从指定阵容或对局中途开始。
 
-需要 Python 3.10+ 和 Rust stable，支持 Linux、macOS 和 Windows。
+<img src="docs/images/install.svg" alt="01 安装" width="100%">
 
-```sh
-git clone https://github.com/ArkStrongholdRL/ArkGuardRL-Core.git
-cd ArkGuardRL-Core
-python -m pip install .
-```
+1. **装包**　Linux 和 Windows 在 [Releases](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/releases) 下载 wheel，用 `pip install` 安装。macOS 有需要提issue让作者编译吧，抢不到mac runner QAQ。
+2. **数据**　按[数据准备](docs/data.md)下载布阵权重和游戏数据，一条命令生成数据目录。
 
-按[数据准备](docs/commander.md#准备训练数据)从固定参考服和 AlphaArk v0.3.2 生成数据目录。V3.1.2 默认布阵使用 V3，请[下载与游戏数据版本一致的权重](docs/placement.md#直接布阵权重)，放到数据目录的 `models/formation-v2.genrs`。要沿用旧布阵，用 `register_placement` 注册 `placement-v0.2.0.genrs` 并在 `reset` 指定。使用内置规则、外部布阵或回放时无需权重。
-
-[布阵与回放](docs/placement.md) · [规则维护与对拍](docs/commander.md)
-
-## 使用
+<img src="docs/images/usage.svg" alt="02 使用" width="100%">
 
 ```python
-from arkguardrl_core.act3 import Act3Env, load
+from arkguardrl_core.act3 import Act3Env
 
-data = "/path/to/data"
-env = Act3Env(data)
-obs, result = env.reset(1, band="band_bonus", core="ursusShip", placement="builtin")
+env = Act3Env("/path/to/data")
+obs, result = env.reset(1, band="band_bonus", core="ursusShip")
 while obs is not None:
-    action = 0                       # 候选行下标，共 obs["kc"][0] 个
-    obs, result = env.step(action)   # 对局结束时 obs 为 None，result 为整局记录
+    action = 0                       # 换成你的模型
+    obs, result = env.step(action)
 ```
 
-存档、续打和指定阵容开局：
+- [训练环境](docs/usage.md)　读取候选动作、存档续打、指定开局
+- [布阵与回放](docs/placement.md)　接入自己的布阵网络、回放阵型
+- [实机接入](docs/live.md)　创建会话、提交动作、补充观测、恢复进度
 
-```python
-obs, result = env.reset(1, placement="builtin")
-state = env.save()                   # 任意决策点
-obs, result = env.load(state)        # 从该决策继续
-obs, result = env.load(state, {"seed": 7})   # 回到该回合开始，换后续随机数
-obs, result = env.reset(1, core="ursusShip", start={
-    "round": 12, "level": 5, "lp": 20, "layers": {"ursusShip": 60},
-    "pieces": [{"id": "chess_char_4_03_a", "golden": True, "at": "field"}]})
-```
+维护游戏规则时，见[上游同步与对拍](docs/upstream/architecture.md)。
 
-自选干员在 `diy` 里指定，之后用 `charId` 当棋子 ID。现在只有莫菲丝和赤刃明霄陈（三技能）能用，每阶最多带 2 个：
+<img src="docs/images/credits.svg" alt="03 特别感谢" width="100%">
 
-```python
-obs, result = env.reset(1, core="yanShip", start={
-    "round": 12, "level": 5, "diy": [{"id": "char_1050_chen3", "tier": 5}],
-    "pieces": [{"id": "char_1050_chen3", "golden": True, "at": "field"}]})
-```
+- **Archettto**　[AlphaArk](https://github.com/Archettto/alpha-ark) 的作者，本项目的引擎由它而来。
+- **jiyideshenke、lucy1405**　[alpha-ark-cond](https://github.com/jiyideshenke/alpha-ark-cond) 的策略和条件输入。
+- **sganggs**　[Stronghold Protocol](https://github.com/sganggs/Stronghold-Protocol) 的作者，规则和战斗模拟移植自这里。
 
-要从准备阶段中途继续模拟，给 `reset` 传入 `mid=True`。引擎先运行回合开始和准备阶段触发器，跳过本轮机变选择，再用录入值还原己方。缺失的历史随机数和未记录的触发次数无法从屏幕还原。示例中的空格保留在原位。
+---
 
-```python
-obs, result = env.reset(1, core="ursusShip", start={
-    "round": 4, "mid": True, "keep": True, "diy": [],
-    "level": 4, "lp": 19, "funds": 17, "disabled": [],
-    "shop": {"slots": [{"id": "chess_char_4_03_a"}, None, None, None, None, None]},
-    "st": {"refreshes": 3, "buys": 2, "sells": 0, "steps": 5},
-})
-```
-
-`round` 可设为隐藏核心所在回合（单人规程为 15）。此时视为已通过最终攻坚，按录入的生命和层数进入隐藏核心。`hidden` 不属于当前模式时会报错。
-
-`keep=True` 跳过本轮的自动重排，仍可主动上下阵。给定的格子不可部署时会报错。可用 `disabled`、`stage`、`boss`、`hidden` 指定新对局的禁用盟约、地图、首领和隐藏核心。传入 `disabled` 时，卡池和核心盟约观测都按录入列表生成。省略 `shop.slots` 时，商店按录入等级抽取。
-
-`env.load(state)` 恢复保存时的决策点。传入覆写参数时，普通回合回到回合开始，导入当回合回到录入的准备阶段，丢弃此后的操作。例如 `env.load(state, {"seed": 7})` 保留录入时的棋盘和商店，之后的刷新使用新种子。改动等级时，干员和装备分区各自保留原顺序，新增格留空，超出容量的格子移除。
-
-`start` 的全部字段见 [`apply_start`](crates/act3/src/seat.rs)。`env.describe()` 返回当前盘面、商店和候选动作的可读内容。
-
-## 实战决策
-
-`LiveEngine` 不推进对局。它按屏幕上读到的局面还原座位，用训练时的同一套候选和特征给出模型输入与合法动作，在 Python 进程内运行。无需启用 `native-placement` 或加载原生模型。调用方提供布阵词表和解码函数。
-
-```python
-from arkguardrl_core.live import LiveEngine, Placement
-
-engine = LiveEngine("/path/to/data", "/path/to/data/data/stronghold-protocol/act3autochess-v3_1_2")
-inputs, actions = engine.inputs(state, "econ", stats={"steps": 3, "buys": 1, "sells": 0, "refreshes": 0})
-# inputs 是各列数组，列名同下文「观测」；actions 与候选一一对应：[{"kind": "buy", "idx": 2}, …]
-
-# vocabulary 是 .genrs 文件头里的 tab（JSON 字符串），decode(inputs) 返回每个棋子的部署格序号和朝向
-placement = Placement(vocabulary, decode)
-engine.layout(state, placement)      # 回合末的站位：{"plan": [[uid, "行,列", 朝向], …], "changed": …, "fallback": …}
-engine.placement(state)              # 站位生成器的输入
-```
-
-它还回答对局中的引擎问题：
-
-```python
-engine.preview(3, ["enemy_1007_slime"], factions=["FLY"], partial=True)   # 由屏幕上的敌人种类还原整波敌情
-engine.layout(state, placement, fill=True)   # 先补满空位、装上被动装备，再给站位
-engine.evaluate(state, placement, [{"name": "buy", "slot": 2}])   # 假设买卖后打一场，给出扣血和漏怪
-engine.kill_chance(state, card)      # 当前阵容击杀悬赏目标的概率
-engine.weakest(state)                # 整备区满时，按训练规则该卖掉的干员
-engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex": 2}})   # 自选干员的棋子记录
-```
-
-默认按单人 20 级读数据，多人对局传 `mode="mode_multi_abyss"` 等模式名。`state` 和其余字段见 [`live.rs`](crates/act3/src/live.rs)。引擎开关每个进程只读一次，因此 `LiveEngine` 和 `Act3Env` 不能放在同一进程。
-
-## 观测
-
-`recv` 把经济决策的行首尾相接，按 `tn`、`kc` 切分。布阵请求单独放在 `placements` 中。
-
-| 字段 | 内容 |
-| --- | --- |
-| `env`、`round`、`phase` | 对局编号、回合、阶段（`PHASES`） |
-| `tn`、`ti`、`tf` | 每局 token 数，token 的整数列与浮点列 |
-| `kc`、`ct`、`cy`、`ca`、`cb`、`ci`、`cd`、`ptr` | 每局候选数，候选的类型、编号、特征和指向的 token |
-| `core`、`bond` | 指定的核心盟约，及其人数、档位、是否激活、层数 |
-
-列定义见 [`tokens.rs`](crates/act3/src/econ/tokens.rs) 和 [`cands.rs`](crates/act3/src/econ/cands.rs)。
-
-## 许可
-
-代码 GPL-3.0-or-later，引擎来自 AlphaArk 与 alpha-ark-cond，规则移植自 Stronghold Protocol，见 [NOTICE](NOTICE.md)。非官方项目，与游戏运营方无关。旧的 0.3.3 绝境模式运行时在提交 [`6746e7c`](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/tree/6746e7c) 及之前。
+代码采用 [GPL-3.0-or-later](LICENSE) 许可证，来源和素材说明见 [NOTICE](NOTICE.md)。非官方项目，与游戏运营方无关。

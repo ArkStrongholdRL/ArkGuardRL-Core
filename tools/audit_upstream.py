@@ -35,10 +35,10 @@ def resolve(repo, rev):
 
 def routes():
     # Keep the human and CLI navigation in one table. A trailing slash denotes a directory.
-    doc = (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
+    doc = (ROOT / "docs/upstream/architecture.md").read_text(encoding="utf-8")
     rows = re.findall(r"^\| *`([^`|\n]+)` *\| *([^|\n]+)\| *(.+?) *\| *$", doc, re.M)
     if not rows:
-        raise ValueError("cannot find Node routes in docs/architecture.md")
+        raise ValueError("cannot find Node routes in docs/upstream/architecture.md")
     return sorted(rows, key=lambda row: len(row[0]), reverse=True)
 
 
