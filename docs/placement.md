@@ -112,7 +112,9 @@ answer = engine.layout(state, formation, fill=True, rehearse=(16, 6), seconds=5)
 
 ### 并行采样
 
-`pool.recv(min=1)` 返回一部分已就绪的环境。经济观测和布阵请求可以单独出现，也可以在同一批出现，需分别处理。池接口的请求、方案及 `reset` 的 `start` 和 `layouts` 使用 JSON 字符串。每个方案要带上对应请求的 `request_id`，以免环境重开或读档后误用旧结果。
+`pool.recv(min=1)` 返回一部分已就绪的环境。经济观测和布阵请求可以单独出现，也可以在同一批出现，需分别处理。池接口的请求和方案使用 JSON 字符串，`reset` 的 `start`、`layouts` 以及 `load` 的 `start` 也使用 JSON 字符串。每个方案要带上对应请求的 `request_id`，以免环境重开或读档后误用旧结果。
+
+在隐藏核心回合的第一个决策处保存 `state = pool.save(i)`，可用 `pool.load(i, state, json.dumps({"hidden": "boss_16"}))` 从同一局面改打当前模式中的其他隐藏核心。单环境写法为 `env.load(state, {"hidden": "boss_16"})`。与其他覆写参数一样，传入 `start` 会回到本回合起点（导入局为录入的准备阶段），丢弃此后的操作。省略 `start` 则恢复到存档决策点。
 
 ```python
 import json
