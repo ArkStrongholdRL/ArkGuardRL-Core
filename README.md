@@ -9,7 +9,7 @@
 <img src="docs/images/install.svg" alt="01 安装" width="100%">
 
 1. **装包**　Linux 和 Windows 在 [Releases](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/releases) 下载 wheel，用 `pip install` 安装。macOS 有需要提issue让作者编译吧，抢不到mac runner QAQ。
-2. **数据**　按[数据准备](docs/commander.md#准备训练数据)下载布阵权重和游戏数据，一条命令生成数据目录。
+2. **数据**　按[数据准备](docs/data.md)下载布阵权重和游戏数据，一条命令生成数据目录。
 
 <img src="docs/images/usage.svg" alt="02 使用" width="100%">
 
@@ -23,9 +23,11 @@ while obs is not None:
     obs, result = env.step(action)
 ```
 
-- [接口用法](docs/usage.md)：存档、指定开局、观测字段、接实机
-- [布阵与回放](docs/placement.md)：换布阵器、接自己的布阵网络
-- [规则维护与对拍](docs/commander.md)：数据准备、规则更新、实局会话
+- [训练环境](docs/usage.md)　读取候选动作、存档续打、指定开局
+- [布阵与回放](docs/placement.md)　接入自己的布阵网络、回放阵型
+- [实机接入](docs/live.md)　创建会话、提交动作、补充观测、恢复进度
+
+维护游戏规则时，见[上游同步与对拍](docs/upstream/architecture.md)。
 
 <img src="docs/images/credits.svg" alt="03 特别感谢" width="100%">
 

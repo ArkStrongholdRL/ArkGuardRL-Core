@@ -1,12 +1,8 @@
 # 布阵与回放
 
-默认构建包含 `native-placement`。只编译不含原生布阵推理的扩展可用 `cargo build --locked -p arkguard-act3-python --no-default-features`。这条命令只编译，安装后的能力可用 `load(data).HAS_NATIVE_PLACEMENT` 查看。
-
-旧版经济策略网络、联机策略、推理服务和分析工具放在 `stronghold_rs` 的可选特性 `legacy-tools` 中。需要复现旧实验时运行 `cargo build --locked -p stronghold_rs --features legacy-tools --bin sh_env`。使用 Rust 接口直接加载经济权重、调用 `run_game` 或 `run_game_cap` 也需要启用该特性。
-
 ## 每局选择布阵方式
 
-先按 [使用示例](../README.md#使用) 创建 `env`，再在 `reset` 传入 `placement`。省略时使用数据目录中的 `models/formation-v2.genrs`。显式选择时，同一池里的各局可以用不同策略。
+先按 [使用示例](usage.md#训练环境) 创建 `env`，再在 `reset` 传入 `placement`。省略时使用数据目录中的 `models/formation-v2.genrs`。显式选择时，同一池里的各局可以用不同策略。
 
 | `placement` | 行为 |
 | --- | --- |
@@ -116,10 +112,12 @@ answer = engine.layout(state, formation, fill=True, rehearse=(16, 6), seconds=5)
 
 ```python
 import json
+from arkguardrl_core.act3 import load
 
+data = "/path/to/data"
 pool = load(data).Act3Pool(2)
 for i, policy in enumerate(["external", "builtin"]):
-    pool.reset(i, i + 1, start=json.dumps(start), placement=policy)
+    pool.reset(i, i + 1, placement=policy)
 remaining = 2
 while remaining:
     batch, done, errors = pool.recv()
@@ -138,17 +136,10 @@ while remaining:
         pool.place(list(ids), plans, [row["request_id"] for row in rows])
 ```
 
-## 可选的跨回合位置收益
+训练布阵模型时，跨回合位置收益和候选标签的采集见[布阵训练采样](placement-training.md)。
 
-在完整 Game 的 formation.policy.rules[round] 中设置 `prep_head`。未设置时沿用原策略。仅在 R2–13、LP 大于 10 的普通回合启用，独立快照缺少计数器，仍走原路径。使用该策略时不要再叠加 live 的 `adjustPositional`。
+## 构建选项
 
-- `prep_head: {}` 用于采集候选特征。第一个候选为原方案，另提供至多两个保护高台的低扰动方案。`direct: true` 用于对照直接调整的效果。
-- `prep_inputs` 与 `actions` 对齐。八维依次为本次休整结束估分、下次休整开始估分、回合数除以 13、被治疗覆盖人数、被治疗覆盖的路上阻挡人数、第一阻挡点火力、第二阻挡点火力、未阻挡路线火力。评分头以首个候选为基准，用 `clip` 限制分差修正。`prep_phases` 是两阶段估分，训练时应与实际结算区分。
+默认构建包含 `native-placement`。只编译不含原生布阵推理的扩展可用 `cargo build --locked -p arkguard-act3-python --no-default-features`。这条命令只编译，安装后的能力可用 `load(data).HAS_NATIVE_PLACEMENT` 查看。
 
-### 采集下次休整结算
-
-legacy-tools 的 fixed_round 请求可加 `"next_prep": true`，只允许一个模型。普通回合按已选方案结算一次，存活且支持下一回合时继续到下次休整开始事件结束。SP 选牌取第一张合法牌，不执行后续经营或战斗。未存活或无后续回合时返回 null。
-
-`next_prep.links` 按方向或同行位置特质记录触发者和效果。`delta` 依次记录永久层数、获得棋子数、免费刷新、特定盟约刷新、物品净变化和含待结算部分的资金变化。嵌套 Gain 由外层触发统一计入。`all_layers` 包含其他来源，仅用于排查。
-
-单模型 cookbook 采样可指定 `label_battles`（2–64）。设置 `ECON_FORMATION_SAMPLE` 且规则含 `prep_head` 时，普通回合的 `experience.label_metrics` 与 `prep_inputs` 按候选对齐。每个合法候选在相同波次和同组种子上独立结算，返回六个均值 `[净损血, 计入漏怪数, 永久增层, 击杀数, 临时增层, 下回合位置增层]`。无效候选记为 null。永久增层自本次提交前计算至战斗结算。最后一列仅在启用 `next_prep` 时统计各分支的 `links[].delta[0]`，阵亡计零，排除无关来源。顶层 `next_prep` 仍只记录实际提交的方案。标签由训练脚本组合，线上预演评分不变。
+旧版经济策略网络、联机策略、推理服务和分析工具放在 `stronghold_rs` 的可选特性 `legacy-tools` 中。需要复现旧实验时运行 `cargo build --locked -p stronghold_rs --features legacy-tools --bin sh_env`。使用 Rust 接口直接加载经济权重、调用 `run_game` 或 `run_game_cap` 也需要启用该特性。

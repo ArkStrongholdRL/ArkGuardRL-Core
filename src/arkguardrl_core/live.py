@@ -93,7 +93,7 @@ class LiveEngine:
     def transaction(self, state, action, *, version, stats=None):
         """Project one buy, sell or free reward from a ScreenState. No input or network is invoked.
 
-        See docs/commander.md for the target, counters and the meaning of observe.
+        See docs/live.md for the target, counters and the meaning of observe.
         Only fields present in the returned patch may be used, even for a partial result.
         """
         return self._ask('transaction', dict(state=state, action=action, version=version, stats=stats or {}))
@@ -177,7 +177,7 @@ class LiveEngine:
 
 
 class LiveSession:
-    """A Rust-owned match on the existing LiveEngine. See docs/commander.md."""
+    """A Rust-owned match on the existing LiveEngine. See docs/live.md."""
 
     def __init__(self, engine, request):
         self._session = engine._live.session(json.dumps(request))

@@ -1,3 +1,9 @@
+# 按任务找文档
+
+- 训练、模拟对局：[docs/usage.md](docs/usage.md)，布阵见 [docs/placement.md](docs/placement.md)。
+- 接入实机：[docs/live.md](docs/live.md)。数据目录：[docs/data.md](docs/data.md)。
+- 改游戏规则、同步上游：[docs/upstream/architecture.md](docs/upstream/architecture.md)。
+
 # 仓库文档
 
 - 只在有长期维护价值时写文档。新增说明、设计笔记和操作指南统一放在 `docs/`，不要在源码或工具目录新增 README。
@@ -6,7 +12,7 @@
 
 # 上游同步
 
-- 从 [Node 规则入口](docs/architecture.md) 定位实现和测试。规则基线见 `crates/act3/data/reference.json`，AlphaArk 和 Cond 用于核对移植与模型接口。
+- 从 [Node 规则入口](docs/upstream/architecture.md) 定位实现和测试。规则基线见 `crates/act3/data/reference.json`，AlphaArk 和 Cond 用于核对移植与模型接口。
 
 # 对拍节奏
 
@@ -27,4 +33,3 @@
 - 只改当前任务指定的仓库和 PR。不为本任务读取、修改其他仓库，也不在其中建分支或工作区。缺少对方接口时停下来说明，不在本仓库补替代实现。
 - 只有用户明确写出的指令才改变方向，质疑和情绪不算。不确定时问一个问题，并继续做不依赖答案的部分。
 - 修复不得扩成重构。预计净增超过约 200 行或需要新抽象时，先说明再动手。行为修复与重构分开提交。
-- 未经用户要求不开子代理。多个代理不得同时改同一个未提交的工作区。

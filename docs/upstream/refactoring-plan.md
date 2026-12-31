@@ -23,9 +23,9 @@ P0 完成后，P1、P2、P3 可以并行。P1 完成后就可启动 P4，P3 完�
 
 | 来源 | 权威范围 | 迁移约束 |
 | --- | --- | --- |
-| [Stronghold Protocol r129](https://github.com/sganggs/Stronghold-Protocol/tree/318f1ce57811f1d79c4451b842e34dda46c9396d) | 游戏规则、事件顺序、对应版本的数据语义 | 直接追踪 Node。参考提交和 V3_1_2 数据树见 [reference.json](../crates/act3/data/reference.json) |
+| [Stronghold Protocol r129](https://github.com/sganggs/Stronghold-Protocol/tree/318f1ce57811f1d79c4451b842e34dda46c9396d) | 游戏规则、事件顺序、对应版本的数据语义 | 直接追踪 Node。参考提交和 V3_1_2 数据树见 [reference.json](../../crates/act3/data/reference.json) |
 | [AlphaArk v0.3.2](https://github.com/Archettto/alpha-ark/tree/7fe74d65d6de1d714be5e34b2bdf54d84c04758b) | Rust 移植及训练实现参考 | 可复用已有实现。同步 Node 不必等待 AlphaArk 发版 |
-| [AlphaArk Cond](https://github.com/jiyideshenke/alpha-ark-cond/tree/b2dc669abdbcca8a5cc58f16fdbeacd179997a1e) | 条件模型、特征与策略编号 | 冻结 [strategy_ids.json](../crates/act3/data/strategy_ids.json) 中已有编号、候选顺序、Token 布局和各维度 |
+| [AlphaArk Cond](https://github.com/jiyideshenke/alpha-ark-cond/tree/b2dc669abdbcca8a5cc58f16fdbeacd179997a1e) | 条件模型、特征与策略编号 | 冻结 [strategy_ids.json](../../crates/act3/data/strategy_ids.json) 中已有编号、候选顺序、Token 布局和各维度 |
 | Core | 状态生命周期、模拟、外部决策接口、实机校准 | 保留有证据的[特殊补丁](commander.md#特殊补丁)，逐项注明与参考服的差异及验证方法 |
 | ArkGuardRL 与 Harness | 外部策略、训练调度、实机读取和操作 | Core 提供可继续运行的引擎状态。调用方决定下一步动作或重读哪些字段 |
 | Static 与 ModelScope | 共用资源及模型权重 | 记录版本、来源和摘要。资源与权重独立发布，Core 仓库保存读取、准备和核验逻辑 |
@@ -98,7 +98,7 @@ waves/ 生成波次   +   battle/input 生成玩家输入
 ### 模型、布阵与实战
 
 - `econ/` 枚举候选并编码。实际买卖、升级、装备与合成都经玩家规则执行。历史经济网络受 `legacy-tools` 控制。
-- `placement/snapshot` 准备输入，`PlacementProvider` 接收内置、V2 或外部方案。直接采用及预演选出的方案均由 `placement/plan` 处理校验、移动和召唤。参见[布阵与回放](placement.md)。
+- `placement/snapshot` 准备输入，`PlacementProvider` 接收内置、V2 或外部方案。直接采用及预演选出的方案均由 `placement/plan` 处理校验、移动和召唤。参见[布阵与回放](../placement.md)。
 - `battle/preview` 只执行单场。`rehearsal` 管候选和预算。训练可以复用单场能力，正式运行路径应能脱离教师搜索和诊断工具。
 - Harness 观测经 `live/` 导入或覆盖 `Game`。未读字段保留，显式空按协议清空，已读字段覆盖预测。Session 保存继续执行所需的引擎状态，保留必要的身份提示，兼容补丁只用于输出。无法确认时沿用现有重读提示，避免额外账本、回滚链和历史交易推断。
 - `Act3Env` 的 reset、step、place、save、load、register_placement 和 `LiveEngine` 的 session、restore_session、transaction、inputs、layout、evaluate 等保持调用兼容。绑定负责转换、资源和错误表达，游戏行为归引擎。
@@ -141,7 +141,7 @@ waves/ 生成波次   +   battle/input 生成玩家输入
 
 给定一个 Node 提交，让维护者直接找到受影响的 Rust 入口、数据和上游测试，同时看到还没有映射的文件。
 
-1. 在 `docs/architecture.md` 维护一张可供人和工具共用的路径表。记录 Node 文件或目录、当前 Core 入口及复核点。根目录 `AGENTS.md` 只放入口链接。
+1. 在 `docs/upstream/architecture.md` 维护一张可供人和工具共用的路径表。记录 Node 文件或目录、当前 Core 入口及复核点。根目录 `AGENTS.md` 只放入口链接。
 2. 实现 `tools/audit_upstream.py`。从 `reference.json` 读取默认起点，接受本地 Node 检出目录、目标提交和可选 `--old`。只读本地提交树，不切分支、不拉取、不自动改写 Rust。
 3. 按最终差异列出规则、数据、上游测试和其他变更。精确路径优先，目录采用最长匹配。新增、删除、重命名和未映射路径均须可见。
 4. 为路径失效、重复映射、非法提交范围、空差异、临时增删和工作区未提交变更补测试。P2–P6 移动文件时同步更新这张表。
@@ -275,7 +275,7 @@ Harness 负责读取画面和执行操作。Core 维护一份引擎局面，用�
 
 ### 资源与验证节奏
 
-以 [prepare_data.py](../tools/prepare_data.py) 统一资源组装。核对版本清单、游戏数据、战斗定义、配装、小池及配套自选表、全池实机资源、首领规则、倍率表与权重摘要。将 CI 和开发环境的重复组装逻辑收回一个入口。详细命令见[数据准备与测试](commander.md)。
+以 [prepare_data.py](../../tools/prepare_data.py) 统一资源组装。核对版本清单、游戏数据、战斗定义、配装、小池及配套自选表、全池实机资源、首领规则、倍率表与权重摘要。将 CI 和开发环境的重复组装逻辑收回一个入口。详细命令见[数据准备与测试](commander.md)。
 
 | 验证 | 执行时机 | 验收证据 |
 | --- | --- | --- |
@@ -287,7 +287,7 @@ Harness 负责读取画面和执行操作。Core 维护一份引擎局面，用�
 | [整局回放](commander.md#两次构建的整局回归) | P7 主代理 | 记录基线并校验候选版的决策输入、动作、布阵、读档、逐回合详情与结局 |
 | 性能 | P0 定口径，P7 比较 | 同环境 release 构建、相同数据和模型，报告重复次数、中位数与波动。吞吐与延迟分别判断 |
 
-遵守 [AGENTS.md](../AGENTS.md)。一批计划内改动全部完成后，主代理统一跑一轮对拍。子代理、单项修复、阶段提交均不单独触发。基准建议跟踪 decisions/s、games/s、普通及首领单场耗时、V2 推理、固定候选及场数的预演耗时、Session 的 observe 和 issue 延迟、冷构建与增量构建耗时。性能百分比为评审建议，尚未设为 CI 门槛。
+遵守 [AGENTS.md](../../AGENTS.md)。一批计划内改动全部完成后，主代理统一跑一轮对拍。子代理、单项修复、阶段提交均不单独触发。基准建议跟踪 decisions/s、games/s、普通及首领单场耗时、V2 推理、固定候选及场数的预演耗时、Session 的 observe 和 issue 延迟、冷构建与增量构建耗时。性能百分比为评审建议，尚未设为 CI 门槛。
 
 ### 用 r130 做维护性验收
 
