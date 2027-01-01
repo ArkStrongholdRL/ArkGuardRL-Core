@@ -2,6 +2,7 @@
 use super::hooks::{Ctx, Owner};
 use super::unit::*;
 use super::{Battle, COLS};
+use crate::jsmath::fixed_num;
 use serde_json::{json, Map, Value};
 
 #[derive(Default, Clone)]
@@ -128,6 +129,8 @@ impl Battle {
     }
     /// _remove(unit, reason, killer, permanent, dying)
     pub fn remove_unit(&mut self, unit: UId, reason: &str, killer: Option<UId>, permanent: bool, dying: bool) {
+        // read while the enemy still stands on its route
+        let dist = if self.fight_log.is_some() && reason == "killed" && self.units[unit].side == Side::Enemy { self.exit_distance(unit) } else { None };
         self.cut_attack_stand(unit);
         let time = self.time;
         { let un = &mut self.units[unit]; un.alive = false; un.remove_reason = Some(reason.into()); un.deployed = false; un.death_at = time; un.removing = true; }
@@ -137,6 +140,7 @@ impl Battle {
         }
         self.units[unit].removing = false;
         if self.units[unit].side == Side::Ally {
+            if reason == "killed" { if let Some(log) = self.fight_log.as_mut() { log.first_death.entry(unit).or_insert(time); } }
             self.release_blocked(unit);
             let k = (self.units[unit].tile_r * COLS + self.units[unit].tile_c) as usize;
             if self.occ[k] == Some(unit) { self.occ[k] = None; }
@@ -161,6 +165,11 @@ impl Battle {
                 let counted = self.units[unit].counted; let in_total = self.units[unit].in_total;
                 if counted { self.killed += 1.0; if let Some(pp) = self.pp(oid.as_deref()) { pp.killed += 1.0; } }
                 if in_total { self.killed_in_total += 1.0; if let Some(pp) = self.pp(oid.as_deref()) { pp.killed_in_total += 1.0; } }
+                if self.fight_log.is_some() {
+                    let credited = counted && self.player_index(oid.as_deref()).is_some();
+                    let row = json!({ "id": self.units[unit].def_id, "counted": credited, "t": fixed_num(time, 3), "dist": dist.map(|d| fixed_num(d, 3)) });
+                    self.fight_log.as_mut().unwrap().kills.push(row);
+                }
                 if let Some(k) = killer { self.units[k].ustats.kills += 1.0; }
                 let coins = self.units[unit].bounty.get("coins").and_then(|x| x.as_f64()).unwrap_or(0.0);
                 if coins > 0.0 { let payee = self.bounty_payee(unit, killer); self.add_coins(payee.as_deref(), coins); }
@@ -210,10 +219,21 @@ impl Battle {
         self.remove_unit(e, "leak", None, false, false);
         if self.has_hook("enemyLeak") { let mut c = Ctx { enemy: Some(e), ..Default::default() }; self.emit("enemyLeak", &mut c); }
     }
+    /// What is left of the route to the exit; None for an enemy whose route has none
+    fn exit_distance(&mut self, e: UId) -> Option<f64> {
+        if !self.units[e].route.legs.iter().any(|l| l.fin) { return None; }
+        Some(self.remaining_distance(e)).filter(|d| d.is_finite())
+    }
     pub fn record_leak(&mut self, e: UId, timeout: bool) {
         let owner = if timeout { self.units[e].owner_id.clone() } else { self.owner_for_tile(Some((crate::jsmath::round(self.units[e].y), crate::jsmath::round(self.units[e].x)))).or(self.units[e].owner_id.clone()) };
         let pi = self.player_index(owner.as_deref()).or_else(|| self.player_index(self.units[e].owner_id.as_deref()));
         let (counted, is_boss, in_total) = (self.units[e].counted, self.units[e].is_boss, self.units[e].in_total);
+        if self.fight_log.is_some() {
+            let un = &self.units[e];
+            let row = json!({ "id": un.def_id, "counted": pi.is_some() && (counted || is_boss), "t": fixed_num(self.time, 3), "hp": fixed_num(un.hp_share(), 4),
+                "timeout": timeout, "pos": [fixed_num(un.y, 3), fixed_num(un.x, 3)] });
+            self.fight_log.as_mut().unwrap().leaks.push(row);
+        }
         if let Some(pi) = pi {
             let un = &self.units[e];
             let mut entry = Map::new();
@@ -293,4 +313,33 @@ fn infection_only_resets_on_successful_redeployment() {
     assert!(!b.units[u].has_buff("terrain:infection"));
     assert!(b.move_redeploy(u, 11, 6, false));
     assert!(b.units[u].has_buff("terrain:infection"));
+}
+
+#[test]
+fn fight_log_reads_enemies_before_they_go_and_marks_uncounted_ones() {
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m04","round":1,"timeLimit":90,
+        "players":[{"playerId":"test","coords":"field","bonds":{},"units":[]}],
+        "routes":[{"motion":"WALK","start":[9,10],"end":[9,2]}],
+        "spawns":(0..4).map(|_| json!({"enemyKey":"enemy_1007_slime","time":0,"routeIndex":0,"ownerPlayerId":"test"})).collect::<Vec<_>>()});
+    let run = |logged: bool| {
+        let mut b = Battle::new(crate::sim::defs::test_data(), &spec, 1, "test");
+        if logged { b.fight_log = Some(Default::default()); }
+        for _ in 0..30 { b.step(); }
+        let e = b.enemies.clone();
+        assert_eq!(e.len(), 4);
+        let left = b.remaining_distance(e[0]);
+        b.units[e[1]].hp *= 0.25;
+        for &u in &[e[2], e[3]] { b.units[u].counted = false; }
+        b.kill(e[0], None); b.leak(e[1]); b.kill(e[2], None); b.leak(e[3]);
+        (b.fight_log.take(), left, b.per_player[0].killed, b.per_player[0].leaked.clone(), b.digest())
+    };
+    let (log, left, killed, leaked, digest) = run(true);
+    let log = log.unwrap();
+    assert!(left > 1.0);
+    assert_eq!(log.kills[0]["dist"], json!(fixed_num(left, 3)));
+    assert_eq!((&log.leaks[0]["hp"], &log.leaks[1]["hp"]), (&json!(0.25), &json!(1.0)));
+    for rows in [&log.kills, &log.leaks] { assert_eq!((&rows[0]["counted"], &rows[1]["counted"]), (&json!(true), &json!(false))); }
+    let plain = run(false);
+    assert!(plain.0.is_none());
+    assert_eq!((killed, leaked, digest), (plain.2, plain.3, plain.4));
 }

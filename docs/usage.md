@@ -98,6 +98,19 @@ obs, result = env.reset(1, core="ursusShip", start={
 
 列定义见 [`tokens.rs`](../crates/act3/src/econ/tokens.rs) 和 [`cands.rs`](../crates/act3/src/econ/cands.rs)。
 
+## 战斗明细
+
+`Act3Env(data, battle_stats=True)` 或 `load(data, battle_stats=True)` 让每回合的 `rounds[].fight` 多一个 `stats`，供训练使用。默认关闭。开关在进程内首次加载时确定，不影响战斗结果。预演中的战斗不记录。
+
+| 字段 | 内容 |
+| --- | --- |
+| `units` | 每个己方单位的 `uid`、`id`、输出 `dmg`、击杀 `kills`、治疗 `heal`、承伤 `taken`、攻击次数 `attacks`，结束时是否存活 `alive`、剩余血量比例 `hp`，首次被击倒的时间 `first_death`（没有则为 `null`）。战斗中召出的单位没有 `uid` |
+| `layers`、`temp_layers` | 本场各盟约增加的永久层数、临时层数 |
+| `leaks` | 漏掉的敌人：`id`、剩余血量比例 `hp`、时间 `t`、是否因超时计入 `timeout`、位置 `pos` |
+| `kills` | 被击杀的敌人：`id`、时间 `t`、死亡时沿路线离出口的距离 `dist`（路线没有出口则为 `null`） |
+
+时间为战斗内的秒数。`pos` 是 `[行, 列]`，超时计入的敌人为当时所在位置，其余为出口。首领战场的行号比棋盘小 7。`counted` 为假的敌人不计入 `fight.leaked` 或 `fight.killed`，例如召唤出的小怪。
+
 ## 旧版本
 
 旧的 0.3.3 绝境模式运行时在提交 [`6746e7c`](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/tree/6746e7c) 及之前。

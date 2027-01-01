@@ -306,6 +306,11 @@ impl Unit {
         if self.dirty { self.recalc(); }
         self.stats.as_ref().unwrap()
     }
+    /// The share of HP left by the last computed stats: unlike `s`, it never recomputes, so a log can read it mid-fight
+    pub fn hp_share(&self) -> f64 {
+        let max = self.stats.as_ref().map_or(self.base.max_hp, |s| s.max_hp);
+        if self.alive { (self.hp / max).clamp(0.0, 1.0) } else { 0.0 }
+    }
     pub fn recalc(&mut self) {
         let prev_max = self.stats.as_ref().map(|s| s.max_hp).unwrap_or(self.base.max_hp);
         let ag = aggregate_mods(&self.buffs);

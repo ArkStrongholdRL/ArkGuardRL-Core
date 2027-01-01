@@ -6,11 +6,14 @@ use serde_json::{json, Value};
 
 /// the live normal field of the round (ECON_REAL): _ccField → _runOnServer (HeadlessJob: stepped to its end, at most
 /// HARD_CAP_SECONDS) → _finishCombat (reconcileCommandChests). Returns the player's perPlayer result.
-pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
+pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value { run_normal_logged(g, sim).0 }
+/// The same field with its `stats` when they are on
+pub fn run_normal_logged(g: &mut Game, sim: &SimCtx) -> (Value, Option<Value>) {
     let wave = normal_wave(g.d, &g.setup, g.round);
     let spec = live_normal_opts(g, &sim.seat, &wave);
     let seed = spec["seed"].as_u64().unwrap() as u32;
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
+    if super::stats_on() { b.fight_log = Some(Default::default()); }
     // layercap's live collection (sh_env layercap): the round's own field with a log (the log moves nothing)
     #[cfg(feature = "legacy-tools")]
     let lc = crate::layercap::live_attach(&mut b);
@@ -31,5 +34,6 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
     #[cfg(feature = "legacy-tools")]
     if let Some(l) = lc { crate::layercap::live_fight(&mut b, &l, t, g, "normal", &pp, &json!({ "leaked": pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0), "killed": pp.get("killed") })); }
     reconcile_command_chests(g, &pp);
-    pp
+    let stats = super::stats(&mut b, &pp);
+    (pp, stats)
 }

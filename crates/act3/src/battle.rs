@@ -8,7 +8,7 @@ mod tests;
 pub use input::{battle_input, content_info, SeatTables};
 mod normal;
 mod boss;
-pub use normal::run_normal_live;
+pub use normal::{run_normal_live, run_normal_logged};
 pub use boss::{run_final, run_final_observed, FinalObserver, FinalOut};
 #[cfg(feature = "legacy-tools")]
 pub(crate) use boss::run_final_profile;
@@ -25,6 +25,25 @@ impl SimCtx {
         if sp != ep { panic!("{}: exported at 潜能 {}, ECON_POTENTIAL gives {} — run tools/gen_simdata.mjs with --potential {} (and the same --diy)", path, sp, ep, ep); }
         let seat = SeatTables::from_simdata(&data.raw); SimCtx { data, seat }
     }
+}
+
+/// SH_BATTLE_STATS=1 (act3.load battle_stats): a round's own fight also returns `stats`. Rehearsals never do.
+fn stats_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var("SH_BATTLE_STATS").is_ok_and(|v| v == "1"))
+}
+/// The recorded fight and the seat's units as it ended, None when it kept no log. Fields: docs/usage.md.
+fn stats(b: &mut crate::sim::Battle, pp: &serde_json::Value) -> Option<serde_json::Value> {
+    use crate::jsmath::{fixed_num, round};
+    use serde_json::json;
+    let log = b.fight_log.take()?;
+    let units: Vec<_> = b.players[0].units.iter().map(|&u| {
+        let (x, n) = (&b.units[u], &b.units[u].ustats);
+        json!({ "uid": x.uid, "id": x.def_id, "dmg": round(n.dmg), "kills": n.kills, "heal": round(n.heal), "taken": round(n.taken), "attacks": n.attacks,
+            "alive": x.alive, "hp": fixed_num(x.hp_share(), 4), "first_death": log.first_death.get(&u).map(|t| fixed_num(*t, 3)) })
+    }).collect();
+    let gains = |k: &str| pp.get(k).cloned().unwrap_or_else(|| json!({}));
+    Some(json!({ "units": units, "layers": gains("layerGains"), "temp_layers": gains("tempLayerGains"), "leaks": log.leaks, "kills": log.kills }))
 }
 
 /// The leader rules one seat of this match plays by: its share of the pool and the countdown. Simdata carries those of one mode,

@@ -96,6 +96,9 @@ pub struct Pending {
 
 pub struct BattleFlags { pub layer_gains_enabled: bool, pub dp_init: f64, pub dp_per_sec: f64, pub dp_max: f64, pub start_op_cooldown: f64, pub raw: Value }
 
+/// What a live fight records for training (crate::battle stats_on). Nothing in the fight reads it.
+#[derive(Default)]
+pub struct FightLog { pub leaks: Vec<Value>, pub kills: Vec<Value>, pub first_death: std::collections::HashMap<UId, f64> }
 pub struct Battle {
     /// leader-pool damage per credited unit (SH_FASTBOSS triage, 2026-12-11; read-only): (unit, dealt, hits, last time,
     /// hits at that time, most hits at one time)
@@ -152,6 +155,7 @@ pub struct Battle {
     /// hooks.js _errKeys: the error keys seen (errors keeps the first 100 distinct ones; error_count counts all)
     err_keys: std::collections::HashSet<String>,
     pub result: Option<Value>,
+    pub fight_log: Option<Box<FightLog>>,
     pub players: Vec<Player>,
     pub per_player: Vec<PerPlayer>,
     pub pending: Vec<Pending>,
@@ -228,7 +232,7 @@ impl Battle {
             units: vec![], enemies: vec![], ally_units: vec![], hooks: Default::default(), emit_depth: 0, to_release: vec![], path_tiles: None, path_routes_used: Default::default(), sched: vec![],
             evq_len: 0, occ: vec![None; (ROWS * COLS) as usize], id_seq: 0, attack_seq: 0, deploy_seq: 0, spawn_seq: 0, buff_seq: 0,
             hook_seq: 0, sched_seq: 0, enemies_dirty: false, killed: 0.0, total: 0.0, leaked_count: 0.0, killed_in_total: 0.0, leaked_in_total: 0.0,
-            error_count: 0, errors: vec![], err_keys: Default::default(), result: None, players: vec![], per_player: vec![], pending: vec![], content_mode: "full".into(),
+            error_count: 0, errors: vec![], err_keys: Default::default(), result: None, fight_log: None, players: vec![], per_player: vec![], pending: vec![], content_mode: "full".into(),
             stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, ally_targets: vec![],
             #[cfg(feature = "legacy-tools")]
             lc_on: false,

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 from arkguardrl_core.act3 import Act3Env
@@ -12,6 +13,22 @@ def load_tests(loader, tests, pattern):
     from tests import restart_suite
     tests.addTests(loader.loadTestsFromModule(restart_suite))
     return tests
+
+
+def fight_matches(env):
+    """Recorded layouts: a timeout, clean and leaking rounds in the first match, Final Assault in the second."""
+    ids = ["4_03", "5_03", "3_03", "4_10", "4_05", "4_22", "5_16", "4_07"]
+    matches = []
+    for number in (5, 14):
+        obs, done = env.reset(1, placement="external", start=dict(
+            mid=True, round=number, level=6, lp=30, diy=[], disabled=[], layers=dict(yanShip=300),
+            pieces=[dict(id=f"chess_char_{i}_a", golden=True, at="field") for i in ids]))
+        while obs is not None:
+            request = obs.get("placement")
+            obs, done = env.place(request["current"], request["request_id"]) if request else env.step(0)
+        done["result"].pop("pickMs", None)  # Wall-clock time varies across runs.
+        matches.append(done)
+    return matches
 
 
 @unittest.skipUnless(os.environ.get("ACT3_TEST_DATA"), "set ACT3_TEST_DATA to the Act3 data directory")
@@ -126,6 +143,36 @@ class PlacementTest(unittest.TestCase):
             return done["placements"]
 
         self.assertEqual(run(None), run("v2"))
+
+    def test_battle_stats_only_add_a_record(self):
+        data = os.environ["ACT3_TEST_DATA"]
+        off = fight_matches(Act3Env(data))
+        with self.assertRaisesRegex(RuntimeError, "other load options"):
+            Act3Env(data, battle_stats=True)
+        # The switch holds for a whole process.
+        code = ("import json, sys; from arkguardrl_core.act3 import Act3Env; from tests.test_placement import fight_matches; "
+                "print(json.dumps(fight_matches(Act3Env(sys.argv[1], battle_stats=True))))")
+        on = json.loads(subprocess.run([sys.executable, "-c", code, data], cwd=Path(__file__).parents[1],
+                                       check=True, capture_output=True, text=True).stdout)
+        seen, uncounted = set(), 0
+        for fight in (r["fight"] for match in on for r in match["rounds"]):
+            stats = fight.pop("stats")
+            leaks, kills = stats["leaks"], stats["kills"]
+            self.assertTrue(stats["units"] and kills)
+            self.assertTrue(all(0 <= x["hp"] <= 1 for x in leaks + stats["units"]))
+            self.assertTrue(all(x["dist"] is None or x["dist"] >= 0 for x in kills))
+            uncounted += sum(not x["counted"] for x in kills)
+            if "win" in fight:
+                seen.add("leader")
+                continue
+            self.assertEqual([x["id"] for x in leaks if x["counted"]], [x[0] for x in fight["leaked"]])
+            self.assertEqual(sum(x["counted"] for x in kills), fight["killed"])
+            if fight["deaths"]:  # Counts operators only, so a fallen summon alone leaves it at zero.
+                self.assertTrue(any(x["first_death"] is not None for x in stats["units"]))
+            seen.add("timeout" if any(x["timeout"] for x in leaks) else "leak" if leaks else "clean")
+        self.assertEqual(seen, {"timeout", "leak", "clean", "leader"})
+        self.assertGreater(uncounted, 0)
+        self.assertEqual(on, off)
 
     def test_rehearsal_replays_and_repeats(self):
         path = self.v2_path()
