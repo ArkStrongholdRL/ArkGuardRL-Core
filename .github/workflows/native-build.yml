@@ -48,7 +48,7 @@ jobs:
       - run: python -m pip install dist/*.whl
       - name: Import the extension
         run: cd / && python -c "from arkguardrl_core import _act3; print(len(_act3.BANDS), 'commanders')"
-      # The Python tests run on the public V3_1_2 data and the published V3 weights, both pinned.
+      # The Python tests run on the public V3_1_2 data and the published V3.1 weights, both pinned.
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
         with:
@@ -61,15 +61,15 @@ jobs:
       - uses: actions/cache@v4
         if: github.event_name == 'pull_request'
         with:
-          path: formation-v3.genrs
-          key: formation-v3-5be2a38e5ebd2292
+          path: formation-v3.1.genrs
+          key: formation-v3.1-01418f45c7c47ea3
       - name: Assemble the test data
         if: github.event_name == 'pull_request'
         run: |
-          url=https://modelscope.cn/models/HarcoChen/ark-field/resolve/d331c965cda172627dac0396209c4c3c4def14b2/placement/v3_1_2/formation-v3.genrs
-          test -f formation-v3.genrs || curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o formation-v3.genrs "$url"
+          url=https://modelscope.cn/models/HarcoChen/ark-field/resolve/33ea9095ce94bc60ee7450226f73dc07d3b1fdac/placement/v3_1_2/formation-v3.1.genrs
+          test -f formation-v3.1.genrs || curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o formation-v3.1.genrs "$url"
           python -m unittest -v tests/test_prepare_data.py tests/test_audit_upstream.py
-          python tools/prepare_data.py bundle --static static --model formation-v3.genrs
+          python tools/prepare_data.py bundle --static static --model formation-v3.1.genrs
       - name: Test boss summons and positional layouts against the Static bundle
         if: github.event_name == 'pull_request'
         env:
@@ -93,7 +93,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           ACT3_LIVE_DATA: ${{ github.workspace }}/static
-          ACT3_FORMATION: ${{ github.workspace }}/formation-v3.genrs
+          ACT3_FORMATION: ${{ github.workspace }}/formation-v3.1.genrs
         run: python -m unittest -v tests/test_live_session.py
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
