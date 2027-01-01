@@ -11,7 +11,7 @@ use stronghold_rs::game::Plan;
 #[cfg(feature = "native-placement")]
 use stronghold_rs::gen::{GenRs, ScorerRs};
 #[cfg(feature = "native-placement")]
-use stronghold_rs::placement::generator::GenCfg;
+use stronghold_rs::placement::{generator::GenCfg, model::{live_answer, place_snapshot, PlacementModel}};
 use stronghold_rs::placement::generator::{self, Generator};
 use stronghold_rs::placement::plan::plan_out;
 use stronghold_rs::placement::{recorded_plans, PlacementProvider, Proposal, Request};
@@ -22,7 +22,7 @@ use stronghold_rs::rehearsal::Budget;
 #[cfg(feature = "native-placement")]
 #[pyclass(frozen)]
 pub(super) struct Act3Formation {
-    model: GenRs,
+    model: Box<dyn PlacementModel>,
 }
 
 #[cfg(feature = "native-placement")]
@@ -31,20 +31,20 @@ impl Act3Formation {
     #[new]
     fn new(py: Python<'_>, path: &str) -> PyResult<Self> {
         let model = py.detach(|| GenRs::load(path)).map_err(bad)?;
-        if !model.is_formation() {
+        if !model.direct() {
             return Err(bad("expected a direct formation bundle"));
         }
-        Ok(Self { model })
+        Ok(Self { model: Box::new(model) })
     }
 
     #[getter]
-    fn version(&self) -> &str { &self.model.version }
+    fn version(&self) -> &str { self.model.version() }
 
     /// Takes one public preparation snapshot as JSON and returns a deployment as JSON.
     fn place(&self, py: Python<'_>, snapshot: &str) -> PyResult<String> {
         py.detach(|| -> Result<String, String> {
             let mut state = serde_json::from_str(snapshot).map_err(|e| e.to_string())?;
-            self.model.place_snapshot(&mut state).map(|decision| decision.to_string())
+            place_snapshot(self.model.as_ref(), &mut state, None).map(|decision| decision.to_string())
         }).map_err(bad)
     }
 }
@@ -56,20 +56,14 @@ impl Act3Formation {
         self.respond_with_prep(state, None)
     }
     pub(super) fn respond_with_prep(&self, state: &Value, prep: Option<&stronghold_rs::placement::Prep>) -> Result<Value, String> {
-        let want = stronghold_rs::version::version();
-        if self.model.version != want {
-            return Err(format!("formation weights are for {}, this engine runs {want}", self.model.version));
-        }
-        let mut r = self.model.respond_with_prep(&json!({ "state": state, "mode": "b", "alternatives": true }), prep)?;
-        Ok(json!({ "plan": r["plan"].take(), "changed": r["changed"], "fallback": r["fallback"].take(),
-                   "source": r["src"].take(), "alternatives": r["alternatives"].take(), "whole": self.model.has_summon() }))
+        live_answer(self.model.as_ref(), state, prep)
     }
 }
 
 #[cfg(feature = "native-placement")]
 pub(super) struct Models {
-    leader: Arc<GenRs>,
-    normal: Arc<GenRs>,
+    leader: Arc<dyn PlacementModel>,
+    normal: Arc<dyn PlacementModel>,
     scorer: Option<Arc<ScorerRs>>,
     rehearsal: Option<Budget>,
 }
@@ -84,14 +78,14 @@ impl Models {
         scorer: Option<&str>,
         rehearsal: Option<Budget>,
     ) -> Result<Self, String> {
-        let generator = |path: &str| {
+        let generator = |path: &str| -> Result<Arc<dyn PlacementModel>, String> {
             registered.values().flat_map(|m| [&m.leader, &m.normal])
-                .find(|m| m.path == path).cloned()
-                .map_or_else(|| GenRs::load_current(path).map(Arc::new), Ok)
+                .find(|m| m.path() == path).cloned()
+                .map_or_else(|| Ok(Arc::new(GenRs::load_current(path)?) as _), Ok)
         };
         let leader = generator(leader)?;
         let normal = match normal {
-            Some(path) if path != leader.path => generator(path)?,
+            Some(path) if path != leader.path() => generator(path)?,
             _ => Arc::clone(&leader),
         };
         let scorer = scorer.map(|path| {
@@ -101,6 +95,8 @@ impl Models {
         }).transpose()?;
         Ok(Self { leader, normal, scorer, rehearsal })
     }
+
+    fn of(&self, boss: bool) -> &dyn PlacementModel { if boss { self.leader.as_ref() } else { self.normal.as_ref() } }
 }
 
 #[derive(Clone)]
@@ -132,9 +128,7 @@ impl PlacementProvider for Driver<'_> {
     fn direct_only(&self, boss: bool) -> bool {
         match &self.job.policy {
             #[cfg(feature = "native-placement")]
-            Policy::Native(models) => {
-                if boss { models.leader.is_formation() } else { models.normal.is_formation() }
-            }
+            Policy::Native(models) => models.of(boss).direct(),
             Policy::Legacy(cfg) => cfg.gen.as_ref().is_some_and(|gc| gc.all || boss)
                 && generator::direct_formation(boss),
             _ => false,
@@ -166,15 +160,17 @@ impl PlacementProvider for Driver<'_> {
             },
             #[cfg(feature = "native-placement")]
             Policy::Native(models) => {
-                let cfg = GenCfg { all: true, mode: Some("b".into()), ports: vec![], k: None };
-                let (model, scorer) = if request.boss {
-                    (models.leader.as_ref(), None)
-                } else {
-                    (models.normal.as_ref(), models.scorer.as_deref())
-                };
-                let mut generator = Generator::native(&cfg, model, scorer);
-                generator.alternatives = models.rehearsal.is_some();
-                generator.propose(request)
+                let model = models.of(request.boss);
+                let ranked = models.rehearsal.is_some();
+                if let (false, Some(scorer), Some(sampler)) = (request.boss, models.scorer.as_deref(), model.sampler()) {
+                    let cfg = GenCfg { all: true, mode: Some("b".into()), ports: vec![], k: None };
+                    let mut generator = Generator::native(&cfg, sampler, Some(scorer));
+                    generator.alternatives = ranked;
+                    return generator.propose(request);
+                }
+                let mut state = request.state;
+                if model.summons() { state["summons"] = request.summons; }
+                model.propose(state, ranked, Some(request.prep))
             }
             Policy::Recorded(plans) => {
                 let plan = plans.get(&request.round)
@@ -198,9 +194,8 @@ impl PlacementProvider for Driver<'_> {
                         Ok(Cmd::Layout(plan)) => return Ok(Proposal::new(plan, "external")),
                         #[cfg(feature = "native-placement")]
                         Ok(Cmd::Propose(models, reply)) => {
-                            let model = if request.boss { &models.leader } else { &models.normal };
                             let mut input = json!({"state":request.state, "summons":request.summons, "alternatives":true});
-                            let output = model.place_with_prep(&mut input, Some(request.prep));
+                            let output = place_snapshot(models.of(request.boss), &mut input, Some(request.prep));
                             let _ = reply.send(output.map(|v| v.to_string()));
                         }
                         Ok(Cmd::Save(reply)) => self.save_to(reply),

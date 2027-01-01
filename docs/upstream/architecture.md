@@ -80,7 +80,7 @@ python3 tools/audit_upstream.py "$SP_REPO" origin/dev
 ## 谁负责什么
 
 - `Game` 持有局面，`env/round.rs` 推进训练对局，`live/session/observe.rs` 按画面覆盖已读字段，`slots.rs` 对齐位置和 UID，`checkpoint.rs` 处理引擎存档。单笔交易和 Session 都调用 `live/transaction.rs` 的 `run`。动作分发见 `live/transaction/action.rs`，返回的补丁来自 `live/transaction/receipt.rs`。
-- [布阵](../placement.md)的输入看 `placement/snapshot.rs`，生成器看 `placement/generator.rs`，校验、移动和召唤看 `placement/plan.rs`。原生模型见 `gen/native.rs`，解码与评分分别看 `gen/native/decode.rs` 和 `gen/native/scoring.rs`。`crates/act3-python/src/` 中的 `placement.rs` 处理原生布阵，`live.rs` 处理实机和会话，`pool.rs` 处理训练环境。
+- [布阵](../placement.md)的输入看 `placement/snapshot.rs`，模型统一接口看 `placement/model.rs`，生成器看 `placement/generator.rs`，校验、移动和召唤看 `placement/plan.rs`。原生模型见 `gen/native.rs`，解码与评分分别看 `gen/native/decode.rs` 和 `gen/native/scoring.rs`。`crates/act3-python/src/` 中的 `placement.rs` 处理原生布阵，`live.rs` 处理实机和会话，`pool.rs` 处理训练环境。
 - `battle/input.rs` 生成玩家数据，`battle/spec.rs` 组装战场，`sim/` 逐步模拟。正式对局经 `battle.rs` 执行，由 `game/settlement.rs` 写回。波次替换由 `waves/template.rs` 统一解析，`waves/field.rs` 补充战斗字段。
 - `rehearsal.rs` 在候选副本上派发 `PrepEnd`，调用 `battle/preview.rs` 逐场模拟，再按结果评分。候选无需清商店、清余额或推进准备轮数。`teach.rs` 负责训练搜索与标签，并保留旧导出。修改规则时直接查定义模块。
 - AlphaArk 提供 Rust 移植参考。改条件模型输入时核对 Cond 的 `econ/tokens.rs` 和 [固定策略编号](../../crates/act3/data/strategy_ids.json)。同步 Node 时核对 `realfix.rs` 中的[实机校准](commander.md#特殊补丁)开关和 `realfix/timing.rs` 的首领时钟、步长与移速，记录与参考服有意不同的行为。

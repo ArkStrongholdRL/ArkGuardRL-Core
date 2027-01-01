@@ -1,6 +1,7 @@
 //! The optional second placement decision, after built-in layout, links and temp resolution.
 //! A provider sees a snapshot and a separate sampling seed. Only the engine can change the board.
 pub mod generator;
+pub mod model;
 pub mod plan;
 pub mod snapshot;
 pub(crate) mod positional;
