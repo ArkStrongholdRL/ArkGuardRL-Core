@@ -7,7 +7,7 @@
 //!   units  ≤ TM_UNITS operators, board first (board order) then the 整备区 (hand order), each TM_UI ints: the chess vocab id
 //!          (tabs.vocab.chess_idx, as the net's chess ids), up to three equipped items (item vocab ids, 0 none), on the board
 //!          (1 / 0); unused rows all 0 (chess 0 = no unit)
-//!   floats TM_F: per bond of cands::BONDS its layers (min(3, layers / 100), as the bond token) and active (1 / 0) → 52, then
+//!   floats TM_F: per bond of cands::BONDS its layers (min(9.99, layers / 100), as the bond token) and active (1 / 0) → 52, then
 //!          LP / 40, alive, shop level / 6, deploy count / 10 (56–59), then the band one-hot over TM_BANDS (60–63; the slots
 //!          past the ported bands stay 0). An eliminated teammate: alive 0, no units.
 //! The net (attn.rs / attn/model.py, the 'team' tensors): per teammate u = mean over its units of (E[chess] + Σ E[items] +
@@ -62,7 +62,7 @@ pub fn snap(g: &Game, tabs: &Tabs) -> SeatSnap {
     for (i, bn) in BONDS.iter().enumerate() {
         if let Some(s) = d.bid(bn).and_then(|b| g.bonds[b as usize]) {
             let l = if s.layers.is_finite() { s.layers } else { 0.0 };
-            f[2 * i] = crate::jsmath::min(3.0, l / 100.0) as f32;
+            f[2 * i] = crate::jsmath::min(super::tokens::LAYER_CAP, l / 100.0) as f32;
             f[2 * i + 1] = if s.active { 1.0 } else { 0.0 };
         }
     }
@@ -105,4 +105,18 @@ pub fn held_copies(g: &Game) -> Vec<i64> {
     let mut h = vec![0i64; d.chess.len()];
     for u in g.all_chess() { if let Some(p) = g.piece(u) { h[d.base_chess(p.id) as usize] += p.pool_copies; } }
     h
+}
+
+#[cfg(test)]
+#[test]
+fn teammate_layers_reach_999() {
+    let d = crate::data::Data::load(&crate::data::version_dir(), "mode_single_20");
+    let tabs = Tabs::load(&d);
+    let mut g = Game::new(&d, 1);
+    let bond = d.bid(BONDS[0]).unwrap();
+    for (layers, want) in [(299.0, 2.99f32), (300.0, 3.0), (301.0, 3.01), (999.0, 9.99)] {
+        g.set_layers(bond, layers);
+        g.recompute();
+        assert_eq!(snap(&g, &tabs).f[0], want);
+    }
 }

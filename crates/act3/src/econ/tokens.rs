@@ -39,6 +39,9 @@ use crate::game::*;
 
 pub const TI: usize = 17;
 pub const TF: usize = 32;
+/// A bond token's float column with its layers / 100, and that column's cap: the game stops at 999 layers.
+pub const BOND_LAYERS: usize = 3;
+pub const LAYER_CAP: f64 = 9.99;
 pub const TY_GLOBAL: i16 = 0;
 pub const TY_UNIT: i16 = 1;
 pub const TY_SHOP: i16 = 2;
@@ -442,7 +445,7 @@ impl<'d> Game<'d> {
             let (count, active, tier, layers) = s.map(|s| (s.count, s.active, s.tier as f64, s.layers)).unwrap_or((0.0, false, 0.0, 0.0));
             let th: Vec<f64> = bid.map(|b| d.bond(b).thresholds.clone()).unwrap_or_default();
             let next = th.iter().copied().find(|&x| count < x);
-            let fv = [count / 6.0, if active { 1.0 } else { 0.0 }, tier / 2.0, crate::jsmath::min(3.0, z(layers) / 100.0),
+            let fv = [count / 6.0, if active { 1.0 } else { 0.0 }, tier / 2.0, crate::jsmath::min(LAYER_CAP, z(layers) / 100.0),
                 if bid.map(|b| off.contains(&b)).unwrap_or(false) { 1.0 } else { 0.0 }, if tot[i] != 0.0 { live[i] / tot[i] } else { 0.0 },
                 th.first().copied().unwrap_or(0.0) / 6.0, next.map(|x| (x - count) / 6.0).unwrap_or(0.0), if next.is_none() && !th.is_empty() { 1.0 } else { 0.0 },
                 if s.is_none() { 1.0 } else { 0.0 }, 1.0];
