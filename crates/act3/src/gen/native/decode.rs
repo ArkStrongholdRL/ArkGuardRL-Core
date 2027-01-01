@@ -190,7 +190,7 @@ impl GenRs {
         let legal = |p: usize, j: usize, dd: usize| -> bool {
             let (pc, tc) = (c.fpcls[p], f.tcls[j]);
             let comp = (pc == 1 && tc > 0) || (pc == 0 && tc == 1) || (pc == 2 && tc == 2);
-            comp && free[j] && remaining[p] && rmask[p].as_ref().map(|m| m[j]).unwrap_or(true) && f.xm.as_ref().map(|x| x[(p * nt + j) * 4 + dd]).unwrap_or(true)
+            comp && !(f.plat[j] && f.sm_on && f.late[p]) && free[j] && remaining[p] && rmask[p].as_ref().map(|m| m[j]).unwrap_or(true) && f.xm.as_ref().map(|x| x[(p * nt + j) * 4 + dd]).unwrap_or(true)
         };
         let has: Vec<bool> = (0..pn).map(|p| remaining[p] && (0..nt).any(|j| (0..4).any(|dd| legal(p, j, dd)))).collect();
         let late = |p: usize| f.sm_on && f.late[p];
@@ -400,9 +400,16 @@ impl GenRs {
             if !so.sel.iter().any(|x| *x) { break; }
             let (i, td) = if greedy {
                 let (mut best, mut bi, mut bt) = (f32::NEG_INFINITY, 0usize, 0u32);
+                let stay = (f.tiles.len() * 4) as u32;
                 for p in 0..pn {
                     if !so.sel[p] { continue; }
-                    for &(td, l) in &so.rows[p] { let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; } }
+                    // A summon's gate alone decides field or stay, then its best tile (AlphaArk v0.4.0). Weighed together, one
+                    // tile's share of "field" loses to the whole of "stay". Older generators keep the decoding they shipped with.
+                    let gated = self.lean && f.sm_on && f.late[p] && so.rows[p].iter().any(|e| e.0 != stay);
+                    for &(td, l) in &so.rows[p] {
+                        if gated && (td == stay) == (so.glog[p] >= 0.0) { continue; }
+                        let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; }
+                    }
                 }
                 (bi, bt)
             } else {

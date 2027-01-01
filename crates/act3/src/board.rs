@@ -12,6 +12,19 @@ fn board_tile_of(field: &str, r: i32, c: i32) -> (i32, i32) {
     match field { "normal" => (r, c), "bossR" => (r + BOARD_ROWS_ABOVE_BOSS, BOSS_MIRROR_COL - c), _ => (r + BOARD_ROWS_ABOVE_BOSS, c) }
 }
 
+/// The tiles no summon may stand on: an active 射击台 takes operators only (AlphaArk v0.4.0 board.rs no_summon, seen in the real game).
+/// The map's own high ground stays open to summons.
+pub fn no_summon(d: &Data, stage_id: Option<&str>, field: &str) -> Vec<Key> {
+    let devices = stage_id.and_then(|s| d.rec("stages", s)).and_then(|s| s.get("devices")).and_then(|x| x.as_array());
+    devices.into_iter().flatten().filter_map(|dv| {
+        if dv.get("role").and_then(|x| x.as_str()) != Some("platform") { return None; }
+        if !dv.get("active").and_then(|a| a.as_bool()).unwrap_or(!crate::jsv::truthy(dv.get("hidden"))) { return None; }
+        let p = dv.get("pos")?.as_array()?;
+        let k = board_tile_of(field, p.first()?.as_i64()? as i32, p.get(1)?.as_i64()? as i32);
+        in_field(k.0, k.1).then_some(k)
+    }).collect()
+}
+
 /// → [(tile, melee?)]: melee tiles take melee and ranged chess, ranged tiles ranged only
 pub fn build_deploy_map(d: &Data, stage_id: Option<&str>, field: &str) -> Vec<(Key, bool)> {
     let stage = stage_id.and_then(|s| d.rec("stages", s));

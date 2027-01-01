@@ -87,7 +87,8 @@ struct Feats {
     /// the summon phase (sm_on: the bundle has it and the state carries "summons"): the pieces in slot order (the board, the
     /// stacks' copies, the bench — online.feats' s_enc), per fielded slot late / the summoner's index in fsl (−1) / the range rule
     /// (0 none, 1 inside, 2 outside) / the summoner's range grid, per slot the summon embedding row and its plan row
-    sm_on: bool, #[allow(dead_code)] pieces: Vec<Value>, late: Vec<bool>, sm_own: Vec<i32>, sm_rule: Vec<u8>, sm_grid: Vec<Vec<(i32, i32)>>, smid: Vec<usize>, rows: Vec<Row>,
+    /// plat: the deploy tiles no summon may stand on (the state's "noSummon")
+    sm_on: bool, plat: Vec<bool>, #[allow(dead_code)] pieces: Vec<Value>, late: Vec<bool>, sm_own: Vec<i32>, sm_rule: Vec<u8>, sm_grid: Vec<Vec<(i32, i32)>>, smid: Vec<usize>, rows: Vec<Row>,
 }
 impl Feats {
     /// online.Batch.init_cur: the summons, items and pinned owners stand where they are, the operators to place are off the board
@@ -374,6 +375,8 @@ impl Tab {
         let tiles: Vec<i32> = dmap.iter().map(|x| x.0).collect();
         let tcls: Vec<u8> = dmap.iter().map(|x| x.1).collect();
         let nt = tiles.len();
+        let off: Vec<i32> = s["noSummon"].as_array().into_iter().flatten().filter_map(|k| tile_index(k.as_str()?)).collect();
+        let plat: Vec<bool> = tiles.iter().map(|t| off.contains(t)).collect();
         let p_n = fsl.len();
         let u2s: HashMap<i64, usize> = pieces.iter().enumerate().filter_map(|(i, p)| p.get("uid").and_then(|u| u.as_i64()).map(|u| (u, i))).collect();
         let fq = |slot: usize| fsl.iter().position(|&x| x == slot);
@@ -466,7 +469,7 @@ impl Tab {
             }
         }
         Ok(Feats { sn, sid, sf, kind, pcls, rg, tok, tokd, ys, ds, gl, ecnt, stage, bossid, tiles, tcls, route: m, fsl, xm, prio, pinned, lpv, lpk,
-            sm_on, pieces: enc.clone(), late, sm_own, sm_rule, sm_grid, smid, rows })
+            sm_on, plat, pieces: enc.clone(), late, sm_own, sm_rule, sm_grid, smid, rows })
     }
 }
 
@@ -598,6 +601,7 @@ impl Tab {
             if pl == "melee" && t != "melee" { return Some(format!("{} melee on {}", u, k)); }
             if pl == "high" && t == "melee" { return Some(format!("{} high on {}", u, k)); }
             if summons.is_none() || pstr(p, "kind") != Some("token") { continue; }
+            if s["noSummon"].as_array().is_some_and(|a| a.iter().any(|x| x == k)) { return Some(format!("summon {} on a platform {}", u, k)); }
             let tid = pstr(p, "id").unwrap_or("");
             let own = own_of(&u);
             let (inside, outside) = (self.tok_inside.contains(tid), self.tok_outside.contains(tid));
@@ -704,6 +708,8 @@ mod tests {
         assert_eq!(tab.plan_legal(&s, &plan[..1]), None);
         let split = [plan[0].clone(), json!([3,"9,3","RIGHT"]), json!([3,"9,4","RIGHT"])];
         assert_eq!(tab.plan_legal(&s, &split), None);
+        s["noSummon"] = json!(["9,2", "9,4"]);
+        assert_eq!(tab.plan_legal(&s, &split).as_deref(), Some("summon 3 on a platform 9,4"));
         s["summons"][1]["n"] = json!(1);
         assert_eq!(tab.plan_legal(&s, &split).as_deref(), Some("summon stack 3 has 1 copies"));
     }

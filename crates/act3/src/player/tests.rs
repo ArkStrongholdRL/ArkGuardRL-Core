@@ -82,3 +82,28 @@ fn cancelling_ready_expires_overflow_but_not_the_equipment_row() {
     assert_eq!(g.find(permanent), Some(Loc::Temp(0)));
     assert_eq!(g.temp_due(permanent), f64::INFINITY);
 }
+
+#[test]
+fn a_platform_takes_operators_but_no_summon() {
+    let d = Data::load(&version_dir(), "mode_single_20");
+    let stage = "act3autochess_m03";
+    let off = crate::board::no_summon(&d, Some(stage), "normal");
+    assert!(!off.is_empty());
+    let mut g = prep(&d);
+    g.stage_id = Some(stage.into());
+    let map = g.deploy_map_now();
+    assert!(off.iter().all(|k| map.contains(&(*k, false))));
+    let owner = g.new_piece(Kind::Chess, d.cid("chess_char_4_05_a").unwrap()); // Weedy, whose cannon stands on any tile
+    let uid = owner.uid;
+    g.hand[0] = Some(owner);
+    let (at, _) = *map.iter().find(|x| !off.contains(&x.0)).unwrap();
+    g.move_to_board(uid, at.0, at.1, Dir::Right).unwrap();
+    let token = d.econ().placeable_tokens(d.cid("chess_char_4_05_a").unwrap())[0].0;
+    let cannon = g.summon_stack(uid, token).unwrap();
+    for k in &off {
+        assert!(g.move_to_board(cannon, k.0, k.1, Dir::Right).is_err());
+    }
+    let open = map.iter().find(|x| !off.contains(&x.0) && x.0 != at).unwrap().0;
+    g.move_to_board(cannon, open.0, open.1, Dir::Right).unwrap();
+    g.move_to_board(uid, off[0].0, off[0].1, Dir::Right).unwrap();
+}

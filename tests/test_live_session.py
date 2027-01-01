@@ -183,6 +183,38 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(open_board['summons'])
 
     @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
+    def test_fielded_summons_free_their_hand_slot_for_the_next_round(self):
+        formation = Formation(os.environ['ACT3_FORMATION'])
+        bird = dict(kind='token', id='token_10003_cgbird_bird', count=2)
+        st = state()
+        st['match'].update(round=9, stageId='act3autochess_m10')
+        own = st['self']
+        own.update(lp=20, deployCap=8, uidBase=14,
+                   nextEnemies=['enemy_1148_dssbr', 'enemy_1148_dssbr_2', 'enemy_1439_dslntf'],
+                   board=[dict(kind='chess', id='chess_char_4_22_a', uid=1, row=10, col=3, dir='RIGHT'),
+                          dict(kind='chess', id='chess_char_4_03_a', uid=2, row=9, col=3, dir='RIGHT')])
+        own['hand'][0] = dict(bird, uid=14, ownerUid=1)
+        out = self.engine.layout(st, formation)
+        self.assertIsNone(out['fallback'])
+        self.assertEqual([row[:2] for row in out['summons']], [[bird['id'], 1]] * 2)
+
+        s = self.engine.session(st, version=VERSION, stats=dict(steps=0, buys=0, sells=0, refreshes=0, extra={}, counters={}))
+        where = {row[0]: row[1:] for row in out['plan']}
+        def issue(source, tile, facing):
+            row, col = map(int, tile.split(','))
+            result = s.issue(s.view()['seq'] + 1, {'op': 'move', **source, 'to': dict(row=row, col=col), 'dir': facing})
+            self.assertTrue(result['applied'], result)
+        for uid, (tile, facing) in where.items():
+            issue(dict(uid=uid), tile, facing)
+        for _, _, tile, facing in out['summons']:
+            issue({'from': dict(area='hand', slot=0)}, tile, facing)
+        self.assertEqual(s.view()['state']['self']['hand'], [None] * 10)
+        s.observe(1, {'match': dict(round=10)}, round_start=True)
+        own = s.view()['state']['self']
+        self.assertFalse(any(p and p['kind'] == 'token' for p in own['hand'] + own['temp']))
+        self.assertEqual(sum(p['kind'] == 'token' for p in own['board']), 2)
+
+    @unittest.skipUnless(os.getenv('ACT3_FORMATION'), 'set ACT3_FORMATION to a direct layout bundle')
     def test_layout_without_fill_keeps_roster_and_equipment_while_placing_summons(self):
         formation = Formation(os.environ['ACT3_FORMATION'])
         st = state()

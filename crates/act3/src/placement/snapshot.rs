@@ -70,6 +70,8 @@ pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
     let mut state = json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
         "lvl": g.shop.level, "cap": g.deploy_cap(), "band": g.band_id, "P": null, "pieces": pieces, "bonds": bonds, "layers": layers, "deployMap": dm,
         "wave": { "id": wave.template_id, "enemies": counts, "routes": routes, "groups": formation_groups(wave) } });
+    let off = crate::board::no_summon(d, g.stage_id.as_deref(), g.deploy_field_of());
+    if !off.is_empty() { state["noSummon"] = off.iter().map(|k| json!(key_str(*k))).collect(); }
     if let (true, Some((side, offset))) = (boss, g.coop_boss_side) {
         state["side"] = json!(side);
         state["colOffset"] = json!(offset);
