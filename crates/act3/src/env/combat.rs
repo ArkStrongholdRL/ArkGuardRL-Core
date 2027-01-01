@@ -137,14 +137,15 @@ impl<'d> RoundState<'d> {
         let eligible = settlement::finish_final(&mut self.g, sim, hidden, &out, self.team_lp);
         if detail_on() && run.cfg.real {
             if let Some(detail) = current_detail(&mut self.report.det, self.r) {
-                detail.insert(
-                    "fight".into(),
-                    json!({
-                        "win": out.victory,
-                        "share": jn(fixed_num(share, 4)),
-                        "sec": jn(fixed_num(out.elapsed_real, 2)),
-                    }),
-                );
+                let mut fight = json!({
+                    "win": out.victory,
+                    "share": jn(fixed_num(share, 4)),
+                    "sec": jn(fixed_num(out.elapsed_real, 2)),
+                });
+                if let Some(stats) = out.stats {
+                    fight["stats"] = stats;
+                }
+                detail.insert("fight".into(), fight);
                 record_settlement(detail, &self.g);
             }
         }
@@ -240,7 +241,7 @@ impl<'d> RoundState<'d> {
         let timer = tprof::start();
         #[cfg(feature = "legacy-tools")]
         layercap::live_arm();
-        let pp = battle::run_normal_live(&mut self.g, sim);
+        let (pp, stats) = battle::run_normal_logged(&mut self.g, sim);
         #[cfg(feature = "legacy-tools")]
         tprof::stop(timer, tprof::FINAL);
 
@@ -251,7 +252,11 @@ impl<'d> RoundState<'d> {
         if detail_on() {
             if let Some(detail) = current_detail(&mut self.report.det, self.r) {
                 record_settlement(detail, &self.g);
-                detail.insert("fight".into(), normal_fight_detail(&pp));
+                let mut fight = normal_fight_detail(&pp);
+                if let Some(stats) = stats {
+                    fight["stats"] = stats;
+                }
+                detail.insert("fight".into(), fight);
             }
         }
         #[cfg(feature = "legacy-tools")]

@@ -46,16 +46,17 @@ def _data_paths(root, *, live_data=None):
     return paths
 
 
-def load(data, *, all_diy=False):
+def load(data, battle_stats=False, *, all_diy=False):
     """The extension, set up once per process. `data` holds data/, engine/, training/ and models/ as in alpha-ark-cond.
 
     The engine reads its rule switches from the process environment, so they are set here.
+    battle_stats=True adds `stats` to every rounds[].fight (docs/usage.md). The results stay the same.
     """
     global _loaded
     root = Path(data).resolve(strict=True)
     if _loaded:
-        if _loaded[1] != root or _loaded[2] != all_diy:
-            raise RuntimeError(f'the engine already runs on {_loaded[1]}')
+        if _loaded[1:] != (root, all_diy, battle_stats):
+            raise RuntimeError(f'the engine already runs on {_loaded[1]}, or with other load options')
         return _loaded[0]
     paths = _data_paths(root)
     if all_diy:
@@ -78,16 +79,18 @@ def load(data, *, all_diy=False):
         'SH_SOLO_MOVE': 'training',
         'SH_EQUIP_BAN': 'chess_item_5_06:chess_', 'SH_DETAIL': '1',
     })
+    if battle_stats:
+        os.environ['SH_BATTLE_STATS'] = '1'
     from . import _act3
-    _loaded = _act3, root, all_diy
+    _loaded = _act3, root, all_diy, battle_stats
     return _loaded[0]
 
 
 class Act3Env:
     """One match: reset / step / save / load. Use the extension's Act3Pool for many."""
 
-    def __init__(self, data, *, all_diy=False):
-        self.pool = load(data, all_diy=all_diy).Act3Pool(1)
+    def __init__(self, data, battle_stats=False, *, all_diy=False):
+        self.pool = load(data, battle_stats, all_diy=all_diy).Act3Pool(1)
 
     def _next(self):
         batch, done, errors = self.pool.recv()

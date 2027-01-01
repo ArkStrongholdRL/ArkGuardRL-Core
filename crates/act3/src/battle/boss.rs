@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::rc::Rc;
 
 /// the outcome of one live boss field: (victory, the player's perPlayer result, the battle's reason)
-pub struct FinalOut { pub victory: bool, pub pp: Value, pub reason: Option<String>, pub ticks: usize, pub spec: Value,
+pub struct FinalOut { pub victory: bool, pub pp: Value, pub stats: Option<Value>, pub reason: Option<String>, pub ticks: usize, pub spec: Value,
     /// the field's battle seed and the leader-pool damage per unit [name, dealt, hits, most hits at one time] (SH_FASTBOSS)
     pub bseed: u32, pub tally: Vec<Value>,
     /// the field's countdown (levelTime[round], else overtimeAfterReal) and combatTimeScale (the time bonus)
@@ -54,6 +54,7 @@ pub(crate) fn run_final_profile(g: &mut Game, sim: &SimCtx, hidden: bool, team_l
         }
     }
     let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, seed, "b1", Some(crate::sim::boss::BossPool::credit(max_hp, max_hp)));
+    if super::stats_on() { b.fight_log = Some(Default::default()); }
     #[cfg(feature = "legacy-tools")]
     let lc = crate::layercap::live_attach(&mut b);
     let team = Rc::new(std::cell::Cell::new(*team_lp));
@@ -116,5 +117,6 @@ pub(crate) fn run_final_profile(g: &mut Game, sim: &SimCtx, hidden: bool, team_l
     if let Some(l) = lc { let ph = pool_hp(&b); crate::layercap::live_fight(&mut b, &l, steps, g, if hidden { "hidden" } else { "final" }, &pp, &json!({ "victory": ph <= 0.0, "share": jn(if pool.1 > 0.0 { 1.0 - ph / pool.1 } else { 0.0 }) })); }
     let mut tl = b.leader_tally.clone(); tl.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let tally: Vec<Value> = tl.iter().map(|x| json!([b.units[x.0].name.clone(), jn(x.1.round()), x.2, x.5])).collect();
-    FinalOut { victory: pool_hp(&b) <= 0.0, pp, reason: b.reason.clone(), ticks: steps, spec, pool, lt: start_real, scale, elapsed_real: steps as f64 * b.dt / scale, bseed: seed, tally }
+    let stats = super::stats(&mut b, &pp);
+    FinalOut { victory: pool_hp(&b) <= 0.0, pp, stats, reason: b.reason.clone(), ticks: steps, spec, pool, lt: start_real, scale, elapsed_real: steps as f64 * b.dt / scale, bseed: seed, tally }
 }
