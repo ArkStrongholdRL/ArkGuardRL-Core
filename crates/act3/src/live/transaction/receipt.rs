@@ -123,14 +123,15 @@ pub(super) fn describe(
     let mut board = vec![];
     let mut rack = vec![];
     let mut overflow = false;
-    if g.stats.merges > merges.0 {
+    // A shop reward can merge two deployed copies. Both old tiles must be read again.
+    if op == "reward" && g.stats.merges > merges.0 {
         board = list(before, "board")
             .iter()
             .filter(|p| text(p, "kind") == Some("chess") && g.find(p["uid"].as_u64().unwrap() as u32).is_none())
             .map(|p| json!([p["row"], p["col"]]))
             .collect();
         if board.len() > 1 {
-            reasons.push("ambiguous merge tile");
+            reasons.push("reward merge tile");
         } else {
             board.clear();
         }

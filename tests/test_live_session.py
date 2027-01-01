@@ -268,6 +268,44 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.view()['state']['self']['funds'], 4)
         self.assertIn('/self/shop/rewardOffer', s.view()['needs'])
 
+    def test_merge_of_two_deployed_copies_gives_its_tile(self):
+        st = state()
+        st['self']['board'] = [dict(CARD, uid=1, row=9, col=3, dir='DOWN'), dict(CARD, uid=2, row=10, col=5, dir='UP')]
+        s = self.start(st)
+        r = s.issue(1, BUY)
+        self.assertNotIn('boardSlots', r)
+        self.assertEqual(list(r['needs']), ['/self/shop/rewardOffer'])
+        s = self.engine.restore_session(s.save())
+        self.assertEqual([(p['id'], p['row'], p['col'], p['dir']) for p in s.view()['state']['self']['board']],
+                         [(CARD['id'][:-1] + 'b', 10, 5, 'UP')])
+
+    def test_reward_merge_rereads_both_tiles_and_saves_the_position(self):
+        elite, tiles = CARD['id'][:-1] + 'b', [(9, 3), (10, 5)]
+        for actual in tiles:
+            st = state()
+            st['self']['board'] = [dict(CARD, uid=1, row=9, col=3, dir='DOWN', items=[ITEM], itemUids=[3]),
+                                   dict(CARD, uid=2, row=10, col=5, dir='UP')]
+            s = self.start(st)
+            s.observe(1, {'self': {'shop': {'rewardOffer': dict(slots=[dict(CARD, price=0)], picks=1, taken=0)}}})
+            r = s.issue(1, dict(BUY, op='reward', price=0))
+            self.assertTrue(r['applied'], r)
+            self.assertEqual(sorted(map(tuple, r['boardSlots'])), tiles)
+            self.assertNotIn('board', r['patch'])
+            s = self.engine.restore_session(s.save())
+            self.assertLessEqual({'/self/board/9,3', '/self/board/10,5'}, set(s.view()['needs']))
+            self.assertEqual(s.view()['state']['self']['board'], [])
+            s.observe(2, {}, board={t: dict(kind='chess', id=elite, dir='LEFT') if t == actual else None for t in tiles})
+            s = self.engine.restore_session(s.save())
+            view = s.view()
+            self.assertEqual(list(view['needs']), ['/self/shop/rewardOffer'])
+            self.assertEqual([(p['id'], p['row'], p['col'], p['dir']) for p in view['state']['self']['board']],
+                             [(elite, *actual, 'LEFT')])
+            uids = [p['uid'] for a in ('hand', 'temp', 'board') for p in view['state']['self'][a] if p]
+            self.assertIn(3, uids)
+            row, col = actual
+            r = s.issue(2, {'op': 'move', 'from': dict(row=row, col=col), 'to': dict(area='hand', slot=0)})
+            self.assertTrue(r['applied'], r)
+
     def test_return_equipment_and_keep_high_water(self):
         st = state()
         st['self']['hand'][0] = dict(CARD, uid=9, items=[ITEM], itemUids=[6])

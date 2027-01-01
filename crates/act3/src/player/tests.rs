@@ -107,3 +107,25 @@ fn a_platform_takes_operators_but_no_summon() {
     g.move_to_board(cannon, open.0, open.1, Dir::Right).unwrap();
     g.move_to_board(uid, off[0].0, off[0].1, Dir::Right).unwrap();
 }
+
+#[test]
+fn merged_elite_takes_the_highest_row_then_the_highest_column() {
+    let d = Data::load(&version_dir(), "mode_single_20");
+    let id = d.cid("chess_char_1_01_a").unwrap();
+    for (a, b, want) in [((10, 5), (9, 3), (10, 5)), ((9, 5), (10, 4), (10, 4)), ((9, 4), (10, 4), (10, 4)), ((9, 4), (9, 5), (9, 5))] {
+        for tiles in [[a, b], [b, a]] {
+            let mut g = prep(&d);
+            g.stage_id = Some("act3autochess_m02".into());
+            for k in tiles {
+                let mut p = g.new_piece(Kind::Chess, id);
+                p.dir = Some(if k == want { Dir::Up } else { Dir::Down });
+                assert!(g.legal(&p, k.0, k.1, None), "{k:?} takes the operator");
+                g.board.set(k, p);
+            }
+            let elite = g.acquire_chess(id, "fixture", true, true).unwrap();
+            assert_eq!(g.find(elite), Some(Loc::Board(want)));
+            assert_eq!(g.piece(elite).unwrap().dir, Some(Dir::Up));
+            assert_eq!(g.board.v.len(), 1);
+        }
+    }
+}

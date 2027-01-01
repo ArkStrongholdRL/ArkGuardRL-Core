@@ -100,6 +100,9 @@ crate::fixes::declare! { u64, Client, "SH_REAL_FIXES";
     SKILLINTRO = 37 => "skillintro";
     /// Use the attack clip and hit frame for supported ally attacks in sim/windup.rs.
     STRIKECLIP = 38 => "strikeclip";
+    /// An elite merged from several deployed copies takes the tile with the highest row, then the highest column (seen on the
+    /// device), in player/acquire.rs. The reference takes the lowest column, then the highest row.
+    MERGETILE = 39 => "mergetile";
 }
 
 /// the real start pool for `single` (one seat's pool) and n seats with SH_REAL_FIXES=poolextra, else None
