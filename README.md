@@ -8,7 +8,7 @@
 
 <img src="docs/images/install.svg" alt="01 安装" width="100%">
 
-1. **装包**　Linux 和 Windows 在 [Releases](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/releases) 下载 wheel，用 `pip install` 安装。macOS 有需要提issue让作者编译吧，抢不到mac runner QAQ。
+1. **装包**　Linux 和 Windows 在 [Releases](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/releases) 或 [CNB 镜像](https://cnb.cool/harcochen/ArkGuardRL-Core/-/releases) 下载 wheel，用 `pip install` 安装。macOS 有需要提issue让作者编译吧，抢不到mac runner QAQ。
 2. **数据**　按[数据准备](docs/data.md)下载布阵权重和游戏数据，一条命令生成数据目录。
 
 <img src="docs/images/usage.svg" alt="02 使用" width="100%">
