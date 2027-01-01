@@ -190,7 +190,7 @@ impl GenRs {
         let legal = |p: usize, j: usize, dd: usize| -> bool {
             let (pc, tc) = (c.fpcls[p], f.tcls[j]);
             let comp = (pc == 1 && tc > 0) || (pc == 0 && tc == 1) || (pc == 2 && tc == 2);
-            comp && free[j] && remaining[p] && rmask[p].as_ref().map(|m| m[j]).unwrap_or(true) && f.xm.as_ref().map(|x| x[(p * nt + j) * 4 + dd]).unwrap_or(true)
+            comp && !(f.plat[j] && f.sm_on && f.late[p]) && free[j] && remaining[p] && rmask[p].as_ref().map(|m| m[j]).unwrap_or(true) && f.xm.as_ref().map(|x| x[(p * nt + j) * 4 + dd]).unwrap_or(true)
         };
         let has: Vec<bool> = (0..pn).map(|p| remaining[p] && (0..nt).any(|j| (0..4).any(|dd| legal(p, j, dd)))).collect();
         let late = |p: usize| f.sm_on && f.late[p];

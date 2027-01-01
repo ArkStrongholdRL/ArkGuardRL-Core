@@ -38,6 +38,7 @@ impl GenRs {
                     | "bossId"
                     | "wave"
                     | "deployMap"
+                    | "noSummon"
                     | "band"
                     | "lp"
                     | "lvl"

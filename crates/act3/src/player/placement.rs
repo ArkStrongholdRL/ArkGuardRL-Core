@@ -14,6 +14,7 @@ impl<'d> Game<'d> {
     }
     pub(crate) fn legal_on_map(&self, map: &[(Key, bool)], p: &Piece, r: i32, c: i32, owner: Option<(Key, u32, Dir)>) -> bool {
         if !can_place(map, self.placement_of(p), r, c) { return false; }
+        if p.kind == Kind::Token && crate::board::no_summon(self.d, self.stage_id.as_deref(), self.deploy_field_of()).contains(&(r, c)) { return false; }
         for m in &self.command_marks {
             if m.get("enemyId").and_then(|x| x.as_str()) == Some("enemy_9038_achest") && m.get("row").and_then(|x| x.as_i64()) == Some(r as i64) && m.get("col").and_then(|x| x.as_i64()) == Some(c as i64)
                 && (crate::jsv::truthy(m.get("persistent")) || m.get("round").and_then(|x| x.as_i64()) == Some(self.round)) { return false; }
