@@ -94,6 +94,8 @@ obs, result = env.reset(1, core="ursusShip", start={
 | `kc`、`ct`、`cy`、`ca`、`cb`、`ci`、`cd`、`ptr` | 每局候选数，候选的类型、编号、特征和指向的 token |
 | `core`、`bond` | 指定的核心盟约，及其人数、档位、是否激活、层数 |
 
+盟约 token（`ti` 第 0 列为 3）的 `tf` 第 3 列是层数除以 100，上限 9.99，对应游戏的 999 层。旧经济网按 300 层截断训练，接入时先对这一列取 `min(x, 3.0)`。`bond` 中的层数不缩放。
+
 列定义见 [`tokens.rs`](../crates/act3/src/econ/tokens.rs) 和 [`cands.rs`](../crates/act3/src/econ/cands.rs)。
 
 ## 旧版本

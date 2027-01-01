@@ -8,9 +8,9 @@
 //! tm_proj(Σ_j u_j + tm_lin(features_j)) to the global token before the encoder when the step carries the team input (Toks.tm,
 //! crate::econ::team); without either, the forward is the one before. tm_proj starts at zero (model.py), so a widened net plays
 //! as the net it came from.
-use super::cands::Cand;
+use super::cands::{Cand, BONDS};
 use super::team::{Team, TM_F, TM_N, TM_UI, TM_UNITS};
-use super::tokens::{Toks, TF, TI};
+use super::tokens::{Toks, BOND_LAYERS, TF, TI, TY_BOND};
 use serde_json::Value;
 
 const NTYPE: usize = 5;
@@ -103,6 +103,12 @@ fn gelu(x: f32) -> f32 {
 fn symlog(x: f32) -> f32 { x.signum() * x.abs().ln_1p() }
 /// the f16 rounding the training samples went through (tf.f16, cd.f16): the net sees the inputs it was trained on
 fn h16(x: f32) -> f32 { half::f16::from_f32(x).to_f32() }
+
+/// These nets were trained with bond layers cut at 300, while the tokens carry up to 999. Cut them where a net reads them.
+const NET_LAYERS: f32 = 3.0;
+pub(super) fn net_token(ty: i16, k: usize, x: f32) -> f32 { if ty == TY_BOND && k == BOND_LAYERS { x.min(NET_LAYERS) } else { x } }
+/// the same for feature k of the team input (crate::econ::team: per teammate, layers and active of every bond first)
+fn net_team(k: usize, x: f32) -> f32 { let k = k % TM_F; if k < 2 * BONDS.len() && k % 2 == 0 { x.min(NET_LAYERS) } else { x } }
 
 /// multi-head attention of queries q (nq × d) over keys / values k, v (nk × d), all already projected → o (nq × d)
 fn mha(q: &[f32], k: &[f32], v: &[f32], nq: usize, nk: usize, d: usize, heads: usize, o: &mut Vec<f32>, s: &mut Vec<f32>) {
@@ -214,7 +220,7 @@ impl AttnNet {
                 let (o, v) = (self.off[ty][c], ti[t * TI + c]);
                 if o >= 0 && v > 0 { for (a, &b) in xr.iter_mut().zip(Self::row(&self.emb, d, (o + v as i32) as usize)) { *a += b; } }
             }
-            for k in 0..TF { fin[t * NTYPE * TF + ty * TF + k] = symlog(h16(tf[t * TF + k])); }
+            for k in 0..TF { fin[t * NTYPE * TF + ty * TF + k] = symlog(h16(net_token(ti[t * TI], k, tf[t * TF + k]))); }
         }
         self.fproj.fwd(&fin, n, &mut w.y);
         for (a, &b) in x.iter_mut().zip(&w.y) { *a += b; }
@@ -230,7 +236,7 @@ impl AttnNet {
         }
         // ---- 联合模拟: the teammates (crate::econ::team) into the global token, when the net has the pathway and the step the input
         if let (Some((board, tl, tp)), Some(t)) = (&self.team, tm) {
-            let fin: Vec<f32> = t.f.iter().map(|&v| h16(v)).collect();
+            let fin: Vec<f32> = t.f.iter().enumerate().map(|(k, &v)| h16(net_team(k, v))).collect();
             let mut s = Vec::new();
             tl.fwd(&fin, TM_N, &mut s);
             let mut sum = vec![0f32; d];
@@ -332,3 +338,19 @@ impl AttnNet {
 
 /// forward on an SH_TOK token set (crate::econ::tokens::Toks)
 pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) { net.forward(w, &tk.i, &tk.f, &tk.ptr, cands, tk.tm.as_deref(), if tk.p.is_empty() { None } else { Some(&tk.p) }) }
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    #[test]
+    fn nets_read_layers_cut_at_300() {
+        for (x, want) in [(2.99f32, 2.99), (3.0, 3.0), (3.01, 3.0), (9.99, 3.0)] {
+            assert_eq!(net_token(TY_BOND, BOND_LAYERS, x), want);
+            assert_eq!((net_team(0, x), net_team(TM_F + 2 * (BONDS.len() - 1), x)), (want, want));
+            // everything else passes as it is: other columns and token types, the active flags, LP
+            assert_eq!((net_token(TY_BOND, BOND_LAYERS + 1, x), net_token(TY_BOND - 1, BOND_LAYERS, x)), (x, x));
+            assert_eq!((net_team(1, x), net_team(2 * BONDS.len(), x)), (x, x));
+        }
+    }
+}

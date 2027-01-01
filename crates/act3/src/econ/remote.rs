@@ -11,8 +11,9 @@
 //!            cp NK×2×i16, cA NK×u16, cB NK×u16, cI NK×u16, cd NK×DYN×f16, ct NK×u8, cY NK×u8 (the 2-byte arrays first)
 //!          ← [MAGIC_OUT u32][B u32][NK u32] then value B×f32, logits NK×f32 (each request's candidates in order)
 //! Batches are answered in the order sent. A broken connection ends the process (exit 3): the trainer sees the failed rollout.
+use super::attn::net_token;
 use super::cands::Cand;
-use super::tokens::Toks;
+use super::tokens::{Toks, TF, TI};
 use half::f16;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -84,7 +85,7 @@ impl Remote {
         let mut cd = Vec::with_capacity(kc * dw);
         for c in cands { cd.extend(c.dy[..dw].iter().map(|&x| h(x))); }
         let (reply, rx) = mpsc::sync_channel(1);
-        let req = Req { tn: n as u16, kc: kc as u16, ti: tk.i.clone(), tf: tk.f.iter().map(|&x| h(x)).collect(),
+        let req = Req { tn: n as u16, kc: kc as u16, ti: tk.i.clone(), tf: tk.f.iter().enumerate().map(|(j, &x)| h(net_token(tk.i[j / TF * TI], j % TF, x))).collect(),
             cp: tk.ptr.iter().flat_map(|p| [p[0], p[1]]).collect(), ca: cands.iter().map(|c| c.a).collect(), cb: cands.iter().map(|c| c.b).collect(),
             ci: cands.iter().map(|c| c.i).collect(), cd, ct: cands.iter().map(|c| c.t).collect(), cy: cands.iter().map(|c| c.y).collect(), reply };
         debug_assert!(n < 65536 && kc < 65536 && tk.ptr.len() == kc);

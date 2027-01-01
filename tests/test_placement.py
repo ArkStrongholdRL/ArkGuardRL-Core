@@ -38,6 +38,16 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(done["result"]["faEndLp"], 12)
         self.assertTrue(done["result"]["hid"])
 
+    def test_bond_token_layers_reach_999(self):
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        for layers in (299, 300, 301, 999):
+            with self.subTest(layers=layers):
+                obs, _ = env.reset(1, core="yanShip", placement="external", start=dict(
+                    mid=True, round=5, diy=[], disabled=[], layers=dict(yanShip=layers), pieces=[dict(id="chess_char_4_03_a", at="field")]))
+                token = (obs["ti"][:, 0] == 3) & (obs["ti"][:, 1] == obs["core"][0])
+                self.assertEqual(obs["bond"][0, 3], layers)
+                self.assertAlmostEqual(float(obs["tf"][token, 3][0]), layers / 100, places=5)
+
     def test_load_hidden_core(self):
         env = Act3Env(os.environ["ACT3_TEST_DATA"])
         start = self.hidden_start()
