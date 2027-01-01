@@ -4,7 +4,7 @@
 
 ## 单人训练
 
-下载 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/611521ed0aef1ada6a957d8d21f822ac51b541c7) 和 [ModelScope V3.1 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/33ea9095ce94bc60ee7450226f73dc07d3b1fdac/placement/v3_1_2/formation-v3.1.genrs)。解压 Static 后，找到包含 `alpha-ark/` 和 `data/` 的目录，作为 `--static` 的参数。
+下载 [Static 固定版本](https://github.com/ArkStrongholdRL/ArkHarness-static/tree/611521ed0aef1ada6a957d8d21f822ac51b541c7) 和 [ModelScope V3.2 权重](https://modelscope.cn/models/HarcoChen/ark-field/resolve/1763ff9c9a8b61258004e8b05c5058303124074a/placement/v3_1_2/formation-v3.2.genrs)。解压 Static 后，找到包含 `alpha-ark/` 和 `data/` 的目录，作为 `--static` 的参数。
 
 生成脚本在 Core 仓库里，不随 wheel 安装。先取与 wheel 同版本的源码，不需要编译。把示例路径换成本地路径，`DATA` 指向一个尚不存在的输出目录。
 
@@ -12,10 +12,10 @@
 git clone --depth 1 --branch v0.5.3 https://github.com/ArkStrongholdRL/ArkGuardRL-Core.git
 cd ArkGuardRL-Core
 export DATA=/path/to/act3-solo
-python3 tools/prepare_data.py "$DATA" --static /path/to/ArkHarness-static --model /path/to/formation-v3.1.genrs
+python3 tools/prepare_data.py "$DATA" --static /path/to/ArkHarness-static --model /path/to/formation-v3.2.genrs
 ```
 
-脚本会校验游戏表、配装、单人首领血池和权重，并把 V3.1 权重保存为 `models/formation-v2.genrs`。这个文件名沿用旧约定，无需手动改名。
+脚本会校验游戏表、配装、单人首领血池和权重，并把 V3.2 权重保存为 `models/formation-v2.genrs`。这个文件名沿用旧约定，无需手动改名。
 
 ## 校验已有数据包
 
