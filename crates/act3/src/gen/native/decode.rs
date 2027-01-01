@@ -400,9 +400,16 @@ impl GenRs {
             if !so.sel.iter().any(|x| *x) { break; }
             let (i, td) = if greedy {
                 let (mut best, mut bi, mut bt) = (f32::NEG_INFINITY, 0usize, 0u32);
+                let stay = (f.tiles.len() * 4) as u32;
                 for p in 0..pn {
                     if !so.sel[p] { continue; }
-                    for &(td, l) in &so.rows[p] { let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; } }
+                    // A summon's gate alone decides field or stay, then its best tile (AlphaArk v0.4.0). Weighed together, one
+                    // tile's share of "field" loses to the whole of "stay". Older generators keep the decoding they shipped with.
+                    let gated = self.lean && f.sm_on && f.late[p] && so.rows[p].iter().any(|e| e.0 != stay);
+                    for &(td, l) in &so.rows[p] {
+                        if gated && (td == stay) == (so.glog[p] >= 0.0) { continue; }
+                        let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; }
+                    }
                 }
                 (bi, bt)
             } else {
