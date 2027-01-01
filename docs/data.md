@@ -9,7 +9,7 @@
 生成脚本在 Core 仓库里，不随 wheel 安装。先取与 wheel 同版本的源码，不需要编译。把示例路径换成本地路径，`DATA` 指向一个尚不存在的输出目录。
 
 ```sh
-git clone --depth 1 --branch v0.5.3 https://github.com/ArkStrongholdRL/ArkGuardRL-Core.git
+git clone --depth 1 --branch v0.5.4 https://github.com/ArkStrongholdRL/ArkGuardRL-Core.git
 cd ArkGuardRL-Core
 export DATA=/path/to/act3-solo
 python3 tools/prepare_data.py "$DATA" --static /path/to/ArkHarness-static --model /path/to/formation-v3.2.genrs
