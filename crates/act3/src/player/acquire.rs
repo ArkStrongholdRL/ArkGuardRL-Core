@@ -93,9 +93,8 @@ impl<'d> Game<'d> {
         let mut deployed: Vec<_> = pieces.iter().filter_map(|(p, k)| {
             k.filter(|k| !self.board.has(*k)).map(|k| (k, p.dir))
         }).collect();
-        // Keep the reference order internally. The live projection withholds
-        // the destination if more than one occupied tile could survive.
-        deployed.sort_by_key(|(k, _)| (k.1, std::cmp::Reverse(k.0)));
+        if crate::realfix::on(crate::realfix::MERGETILE) { deployed.sort_by_key(|(k, _)| std::cmp::Reverse(*k)); }
+        else { deployed.sort_by_key(|(k, _)| (k.1, std::cmp::Reverse(k.0))); }
         let tile = deployed.into_iter().find(|(k, _)| in_field(k.0, k.1) && self.legal(&elite, k.0, k.1, None));
         let where_ = if let Some((k, dir)) = tile {
             elite.dir = if projecting { dir } else { dir.or(Some(Dir::Right)) };

@@ -268,6 +268,17 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.view()['state']['self']['funds'], 4)
         self.assertIn('/self/shop/rewardOffer', s.view()['needs'])
 
+    def test_merge_of_two_deployed_copies_gives_its_tile(self):
+        st = state()
+        st['self']['board'] = [dict(CARD, uid=1, row=9, col=3, dir='DOWN'), dict(CARD, uid=2, row=10, col=5, dir='UP')]
+        s = self.start(st)
+        r = s.issue(1, BUY)
+        self.assertNotIn('boardSlots', r)
+        self.assertEqual(list(r['needs']), ['/self/shop/rewardOffer'])
+        s = self.engine.restore_session(s.save())
+        self.assertEqual([(p['id'], p['row'], p['col'], p['dir']) for p in s.view()['state']['self']['board']],
+                         [(CARD['id'][:-1] + 'b', 10, 5, 'UP')])
+
     def test_return_equipment_and_keep_high_water(self):
         st = state()
         st['self']['hand'][0] = dict(CARD, uid=9, items=[ITEM], itemUids=[6])

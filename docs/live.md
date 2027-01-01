@@ -168,7 +168,7 @@ engine.squad({"chess_char_5_diy1_a": {"charId": "char_1050_chen3", "skillIndex":
 - `action` 包含 `op`、从零开始的 `slot`、`id` 和整数 `price`。`buy` 使用商店槽位，`sell` 还要传 `area`（hand 或 board）与 `uid`，槽位对应输入数组下标。`reward` 使用 `rewardOffer.slots` 的下标且价格为零。一次可多选时传入该奖励的 `picks` 和 `taken`。
 - `stats` 沿用决策接口的回合计数。`extra` 是回合内的技能计数，`counters` 是跨回合计数。已知初始值时传空对象，未知时省略。远见和奇迹达到金币档位时，须在 `counters` 中显式提供已领档数 `bondaddon:visi:paid` 和 `bondaddon:mira:paid`，未领填 0。缺少对应计数时，结果省略 `funds` 和 `fundsDelta`。同回合后续交易沿用 `patch.stats`，新回合仅继承跨回合计数并重置回合计数。
 
-返回的 `status` 为 `exact`、`partial` 或 `rejected`。只消费 `patch` 中存在的字段。持仓按变动的整行替换，`fundsDelta` 仅供解释，禁止再加到返回的余额上。`rewards` 表示队首是否消耗及新增奖励，不填充未展示的卡牌。随机抽取、缺失计数和合成位置不唯一时，查看 `reason`、`observe` 及可选的 `rackSlots`、`boardSlots`。未返回的待观察行不能当作未变化。推演成功不证明输入已生效，调用方应在下一次正常观察时校准。
+返回的 `status` 为 `exact`、`partial` 或 `rejected`。只消费 `patch` 中存在的字段。持仓按变动的整行替换，`fundsDelta` 仅供解释，禁止再加到返回的余额上。`rewards` 表示队首是否消耗及新增奖励，不填充未展示的卡牌。随机抽取或缺失计数时，查看 `reason`、`observe` 及可选的 `rackSlots`、`boardSlots`。未返回的待观察行不能当作未变化。场上有多名同名干员合成时，精锐干员落在行号最大的一格，行号相同取列号最大的，朝向沿用该格原干员。推演成功不证明输入已生效，调用方应在下一次正常观察时校准。
 
 换货影响商店时，`observe` 包含 `shop`，调用方须丢弃旧货架缓存。随机赠装可能参与合成时，穿戴装备的区域也会列为待观察，结果不返回依赖抽取结果的持仓、UID、合成和奖励计数。
 
