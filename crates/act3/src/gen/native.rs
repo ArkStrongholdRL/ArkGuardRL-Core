@@ -158,32 +158,57 @@ pub struct GenRs {
     leader: Option<Box<GenRs>>,
     hidden: Option<Box<GenRs>>,
     formation: Option<Box<formation::Model>>,
-    lean: bool,
+    format: Format,
     student: Option<Box<student::Student>>,
     net: Net, tab: Tab, pub path: String, pub version: String, isa: IsaKind,
+}
+
+/// What a bundle's header settles, once, at load. Nothing after this reads the header.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Format {
+    /// Approximate activations and reused projections, as the weights were released with.
+    lean: bool,
+    /// Carries the second-stage layout model and may carry leader and hidden-round generators.
+    formation: bool,
+    /// Carries the distilled one-pass layout.
+    student: bool,
+    /// Greedy play of a summon. True: its gate alone decides field or stay, then its best tile (AlphaArk v0.4.0).
+    /// False: "stay" is weighed against each single tile, as the older generators were released with.
+    summon_gate: bool,
+}
+impl Format {
+    fn of(magic: &[u8]) -> Option<Format> {
+        let plain = Format { lean: false, formation: false, student: false, summon_gate: false };
+        Some(match magic {
+            // 2: trained terrain weights. 3: the layer-potential input. 4: the summon phase. An engine without them refuses the file.
+            b"SHGENRS1" | b"SHGENRS2" | b"SHGENRS3" | b"SHGENRS4" => plain,
+            b"SHFAST01" => Format { student: true, ..plain },
+            b"SHFORM01" => Format { lean: true, formation: true, summon_gate: true, ..plain },
+            _ => return None,
+        })
+    }
 }
 
 impl GenRs {
     /// read an export_gen_rs.py bundle
     pub fn load(path: &str) -> Result<GenRs, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("ECON_GEN_RS {}: {}", path, e))?;
-        // SHGENRS2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it);
-        // SHGENRS3: with the layer-potential input
-        if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2" && &bytes[..8] != b"SHGENRS3" && &bytes[..8] != b"SHGENRS4" && &bytes[..8] != b"SHFORM01" && &bytes[..8] != b"SHFAST01") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
+        let format = bytes.get(..8).filter(|_| bytes.len() >= 16).and_then(Format::of)
+            .ok_or_else(|| format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path))?;
         let (head, floats) = read_weights(&bytes, "ECON_GEN_RS", path)?;
-        Self::from_parts(path, head, floats, &bytes[..8])
+        Self::from_parts(path, head, floats, format)
     }
 
-    fn from_parts(path:&str, head:Value, mut floats:Vec<f32>, magic:&[u8]) -> Result<GenRs,String> {
+    fn from_parts(path:&str, head:Value, mut floats:Vec<f32>, format: Format) -> Result<GenRs,String> {
         // Extract optional round-specific generators from the end, in reverse
         // export order. Only one of them is run on any given request.
         let mut take = |key: &str| -> Result<Option<Box<GenRs>>, String> {
             let desc = &head[key];
-            if magic != b"SHFORM01" || !desc.is_object() { return Ok(None); }
+            if !format.formation || !desc.is_object() { return Ok(None); }
             let first = desc["offset"].as_u64().ok_or("missing proposal offset")? as usize;
             if first == 0 || first >= floats.len() { return Err(format!("invalid {key} offset")); }
             let h = json!({"cfg":desc["cfg"],"tensors":desc["tensors"],"tab":head["tab"]});
-            Ok(Some(Box::new(Self::from_parts(path, h, floats.split_off(first), b"SHFORM01")?)))
+            Ok(Some(Box::new(Self::from_parts(path, h, floats.split_off(first), format)?)))
         };
         let hidden = take("hidden_proposal")?;
         let leader = take("leader_proposal")?;
@@ -215,14 +240,13 @@ impl GenRs {
         if let Some(te) = &net.teremb { let n = te.len() / d; if tab.terrain.iter().any(|r| r.iter().any(|&x| x as usize >= n)) { return Err(format!("ECON_GEN_RS {}: terrain ids past the embedding", path)); } }
         if net.gate.is_some() && t.get("sumids").is_none() { return Err(format!("ECON_GEN_RS {}: the summon phase without tab.sumids", path)); }
         if net.fs != 8 + tab.nbond + tab.ngk || net.fg != 8 + 3 * tab.nbond || net.fe != tab.ne { return Err("ECON_GEN_RS: the tables do not match the weights".into()); }
-        let student = if magic == b"SHFAST01" {
+        let student = if format.student {
             Some(serde_json::from_value(head["student"].clone()).map_err(|e| format!("invalid placement student: {e}"))?)
         } else { None };
-        let lean = magic == b"SHFORM01";
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         let net = {
             let mut net = net;
-            if lean {
+            if format.lean {
                 for layer in &mut net.layers {
                     for lin in [&mut layer.qkv, &mut layer.out, &mut layer.ff1, &mut layer.ff2] {
                         lin.w.enable_dense();
@@ -234,13 +258,13 @@ impl GenRs {
             }
             net
         };
-        let formation = if lean && head["formation"].is_object() {
+        let formation = if format.formation && head["formation"].is_object() {
             Some(serde_json::from_value(head["formation"].clone()).map_err(|e| format!("invalid formation model: {e}"))?)
         } else { None };
         if leader.iter().chain(&hidden).any(|l| l.has_summon()!=net.sumemb.is_some()) {
             return Err("leader and normal summon modes differ".into());
         }
-        Ok(GenRs { leader, hidden, formation, lean, student, net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
+        Ok(GenRs { leader, hidden, formation, format, student, net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
     }
 
     fn proposal_model(&self, s: &Value) -> &Self {
@@ -665,5 +689,20 @@ impl GenRs {
         let (plan, src) = match &props[0].0 { Some(p) => (p.clone(), "greedy"), None => (start.clone(), "start") };
         let fb = if cand.len() > 1 || nill == 0 { Value::Null } else { json!(format!("no legal proposal ({})", props.iter().find_map(|x| x.1.clone()).unwrap_or_default())) };
         Ok(reply(&plan, src, fb, nill, json!(cand)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Format;
+
+    #[test]
+    fn only_formation_bundles_play_summons_by_the_gate() {
+        for magic in [b"SHGENRS1", b"SHGENRS2", b"SHGENRS3", b"SHGENRS4", b"SHFAST01"] {
+            assert!(!Format::of(magic).unwrap().summon_gate);
+        }
+        assert!(Format::of(b"SHFORM01").unwrap().summon_gate);
+        // Trained on other routes, which this engine does not compute.
+        assert_eq!(Format::of(b"SHGENRS5"), None);
     }
 }

@@ -49,7 +49,7 @@ impl GenRs {
         }
         let nn = 1 + sn + nt;
         let mut x = vec![0f32; nn * d];
-        projections::token::<I>(sn, &px, &mut x[d..(1 + sn) * d], &n.piece_in.0, &n.piece_in.1, self.lean, &c.cache.piece);
+        projections::token::<I>(sn, &px, &mut x[d..(1 + sn) * d], &n.piece_in.0, &n.piece_in.1, self.format.lean, &c.cache.piece);
         // the summon phase: hp = piece_in(px) + sumemb(the slot's summon kind) (row 0: not a summon, zeros)
         if let (true, Some(se)) = (f.sm_on, &n.sumemb) {
             for s in 0..sn { if f.smid[s] != 0 { for (v, w) in x[(1 + s) * d..(2 + s) * d].iter_mut().zip(&se[f.smid[s] * d..(f.smid[s] + 1) * d]) { *v = *v + *w; } } }
@@ -133,7 +133,7 @@ impl GenRs {
             row[32..40].copy_from_slice(&n.clsemb[f.tcls[j] as usize * 8..][..8]);
             row[40..46].copy_from_slice(&[rt[0] / 8.0, rt[1], rt[2] / 8.0, occ[j], into[j], back[j]]);
         }
-        projections::token::<I>(nt, &tx, &mut x[(1 + sn) * d..], &n.tile_in.0, &n.tile_in.1, self.lean, &c.cache.tile);
+        projections::token::<I>(nt, &tx, &mut x[(1 + sn) * d..], &n.tile_in.0, &n.tile_in.1, self.format.lean, &c.cache.tile);
         // terrain: ht = tile_in(tx) + teremb(terrain of the tile), before the place head's copy and the token type
         if let Some(te) = &n.teremb {
             for j in 0..nt { for (v, w) in x[(1 + sn + j) * d..(2 + sn + j) * d].iter_mut().zip(&te[c.ter[j] * d..(c.ter[j] + 1) * d]) { *v += *w; } }
@@ -152,16 +152,16 @@ impl GenRs {
             gx.push(npl as f32 / 10.0);
             let mut h1 = vec![0f32; d];
             I::gemm(&gx, 1, &n.glob_in.0.w, Some(&n.glob_in.0.b), &mut h1);
-            if self.lean { fastmath::gelu(&mut h1); } else { I::gelu(&mut h1); }
+            if self.format.lean { fastmath::gelu(&mut h1); } else { I::gelu(&mut h1); }
             I::gemm(&h1, 1, &n.glob_in.1.w, Some(&n.glob_in.1.b), &mut x[..d]);
         }
         for t in 0..nn {
             let ty = if t == 0 { 0 } else if t <= sn { 1 } else { 2 };
             for (v, w) in x[t * d..(t + 1) * d].iter_mut().zip(&n.typ[ty * d..(ty + 1) * d]) { *v += *w; }
         }
-        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers, if self.lean { 1 + sn } else { nn }, Some(&c.cache));
+        encode_layers::<I>(&mut x, nn, d, n.heads, &n.layers, if self.format.lean { 1 + sn } else { nn }, Some(&c.cache));
         let mut h = vec![0f32; nn * d];
-        if self.lean { fastmath::norm(&x, 1+sn, &n.norm, &mut h); }
+        if self.format.lean { fastmath::norm(&x, 1+sn, &n.norm, &mut h); }
         else { layer_norm(&x, nn, &n.norm, &mut h); }
         let hg = &h[..d];
         let hp = |s: usize| &h[(1 + s) * d..(2 + s) * d];
@@ -207,7 +207,7 @@ impl GenRs {
             for (q, &p) in sp.iter().enumerate() { hin[q * 2 * d..q * 2 * d + d].copy_from_slice(hp(f.fsl[p])); hin[q * 2 * d + d..(q + 1) * 2 * d].copy_from_slice(hg); }
             let mut h1 = vec![0f32; sp.len() * d];
             I::gemm(&hin, sp.len(), &n.piece_head.0.w, Some(&n.piece_head.0.b), &mut h1);
-            if self.lean { fastmath::gelu(&mut h1); } else { I::gelu(&mut h1); }
+            if self.format.lean { fastmath::gelu(&mut h1); } else { I::gelu(&mut h1); }
             let mut out = vec![0f32; sp.len()];
             I::gemm(&h1, sp.len(), &n.piece_head.1.w, Some(&n.piece_head.1.b), &mut out);
             for (q, &p) in sp.iter().enumerate() { plog[p] = out[q]; }
@@ -229,7 +229,7 @@ impl GenRs {
         let mut pu = vec![0f32; sp.len() * dh];
         { let mut hin = vec![0f32; sp.len() * d]; for (q, &p) in sp.iter().enumerate() { hin[q * d..(q + 1) * d].copy_from_slice(hp(f.fsl[p])); } I::gemm(&hin, sp.len(), &n.pu.w, Some(&n.pu.b), &mut pu); }
         let mut tv = vec![0f32; nt * dh];
-        if self.lean {
+        if self.format.lean {
             c.cache.position.borrow_mut().project(nt, &ht0, &mut tv, |r, x, out| {
                 I::gemm(x,r,&n.tv.w,Some(&n.tv.b),out);
             });
@@ -294,7 +294,7 @@ impl GenRs {
         }
         let nr = ent.len();
         let mut zl = vec![0f32; nr * dh];
-        if self.lean {
+        if self.format.lean {
             fastmath::norm(&z, nr, &n.ph_ln, &mut zl);
             fastmath::gelu(&mut zl);
         } else {
@@ -303,7 +303,7 @@ impl GenRs {
         }
         let mut z2 = vec![0f32; nr * dh];
         I::gemm(&zl, nr, &n.ph2.w, Some(&n.ph2.b), &mut z2);
-        if self.lean { fastmath::gelu(&mut z2); } else { I::gelu(&mut z2); }
+        if self.format.lean { fastmath::gelu(&mut z2); } else { I::gelu(&mut z2); }
         let mut ll = vec![0f32; nr];
         I::gemm(&z2, nr, &n.ph4.w, Some(&n.ph4.b), &mut ll);
         let mut rows: Vec<Vec<(u32, f32)>> = vec![vec![]; pn];
@@ -386,14 +386,14 @@ impl GenRs {
         let (mut cur_t, mut cur_d) = f.start();
         for k in 0..pn {
             let staged;
-            let so = if k == 0 && self.lean && self.formation.is_some() {
+            let so = if k == 0 && self.format.lean && self.formation.is_some() {
                 if c.first.get().is_none() {
                     let first = self.step::<I>(c, &cur_t, &cur_d, None);
                     let _ = c.first.set(first);
                 }
                 c.first.get().unwrap()
             } else {
-                let u_piece = if !greedy && self.lean { Some(u[k*2]) } else { None };
+                let u_piece = if !greedy && self.format.lean { Some(u[k*2]) } else { None };
                 staged = self.step_for::<I>(c, &cur_t, &cur_d, None, u_piece);
                 &staged
             };
@@ -403,9 +403,7 @@ impl GenRs {
                 let stay = (f.tiles.len() * 4) as u32;
                 for p in 0..pn {
                     if !so.sel[p] { continue; }
-                    // A summon's gate alone decides field or stay, then its best tile (AlphaArk v0.4.0). Weighed together, one
-                    // tile's share of "field" loses to the whole of "stay". Older generators keep the decoding they shipped with.
-                    let gated = self.lean && f.sm_on && f.late[p] && so.rows[p].iter().any(|e| e.0 != stay);
+                    let gated = self.format.summon_gate && f.sm_on && f.late[p] && so.rows[p].iter().any(|e| e.0 != stay);
                     for &(td, l) in &so.rows[p] {
                         if gated && (td == stay) == (so.glog[p] >= 0.0) { continue; }
                         let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; }

@@ -1,4 +1,6 @@
 //! Placement proposals from native bundles and the legacy generator server.
+#[cfg(feature = "native-placement")]
+use super::model::PlacementModel;
 use super::plan::{gen_check, plan_of_json, sig_of};
 use crate::game::{Game, Plan};
 use crate::jsv::{self, jn};
@@ -39,7 +41,7 @@ fn legacy_model(boss: bool) -> Option<&'static crate::gen::GenRs> {
 /// Applies to the CLI generator. Explicit pool jobs inspect their own weights.
 pub fn direct_formation(_boss: bool) -> bool {
     #[cfg(feature = "native-placement")]
-    { legacy_model(_boss).is_some_and(|m| m.is_formation()) }
+    { legacy_model(_boss).is_some_and(|m| m.direct()) }
     #[cfg(not(feature = "native-placement"))]
     { false }
 }
@@ -102,14 +104,14 @@ impl<'a> Generator<'a> {
     #[cfg(feature = "native-placement")]
     pub fn legacy(cfg: &'a GenCfg, boss: bool) -> Self {
         let model = legacy_model(boss);
-        let scorer = if model.is_some_and(|m|m.is_formation()) || (boss && !scorer_leader()) { None } else { crate::gen::scorer() };
+        let scorer = if model.is_some_and(|m|m.direct()) || (boss && !scorer_leader()) { None } else { crate::gen::scorer() };
         let scoring_model = scorer.and_then(|_| crate::gen::rs_normal().or_else(crate::gen::rs));
         Self { cfg, alternatives: false, backend: NativeGenerator { model, scoring_model, scorer, samples: scorer_k(), gate: scorer_gate() } }
     }
 
     #[cfg(feature = "native-placement")]
     pub fn native(cfg: &'a GenCfg, model: &'a crate::gen::GenRs, scorer: Option<&'a crate::gen::ScorerRs>) -> Self {
-        let scorer = if model.is_formation() { None } else { scorer };
+        let scorer = if model.direct() { None } else { scorer };
         Self { cfg, alternatives: false, backend: NativeGenerator { model: Some(model), scoring_model: Some(model), scorer, samples: 16.0, gate: 0.0 } }
     }
 }
@@ -131,7 +133,7 @@ impl crate::placement::PlacementProvider for Generator<'_> {
         #[cfg(feature = "native-placement")]
         let (status, out, r) = {
             let scorer = self.backend.scorer;
-            if self.backend.model.is_some_and(|m| m.is_formation()) {
+            if self.backend.model.is_some_and(|m| m.direct()) {
                 body["mode"] = json!("b");
             }
             if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(self.backend.samples); body["plans"] = json!(true); }
@@ -139,7 +141,7 @@ impl crate::placement::PlacementProvider for Generator<'_> {
             // fields them (not with the scorer's candidate pick: the scorer has no summon input)
             if scorer.is_none() && self.backend.model.map(|m| m.has_summon()).unwrap_or(false) { body["state"]["summons"] = request.summons; }
             #[cfg(feature="legacy-tools")]
-            if self.backend.model.is_some_and(|m| m.is_formation()) {
+            if self.backend.model.is_some_and(|m| m.direct()) {
                 static SAMPLE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
                 if let Some(salt)=SAMPLE.get_or_init(||std::env::var("ECON_FORMATION_SAMPLE").ok()?.parse().ok()){
                     body["formation_sample"]=json!(request.seed ^ *salt);
