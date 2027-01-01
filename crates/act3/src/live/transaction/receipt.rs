@@ -1,5 +1,5 @@
 //! Compatibility receipts for the caller. Only the live Game supplies engine state.
-use super::{int, list, Game, Res, TEMP_SIZE};
+use super::{int, list, text, Game, Res, TEMP_SIZE};
 use super::{output, Screen};
 use serde_json::{json, Value};
 
@@ -123,6 +123,19 @@ pub(super) fn describe(
     let mut board = vec![];
     let mut rack = vec![];
     let mut overflow = false;
+    // A shop reward can merge two deployed copies. Both old tiles must be read again.
+    if op == "reward" && g.stats.merges > merges.0 {
+        board = list(before, "board")
+            .iter()
+            .filter(|p| text(p, "kind") == Some("chess") && g.find(p["uid"].as_u64().unwrap() as u32).is_none())
+            .map(|p| json!([p["row"], p["col"]]))
+            .collect();
+        if board.len() > 1 {
+            reasons.push("reward merge tile");
+        } else {
+            board.clear();
+        }
+    }
     if live.unknown_command {
         observe.push("command");
         reasons.push("random command");
