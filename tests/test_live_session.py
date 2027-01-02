@@ -346,6 +346,16 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(s.issue(1, out['steps'][0])['applied'])
         self.assertEqual(s.arrange([[1, '9,3', 'RIGHT']])['steps'], [])
 
+    def test_arrange_moves_from_the_temp_row_and_waits_for_a_choice(self):
+        st = self.field()
+        st['self']['temp'][0] = dict(CARD, uid=5)
+        steps, board, _ = self.arranged(st, [[5, '9,3', 'RIGHT']])
+        self.assertEqual((steps[0]['from']['area'], board['9,3'][0]), ('temp', 5))
+        st = self.field(('9,3', dict(CARD, uid=1)))
+        st['match']['bondChoice'] = dict(groups=[['yanShip'], ['investShip']], picked=None)
+        out = self.engine.session(st, version=VERSION, stats={}).arrange([[1, '10,3', 'RIGHT']])
+        self.assertEqual((out['status'], out['observe']), ('partial', ['bonds']), out)
+
     def test_arrange_says_why_it_cannot(self):
         s = self.engine.session(self.field(('9,3', dict(CARD, uid=1)), hand=[dict(CARD, uid=2)], cap=1),
                                 version=VERSION, stats={})

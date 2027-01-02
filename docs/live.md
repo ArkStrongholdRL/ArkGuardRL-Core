@@ -95,7 +95,7 @@ Harness 识别画面并发送操作。Core 用 Game 执行动作，按 Harness �
 有会话时，`session.arrange(out['plan'], out['summons'])` 把目标布阵换成按顺序执行的动作，每个都能直接交给 `issue`（场上和手牌之间、场上之间的拖动，含换向），调用本身不改变会话。退回手牌的动作要用拖动执行（重构体只能拖回手牌，不能撤回）。它不穿戴装备，`equips` 仍由调用方处理。
 
 - `{status: 'ok', steps, left}`：`steps` 已在会话副本上逐个执行过。`left` 是目标没有提到、又撤不回的召唤物数量。
-- `{status: 'partial', observe}`：先读这些字段。
+- `{status: 'partial', observe}`：先读这些字段。盟约待选等 `issue` 不接受走位的状态也按它的返回格式给出，带 `reason`。
 - `{status: 'unsolvable', reason}`：目标违反部署规则，或没有可用的挪动顺序。
 
 同一干员且装备相同的几份视为一样：已站在目标格上的保持不动，召唤物跟随格子而不是 UID。先放干员再放召唤物；一次拖动做不到时，才先挪开挡路的单位或它的主人（主人走远后，够不到的召唤物回手牌）。不保证步数最少。可放格子取会话读到的 `deployTiles`，也可用 `deploy_tiles` 传入。
