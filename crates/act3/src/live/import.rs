@@ -137,7 +137,8 @@ pub(crate) fn seat<'d>(sh: &'d Shared, req: &Value) -> Res<(Game<'d>, Option<Vec
     let state = req.get("state").ok_or("no state")?;
     let (m, own) = (state.get("match").ok_or("state.match")?, state.get("self").ok_or("state.self")?);
     let mut g = base(sh, state)?;
-    g.round = int(m, "round").filter(|&r| d.supports_round(r)).ok_or("match.round")?;
+    // Round 0 is the briefing before the first round, where the extra bonds are chosen.
+    g.round = int(m, "round").filter(|&r| r == 0 || d.supports_round(r)).ok_or("match.round")?;
     let known = set_match(&mut g, state, &req["enemyScale"]);
     let mut item_uid = 1_000_000;
     let mut decode = |v| piece(d, v, None, || { item_uid += 1; item_uid });
