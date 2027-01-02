@@ -185,6 +185,14 @@ class LiveSession:
     def _request(self, method, **kwargs):
         return json.loads(self._session.request(json.dumps(dict(method=method, **kwargs))))
 
+    def arrange(self, plan, summons=(), deploy_tiles=None):
+        """The moves that turn the board into `layout`'s {plan, summons}, as actions for `issue`, in order.
+
+        {status: 'ok', steps, left}, {status: 'unsolvable', reason} or {status: 'partial', observe}. Nothing is changed.
+        """
+        extra = {} if deploy_tiles is None else dict(deployTiles=deploy_tiles)
+        return self._request('arrange', plan=plan, summons=list(summons), **extra)
+
     def issue(self, seq, action):
         """Advance Game once for this sequence number."""
         return self._request('issue', seq=seq, action=action)
