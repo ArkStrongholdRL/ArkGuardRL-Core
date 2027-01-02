@@ -1,5 +1,7 @@
 //! Calibrate only the fields supplied in a frame.
 use super::*;
+use crate::game::Loc;
+use std::collections::BTreeSet;
 
 fn merge(dst: &mut Value, src: &Value) -> Res<()> {
     for (key, v) in src.as_object().ok_or("expected object")? {
@@ -181,7 +183,20 @@ impl Session<'_> {
         let g = &mut self.game;
         let screen = &mut self.screen;
         let before = screen.needs.keys().filter(|k| view::is_holding(k)).cloned().collect::<Vec<_>>();
+        let orphaned = g.orphaned_summons();
         slots::correct(g, screen, req)?;
+        let left = g.rehome_summons();
+        // A mark goes once its summon has an owner again; until then only reading its cell removes it.
+        let cells: BTreeSet<String> = left.iter().map(|x| slots::path_of(x.1)).collect();
+        screen.needs.retain(|key, why| why != NO_OWNER || cells.contains(key));
+        for (summon, loc) in left {
+            // Asked once, when the owner goes: reading the cell again settles it, whatever it says.
+            // The queue behind the temp row cannot be read.
+            let hidden = matches!(loc, Loc::Temp(i) if i >= TEMP_SIZE);
+            if !orphaned.contains_key(&summon) && !hidden {
+                screen.needs.insert(slots::path_of(loc), NO_OWNER.into());
+            }
+        }
         if before.iter().any(|p| !screen.needs.contains_key(p)) {
             let live = g.live.as_mut().unwrap();
             live.unknown_items = 0;

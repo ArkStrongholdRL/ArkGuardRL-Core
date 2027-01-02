@@ -11,6 +11,7 @@ pub(super) use view::path;
 const SCHEMA: u32 = 5;
 const ROUND_STATS: [&str; 8] = ["steps", "buys", "sells", "spent", "refreshes", "gainedChess", "arts", "extra"];
 const OCCUPIED: &str = "occupied, identity unknown";
+const NO_OWNER: &str = "summon owner unknown";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Screen {
