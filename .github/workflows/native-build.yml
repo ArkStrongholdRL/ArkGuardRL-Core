@@ -102,23 +102,63 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # A tag drafts a release with the wheels. Other projects install them by URL.
+  # Push a tag to release. An annotated tag publishes with its message as the notes:
+  #   git tag -a v1.2.3 --cleanup=verbatim -F notes.md && git push origin v1.2.3
+  # (verbatim keeps the Markdown headings). A lightweight tag only drafts the release.
   release:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: wheel-*
           merge-multiple: true
           path: dist
-      - name: Draft the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Create the release
         run: |
           ls dist/arkguardrl_core-"${GITHUB_REF_NAME#v}"-*.whl
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes dist/*.whl
+          # checkout leaves a lightweight copy of the pushed tag.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ]; then
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*.whl
+            # A release made with this token starts no workflow by itself.
+            gh workflow run mirror-cnb.yml --ref main -f tag="$GITHUB_REF_NAME"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes dist/*.whl
+          fi
+
+  # Mac runners can queue for hours, so this wheel joins the release after it is out.
+  macos:
+    if: github.ref_type == 'tag'
+    needs: release
+    runs-on: macos-15
+    permissions:
+      actions: write
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the pinned Rust
+        run: rustup toolchain install
+      - run: python -m pip wheel . --no-deps -w dist
+      - run: python -m pip install dist/*.whl
+      - name: Import the extension
+        run: cd / && python -c "from arkguardrl_core import _act3; print(len(_act3.BANDS), 'commanders')"
+      - name: Add the wheel to the release
+        run: |
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/arkguardrl_core-"${GITHUB_REF_NAME#v}"-*.whl
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false ]; then
+            gh workflow run mirror-cnb.yml --ref main -f tag="$GITHUB_REF_NAME"
+          fi
