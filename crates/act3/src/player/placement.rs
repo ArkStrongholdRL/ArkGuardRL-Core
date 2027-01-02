@@ -121,7 +121,7 @@ impl<'d> Game<'d> {
     }
     fn reorient(&mut self, uid: u32, dir: Dir) -> R {
         let p = self.piece(uid).unwrap();
-        if p.dir.unwrap_or(Dir::Right) == dir { return Ok(()); }
+        if p.dir == Some(dir) { return Ok(()); }
         if p.kind == Kind::Chess { if let Some(Loc::Board(k)) = self.find(uid) { if !self.room_for_out_of_range(uid, k, dir) { return Err(ERR_HAND_FULL); } } }
         self.piece_mut(uid).unwrap().dir = Some(dir);
         self.recompute();

@@ -251,6 +251,14 @@ class SessionTest(unittest.TestCase):
             if not known:
                 self.assertEqual([p[:2] for p in out['summons']], [[SUMMON['id'], 1]])
 
+    def test_issued_turn_records_an_unread_facing(self):
+        st = state()
+        st['self']['board'] = [dict(CARD, uid=1, row=9, col=3)]
+        s = self.engine.session(st, version=VERSION, stats={})
+        tile = dict(area='board', row=9, col=3)
+        self.assertTrue(s.issue(1, dict(op='move', uid=1, to=tile, dir='RIGHT'))['applied'])
+        self.assertEqual(s.view()['state']['self']['board'][0]['dir'], 'RIGHT')
+
     def test_explicit_observation_overrides_prediction(self):
         s = self.start()
         s.issue(1, BUY)
