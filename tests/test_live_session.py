@@ -71,6 +71,18 @@ class SessionTest(unittest.TestCase):
         uid = v['state']['self']['hand'][9]['uid']
         self.assertTrue(s.issue(v['seq'] + 1, dict(op='sell', uid=uid))['applied'])
 
+    def test_inputs_before_the_first_round(self):
+        st = state()
+        st['match']['round'] = 0
+        for phase in ('diy', 'econ'):
+            arrays, _ = self.engine.inputs(st, phase)
+            # The global token: its round column and the round's share of the match.
+            self.assertEqual((arrays['ti'][0, 3], arrays['tf'][0, 0]), (0, 0), phase)
+        for bad in (-1, 16):
+            st['match']['round'] = bad
+            with self.assertRaisesRegex(RuntimeError, 'match[.]round'):
+                self.engine.inputs(st, 'econ')
+
     def test_checkpoint_and_correction(self):
         s = self.start()
         for i in range(2):
