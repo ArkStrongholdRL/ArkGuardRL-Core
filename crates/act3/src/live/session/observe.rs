@@ -1,5 +1,6 @@
 //! Calibrate only the fields supplied in a frame.
 use super::*;
+use crate::game::Loc;
 use std::collections::BTreeSet;
 
 fn merge(dst: &mut Value, src: &Value) -> Res<()> {
@@ -190,7 +191,9 @@ impl Session<'_> {
         screen.needs.retain(|key, why| why != NO_OWNER || cells.contains(key));
         for (summon, loc) in left {
             // Asked once, when the owner goes: reading the cell again settles it, whatever it says.
-            if !orphaned.contains_key(&summon) {
+            // The queue behind the temp row cannot be read.
+            let hidden = matches!(loc, Loc::Temp(i) if i >= TEMP_SIZE);
+            if !orphaned.contains_key(&summon) && !hidden {
                 screen.needs.insert(slots::path_of(loc), NO_OWNER.into());
             }
         }

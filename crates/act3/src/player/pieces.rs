@@ -1,7 +1,7 @@
 //! server/match/player/pieces.js
 use super::free_slot;
 use crate::data::CId;
-use crate::game::{Game, HAND_SIZE, Holder, Key, Kind, Loc, Piece, TEMP_SIZE};
+use crate::game::{Dir, Game, HAND_SIZE, Holder, Key, Kind, Loc, Piece, TEMP_SIZE};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -231,20 +231,26 @@ impl<'d> Game<'d> {
         }
         out
     }
-    /// Hands orphaned summons to the one operator on the field still short of them, by the count each brings. An
-    /// observation that replaces an operator gives it a new uid. → the cells left without an owner
+    /// Hands orphaned summons to the one operator on the field that can own them: still short of that summon by the
+    /// count it brings, and reaching every one of them standing on the field. Where two groups could claim more
+    /// than it is short of, neither is handed over. An observation that replaces an operator gives it a new uid.
+    /// → the cells left without an owner
     pub fn rehome_summons(&mut self) -> Vec<((u32, u16), Loc)> {
-        let mut left = vec![];
-        for ((old, tid), cells) in self.orphaned_summons() {
+        let groups: Vec<_> = self.orphaned_summons().into_iter().map(|((old, tid), cells)| {
             let held = self.token_count_of(old, tid);
-            let mut heirs = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).filter(|x| {
-                self.d.econ().placeable_tokens(x.1.id).into_iter().any(|(t, n)| t == tid && self.token_count_of(x.1.uid, tid) + held <= n)
-            }).map(|x| x.1.uid);
-            let heir = heirs.next();
-            let only = heirs.next().is_none();
-            drop(heirs);
-            match heir.filter(|_| only) {
-                Some(uid) => for loc in cells {
+            let heirs: Vec<u32> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess && self.could_own(x.0, &x.1, tid, &cells)).map(|x| x.1.uid).collect();
+            (old, tid, cells, held, heirs)
+        }).collect();
+        let mut left = vec![];
+        for (old, tid, cells, _, heirs) in &groups {
+            let only = (heirs.len() == 1).then(|| heirs[0]).filter(|uid| {
+                let claimed: i64 = groups.iter().filter(|g| g.1 == *tid && g.4.contains(uid)).map(|g| g.3).sum();
+                let cid = self.piece(*uid).map(|p| p.id);
+                let brings = cid.and_then(|c| self.d.econ().placeable_tokens(c).into_iter().find(|x| x.0 == *tid));
+                brings.is_some_and(|x| self.token_count_of(*uid, *tid) + claimed <= x.1)
+            });
+            match only {
+                Some(uid) => for &loc in cells {
                     match loc {
                         Loc::Board(k) => if let Some(p) = self.board.get_mut(k) { p.owner_uid = Some(uid); },
                         Loc::Hand(i) => if let Some(p) = &mut self.hand[i] { p.owner_uid = Some(uid); },
@@ -252,10 +258,22 @@ impl<'d> Game<'d> {
                         Loc::Equipped { .. } => {}
                     }
                 },
-                None => left.extend(cells.into_iter().map(|loc| ((old, tid), loc))),
+                None => left.extend(cells.iter().map(|&loc| ((*old, *tid), loc))),
             }
         }
         left
+    }
+    fn could_own(&self, key: Key, owner: &Piece, tid: u16, cells: &[Loc]) -> bool {
+        if !self.d.econ().placeable_tokens(owner.id).into_iter().any(|x| x.0 == tid && self.token_count_of(owner.uid, tid) < x.1) { return false; }
+        // An unread facing could be any of the four.
+        let facings = owner.dir.map_or(vec![Dir::Up, Dir::Right, Dir::Down, Dir::Left], |d| vec![d]);
+        cells.iter().all(|&loc| {
+            let Loc::Board(k) = loc else { return true };
+            let Some(mut p) = self.board.get(k).cloned() else { return false };
+            p.owner_uid = Some(owner.uid);
+            let mut probe = self.clone();
+            facings.iter().any(|&d| probe.legal(&p, k.0, k.1, Some((key, owner.uid, d))))
+        })
     }
     /// grantTokensFor(owner)
     pub fn grant_tokens_for(&mut self, owner_uid: u32) {

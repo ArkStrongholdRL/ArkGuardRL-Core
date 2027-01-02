@@ -488,6 +488,25 @@ class SessionTest(unittest.TestCase):
         s.observe(12, {}, hand={slot: dict(kind='token', id='token_10028_vigil_wolf')})
         self.assertNotIn(path, s.view()['needs'])
 
+    def test_two_summons_do_not_race_for_one_owner(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        vigil = dict(kind='chess', id='chess_char_3_14_a', dir='RIGHT')
+        st = state()
+        st['match']['round'] = 12
+        st['self']['board'] = [dict(vigil, uid=7, row=9, col=3), dict(wolf, uid=9, ownerUid=7, row=9, col=4, dir='RIGHT'),
+                               dict(vigil, uid=8, row=12, col=3), dict(wolf, uid=10, ownerUid=8, row=12, col=4, dir='RIGHT')]
+        s = self.engine.session(st, version=VERSION, stats={})
+        hidden = dict(occupied=True)
+        s.observe(1, {}, board={(9, 3): hidden, (12, 3): hidden})
+        s.observe(2, {}, board={(12, 3): vigil})
+        s.observe(3, {}, board={(9, 3): vigil})
+        own = s.view()['state']['self']['board']
+        owners = {(p['row'], p['col']): p['uid'] for p in own if p['kind'] == 'chess'}
+        held = {(p['row'], p['col']): p['ownerUid'] for p in own if p['kind'] == 'token'}
+        # Reading only the far operator leaves the near wolf's owner open until that tile is read again.
+        for (row, col), owner in held.items():
+            self.assertEqual(owner, owners[row, 3])
+
     def test_takeover_does_not_infer_summon_owner(self):
         st = state()
         st['match']['round'] = 12
