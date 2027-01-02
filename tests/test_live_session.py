@@ -474,15 +474,18 @@ class SessionTest(unittest.TestCase):
         # The owner's tile reads empty first: nothing can take the summon over yet.
         s.observe(1, {}, board={(9, 3): None})
         self.assertIn(path, s.view()['needs'])
+        # Reading something else leaves the question open.
+        s.observe(9, {'self': {'funds': 3}})
+        self.assertIn(path, s.view()['needs'])
         # A later frame shows who it is, and the summon goes to them.
-        s.observe(2, {}, board={(9, 3): dict(kind='chess', id='chess_char_3_14_b')})
+        s.observe(10, {}, board={(9, 3): dict(kind='chess', id='chess_char_3_14_b')})
         own = s.view()['state']['self']
         self.assertEqual(own['hand'][slot]['ownerUid'], own['board'][0]['uid'])
         self.assertNotIn(path, s.view()['needs'])
         # With nobody left, reading the cell again settles it and moves are not blocked for good.
-        s.observe(3, {}, board={(9, 3): None})
+        s.observe(11, {}, board={(9, 3): None})
         self.assertIn(path, s.view()['needs'])
-        s.observe(4, {}, hand={slot: dict(kind='token', id='token_10028_vigil_wolf')})
+        s.observe(12, {}, hand={slot: dict(kind='token', id='token_10028_vigil_wolf')})
         self.assertNotIn(path, s.view()['needs'])
 
     def test_takeover_does_not_infer_summon_owner(self):

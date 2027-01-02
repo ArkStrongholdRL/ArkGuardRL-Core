@@ -1,5 +1,6 @@
 //! Calibrate only the fields supplied in a frame.
 use super::*;
+use std::collections::BTreeSet;
 
 fn merge(dst: &mut Value, src: &Value) -> Res<()> {
     for (key, v) in src.as_object().ok_or("expected object")? {
@@ -183,8 +184,11 @@ impl Session<'_> {
         let before = screen.needs.keys().filter(|k| view::is_holding(k)).cloned().collect::<Vec<_>>();
         let orphaned = g.orphaned_summons();
         slots::correct(g, screen, req)?;
-        screen.needs.retain(|_, why| why != NO_OWNER);
-        for (summon, loc) in g.rehome_summons() {
+        let left = g.rehome_summons();
+        // A mark goes once its summon has an owner again; until then only reading its cell removes it.
+        let cells: BTreeSet<String> = left.iter().map(|x| slots::path_of(x.1)).collect();
+        screen.needs.retain(|key, why| why != NO_OWNER || cells.contains(key));
+        for (summon, loc) in left {
             // Asked once, when the owner goes: reading the cell again settles it, whatever it says.
             if !orphaned.contains_key(&summon) {
                 screen.needs.insert(slots::path_of(loc), NO_OWNER.into());
