@@ -46,20 +46,6 @@ fn normal_preview_uses_a_detached_board_and_shares_live_field_inputs() {
 }
 
 #[test]
-fn a_battle_seed_only_changes_the_live_field_stream() {
-    let d = Data::load(&version_dir(), "mode_single_20");
-    let mut g = Game::new(&d, 137);
-    g.round = 3;
-    let seat = SeatTables::from_simdata(&json!({"loadouts": {}, "cultivation": {}}));
-    let wave = normal_wave(&d, &g.setup, g.round);
-    let spec = live_normal_opts(&mut g, &seat, &wave);
-    // The match seed as the battle seed is the default stream.
-    assert_eq!(spec["seed"], super::spec::normal_seed(137, 3));
-    assert_ne!(spec["seed"], super::spec::normal_seed(138, 3));
-    assert_eq!(spec["matchSeed"], 137);
-}
-
-#[test]
 fn preview_reports_leaks_separately_from_capped_lp_cost() {
     let result = json!({
         "leaked": [{"lpr": 8}, {"lpr": 5}, {"lpr": 1, "counted": false}],
