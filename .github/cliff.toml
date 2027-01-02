@@ -1,0 +1,67 @@
+# Release notes for .github/workflows/native-build.yml. Preview: uvx git-cliff@2.14.2 --config .github/cliff.toml --unreleased --tag v1.2.3
+[remote.github]
+owner = "ArkStrongholdRL"
+repo = "ArkGuardRL-Core"
+
+[changelog]
+body = """
+{%- set repo = "https://github.com/" ~ remote.github.owner ~ "/" ~ remote.github.repo -%}
+{%- if version %}
+{%- set number = version | trim_start_matches(pat="v") -%}
+{%- set files = repo ~ "/releases/download/" ~ version ~ "/arkguardrl_core-" ~ number ~ "-cp310-abi3-" -%}
+## 下载
+
+- [Windows x64]({{ files }}win_amd64.whl)
+- [Linux x64]({{ files }}linux_x86_64.whl)
+- [macOS arm64]({{ files }}macosx_11_0_arm64.whl)（排到构建机后补传，可能晚于发布）
+
+需要 Python 3.10 或更高版本，下载后用 `pip install` 安装。数据目录按[数据准备指南]({{ repo }}/blob/{{ version }}/docs/data.md)生成。
+
+{% endif -%}
+## 更新内容
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {{ commit.message | split(pat="\n") | first | trim }}
+{%- if commit.remote.username %} @{{ commit.remote.username }}\
+{%- else %} {{ commit.author.name }}{% endif %}
+{%- for footer in commit.footers | default(value=[]) -%}
+    {%- if footer.token == "Co-authored-by" %} @{{ footer.value | split(pat=" <") | first | trim }}{% endif -%}
+{%- endfor %}
+{% endfor -%}
+{% endfor -%}
+{% if github and github.contributors %}
+{%- for author in github.contributors | filter(attribute="is_first_time", value=true) %}
+{%- if loop.first %}
+## 新贡献者 ❤️
+
+{% endif -%}
+{% set debut = commits | filter(attribute="remote.username", value=author.username) | first -%}
+- @{{ author.username }} 首次贡献{% if debut.remote.pr_number %} [#{{ debut.remote.pr_number }}]({{ repo }}/pull/{{ debut.remote.pr_number }}){% endif %}
+{% endfor -%}
+{% endif -%}
+{%- if previous.version and version %}
+[完整改动]({{ repo }}/compare/{{ previous.version }}...{{ version }})
+{% endif -%}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
+# Full links also work in the copy on CNB.
+commit_preprocessors = [
+    { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/ArkStrongholdRL/ArkGuardRL-Core/pull/${1}))" },
+]
+commit_parsers = [
+    { message = "^(Merge |Release )", skip = true },
+    { message = "^(chore|ci|test|docs|style|refactor)", skip = true },
+    { message = "^feat", group = "<!-- 0 -->新功能" },
+    { message = "^fix", group = "<!-- 1 -->修复" },
+    { message = "^perf", group = "<!-- 2 -->性能" },
+    { message = ".*", group = "<!-- 3 -->其他" },
+]

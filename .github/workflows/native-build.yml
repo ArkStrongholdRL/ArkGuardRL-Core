@@ -102,40 +102,41 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # Push a tag to release. An annotated tag publishes with its message as the notes:
-  #   git tag -a v1.2.3 --cleanup=verbatim -F notes.md && git push origin v1.2.3
-  # (verbatim keeps the Markdown headings). A lightweight tag only drafts the release.
+  # A tag drafts a release with the wheels and the notes of .github/cliff.toml. Add upgrade advice there, then publish:
+  # publishing starts the CNB mirror. Other projects install the wheels by URL.
   release:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      actions: write
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.33"
+          enable-cache: false
       - uses: actions/download-artifact@v4
         with:
           pattern: wheel-*
           merge-multiple: true
           path: dist
-      - name: Create the release
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           ls dist/arkguardrl_core-"${GITHUB_REF_NAME#v}"-*.whl
-          # checkout leaves a lightweight copy of the pushed tag.
-          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ]; then
-            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*.whl
-            # A release made with this token starts no workflow by itself.
-            gh workflow run mirror-cnb.yml --ref main -f tag="$GITHUB_REF_NAME"
-          else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes dist/*.whl
-          fi
+          uvx git-cliff@2.14.2 --config .github/cliff.toml --current --output notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*.whl
 
-  # Mac runners can queue for hours, so this wheel joins the release after it is out.
+  # Mac runners can queue for hours, so this wheel joins the release when it is ready.
   macos:
     if: github.ref_type == 'tag'
     needs: release
