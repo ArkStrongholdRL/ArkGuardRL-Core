@@ -356,6 +356,46 @@ class SessionTest(unittest.TestCase):
         out = self.engine.session(st, version=VERSION, stats={}).arrange([[1, '10,3', 'RIGHT']])
         self.assertEqual((out['status'], out['observe']), ('partial', ['bonds']), out)
 
+    def test_arrange_takes_the_owner_through_a_waypoint(self):
+        # Moving the owner straight there would overflow the wolf, and the wolf cannot get there first.
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st = self.field(('9,3', dict(kind='chess', id='chess_char_3_14_a', uid=1)), ('9,4', dict(wolf, uid=2, ownerUid=1)),
+                        hand=[dict(kind='item', id=ITEM, uid=10 + i) for i in range(10)])
+        steps, board, own = self.arranged(st, [[1, '10,7', 'RIGHT']], [[wolf['id'], 1, '9,7', 'RIGHT']])
+        self.assertEqual({t: p[:2] for t, p in board.items()}, {'10,7': (1, 'chess'), '9,7': (1, 'token')})
+        self.assertFalse(any(own['temp']))
+
+    def test_arrange_fields_a_held_summon_to_free_a_slot(self):
+        cannon = dict(kind='token', id='token_10009_weedy_cannon')
+        hand = [dict(kind='chess', id='chess_char_3_14_a', uid=3), dict(cannon, uid=4, ownerUid=1)] + [
+            dict(kind='item', id=ITEM, uid=10 + i) for i in range(8)]
+        st = self.field(('9,3', dict(kind='chess', id='chess_char_4_05_a', uid=1)), ('10,3', dict(CARD, uid=2)),
+                        cap=2, hand=hand)
+        # Vigil brings a wolf that needs a slot of its own: the cannon goes out first.
+        steps, board, own = self.arranged(st, [[1, '9,3', 'RIGHT'], [3, '10,3', 'RIGHT']],
+                                          [[cannon['id'], 1, '9,4', 'RIGHT']])
+        self.assertEqual([a['uid'] for a in steps], [4, 3])
+        self.assertEqual({t: p[0] for t, p in board.items()}, {'9,3': 1, '10,3': 3, '9,4': 1})
+        self.assertFalse(any(own['temp']))
+
+    def test_arrange_leaves_the_hidden_queue_alone(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st = self.field(('9,3', dict(kind='chess', id='chess_char_3_14_a', uid=1)),
+                        hand=[dict(kind='item', id=ITEM, uid=10 + i) for i in range(10)])
+        st['self']['temp'] = [dict(kind='item', id=ITEM, uid=30 + i) for i in range(5)] + [dict(wolf, uid=2, ownerUid=1)]
+        s = self.engine.session(st, version=VERSION, stats={})
+        out = s.arrange([[1, '9,3', 'RIGHT']], [[wolf['id'], 1, '9,4', 'RIGHT']])
+        self.assertEqual(out['status'], 'unsolvable', out)
+
+    def test_arrange_keeps_summons_on_the_deploy_tiles(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st = self.field(('9,3', dict(kind='chess', id='chess_char_3_14_a', uid=1)))
+        st['self']['hand'][0] = dict(wolf, uid=2, ownerUid=1)
+        s = self.engine.session(st, version=VERSION, stats={})
+        target = ([[1, '9,3', 'RIGHT']], [[wolf['id'], 1, '9,4', 'RIGHT']])
+        self.assertEqual(s.arrange(*target, deploy_tiles={'9,3': {}})['status'], 'unsolvable')
+        self.assertEqual(s.arrange(*target, deploy_tiles={'9,3': {}, '9,4': {}})['status'], 'ok')
+
     def test_arrange_says_why_it_cannot(self):
         s = self.engine.session(self.field(('9,3', dict(CARD, uid=1)), hand=[dict(CARD, uid=2)], cap=1),
                                 version=VERSION, stats={})
