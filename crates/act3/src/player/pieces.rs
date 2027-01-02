@@ -3,6 +3,7 @@ use super::free_slot;
 use crate::data::CId;
 use crate::game::{Game, HAND_SIZE, Holder, Key, Kind, Loc, Piece, TEMP_SIZE};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 impl<'d> Game<'d> {
     /// handSlot(kind): free slot in the card's own row (equipment row for items)
@@ -217,6 +218,44 @@ impl<'d> Game<'d> {
         for x in &self.board.v { if mine(&x.1) { n += x.1.count.unwrap_or(1).max(1); } }
         for p in self.hand.iter().chain(self.temp.iter()).flatten() { if mine(p) { n += p.count.unwrap_or(1).max(1); } }
         n
+    }
+    /// Summons whose recorded owner is no longer among the operators: (old owner, summon) → their cells.
+    pub fn orphaned_summons(&self) -> BTreeMap<(u32, u16), Vec<Loc>> {
+        let owners = self.all_chess();
+        let cells = self.board.v.iter().map(|x| (Loc::Board(x.0), &x.1))
+            .chain(self.hand.iter().enumerate().filter_map(|(i, p)| Some((Loc::Hand(i), p.as_ref()?))))
+            .chain(self.temp.iter().enumerate().filter_map(|(i, p)| Some((Loc::Temp(i), p.as_ref()?))));
+        let mut out: BTreeMap<(u32, u16), Vec<Loc>> = BTreeMap::new();
+        for (loc, p) in cells {
+            if let Some(o) = p.owner_uid.filter(|o| p.kind == Kind::Token && !owners.contains(o)) { out.entry((o, p.id)).or_default().push(loc); }
+        }
+        out
+    }
+    /// Hands orphaned summons to the one operator on the field still short of them, by the count each brings. An
+    /// observation that replaces an operator gives it a new uid. → the cells left without an owner
+    pub fn rehome_summons(&mut self) -> Vec<((u32, u16), Loc)> {
+        let mut left = vec![];
+        for ((old, tid), cells) in self.orphaned_summons() {
+            let held = self.token_count_of(old, tid);
+            let mut heirs = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).filter(|x| {
+                self.d.econ().placeable_tokens(x.1.id).into_iter().any(|(t, n)| t == tid && self.token_count_of(x.1.uid, tid) + held <= n)
+            }).map(|x| x.1.uid);
+            let heir = heirs.next();
+            let only = heirs.next().is_none();
+            drop(heirs);
+            match heir.filter(|_| only) {
+                Some(uid) => for loc in cells {
+                    match loc {
+                        Loc::Board(k) => if let Some(p) = self.board.get_mut(k) { p.owner_uid = Some(uid); },
+                        Loc::Hand(i) => if let Some(p) = &mut self.hand[i] { p.owner_uid = Some(uid); },
+                        Loc::Temp(i) => if let Some(p) = &mut self.temp[i] { p.owner_uid = Some(uid); },
+                        Loc::Equipped { .. } => {}
+                    }
+                },
+                None => left.extend(cells.into_iter().map(|loc| ((old, tid), loc))),
+            }
+        }
+        left
     }
     /// grantTokensFor(owner)
     pub fn grant_tokens_for(&mut self, owner_uid: u32) {

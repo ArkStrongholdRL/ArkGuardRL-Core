@@ -181,7 +181,15 @@ impl Session<'_> {
         let g = &mut self.game;
         let screen = &mut self.screen;
         let before = screen.needs.keys().filter(|k| view::is_holding(k)).cloned().collect::<Vec<_>>();
+        let orphaned = g.orphaned_summons();
         slots::correct(g, screen, req)?;
+        screen.needs.retain(|_, why| why != NO_OWNER);
+        for (summon, loc) in g.rehome_summons() {
+            // Asked once, when the owner goes: reading the cell again settles it, whatever it says.
+            if !orphaned.contains_key(&summon) {
+                screen.needs.insert(slots::path_of(loc), NO_OWNER.into());
+            }
+        }
         if before.iter().any(|p| !screen.needs.contains_key(p)) {
             let live = g.live.as_mut().unwrap();
             live.unknown_items = 0;

@@ -443,6 +443,48 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(own['hand'][0]['uid'], 7)
         self.assertFalse(any(p and p['kind'] == 'token' for p in own['hand'] + own['temp']))
 
+    def test_summons_follow_an_operator_read_as_another_record(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        vigil = dict(kind='chess', id='chess_char_3_14_a')
+        for other in (False, True):
+            with self.subTest(second_vigil=other):
+                st = state()
+                st['match']['round'] = 12
+                st['self']['hand'][0] = dict(vigil, uid=7)
+                if other:
+                    st['self']['hand'][1] = dict(vigil, uid=8)
+                s = self.engine.session(st, version=VERSION, stats={})
+                for i, col in enumerate((3, 5)[:1 + other]):
+                    self.assertTrue(s.issue(i + 1, {'op': 'move', 'uid': 7 + i, 'to': dict(row=9, col=col), 'dir': 'RIGHT'})['applied'])
+                s.observe(1, {}, board={(9, 3): dict(kind='chess', id='chess_char_3_14_b')})
+                own = s.view()['state']['self']
+                elite = next(p['uid'] for p in own['board'] if p['id'].endswith('_b'))
+                owners = sorted(p['ownerUid'] for p in own['hand'] if p and p['kind'] == 'token')
+                self.assertEqual(owners, sorted([elite] + [8] * other))
+                self.assertNotIn('summon owner unknown', s.view()['needs'].values())
+
+    def test_summon_without_an_heir_is_read_again(self):
+        st = state()
+        st['match']['round'] = 12
+        st['self']['hand'][0] = dict(kind='chess', id='chess_char_3_14_a', uid=7)
+        s = self.engine.session(st, version=VERSION, stats={})
+        self.assertTrue(s.issue(1, {'op': 'move', 'uid': 7, 'to': dict(row=9, col=3), 'dir': 'RIGHT'})['applied'])
+        slot = next(i for i, p in enumerate(s.view()['state']['self']['hand']) if p)
+        path = f'/self/hand/{slot}'
+        # The owner's tile reads empty first: nothing can take the summon over yet.
+        s.observe(1, {}, board={(9, 3): None})
+        self.assertIn(path, s.view()['needs'])
+        # A later frame shows who it is, and the summon goes to them.
+        s.observe(2, {}, board={(9, 3): dict(kind='chess', id='chess_char_3_14_b')})
+        own = s.view()['state']['self']
+        self.assertEqual(own['hand'][slot]['ownerUid'], own['board'][0]['uid'])
+        self.assertNotIn(path, s.view()['needs'])
+        # With nobody left, reading the cell again settles it and moves are not blocked for good.
+        s.observe(3, {}, board={(9, 3): None})
+        self.assertIn(path, s.view()['needs'])
+        s.observe(4, {}, hand={slot: dict(kind='token', id='token_10028_vigil_wolf')})
+        self.assertNotIn(path, s.view()['needs'])
+
     def test_takeover_does_not_infer_summon_owner(self):
         st = state()
         st['match']['round'] = 12
