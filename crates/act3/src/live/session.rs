@@ -3,7 +3,7 @@ mod checkpoint;
 mod observe;
 mod slots;
 mod view;
-use super::*;
+use super::{moves, *};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub(super) use view::path;
@@ -111,6 +111,7 @@ impl<'d> Session<'d> {
                 "frame":self.frame,"prep_due":self.prep_due,"screen":self.screen,"engine":checkpoint::save(&self.game)
             })),
             Some("view") => Ok(self.view()),
+            Some("arrange") => self.arrange(req),
             Some("invest_repeat") => {
                 let layers = req["layers"].as_u64().ok_or("invalid investor layers")?;
                 let id = sh.d.bid("investShip").ok_or("missing investor bond")?;
@@ -134,6 +135,29 @@ impl<'d> Session<'d> {
             }
             _ => Err("unknown session request".into()),
         }
+    }
+
+    /// The moves to a layout, each one already accepted in turn by a copy of this session.
+    fn arrange(&self, req: &Value) -> Res<Value> {
+        let missing = self.screen.missing(&self.game, "move", None);
+        if !missing.is_empty() {
+            return Ok(json!({"status":"partial","observe":missing}));
+        }
+        let own = match req.get("deployTiles") {
+            Some(tiles) => json!({"deployTiles":tiles}),
+            None => self.screen.context["self"].clone(),
+        };
+        let (out, goal) = moves::arrange(&self.game, req, &own)?;
+        let mut trial = self.clone();
+        for step in list(&out, "steps") {
+            if !flag(&trial.advance("move", step)?, "applied") {
+                return Err(format!("a planned move was not applied: {step}"));
+            }
+        }
+        if goal.is_some_and(|goal| !moves::reached(&trial.game, &goal)) {
+            return Err("the planned moves do not reach the layout".into());
+        }
+        Ok(out)
     }
 
     fn issue(&mut self, req: &Value) -> Res<Value> {

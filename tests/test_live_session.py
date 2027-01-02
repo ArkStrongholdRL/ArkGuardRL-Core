@@ -251,6 +251,110 @@ class SessionTest(unittest.TestCase):
             if not known:
                 self.assertEqual([p[:2] for p in out['summons']], [[SUMMON['id'], 1]])
 
+    def arranged(self, st, plan, summons=()):
+        """A session of `st`, its moves to {plan, summons}, and the board after issuing each of them."""
+        s = self.engine.session(st, version=VERSION, stats={})
+        s = self.engine.restore_session(json.loads(json.dumps(s.save())))
+        before = s.save()
+        out = s.arrange(plan, summons)
+        self.assertEqual(s.save(), before)
+        self.assertEqual(out['status'], 'ok', out)
+        for action in out['steps']:
+            result = s.issue(s.view()['seq'] + 1, action)
+            self.assertTrue(result['applied'], (action, result))
+        own = s.view()['state']['self']
+        board = {f"{p['row']},{p['col']}": (p['uid'] if p['kind'] == 'chess' else p['ownerUid'], p['kind'], p['dir'])
+                 for p in own['board']}
+        return out['steps'], board, own
+
+    def field(self, *pieces, cap=8, hand=()):
+        st = state()
+        st['match'].update(round=9, stageId='act3autochess_m10')
+        st['self'].update(deployCap=cap, shop=dict(slots=[], level=5), board=[
+            dict(p, row=int(t.split(',')[0]), col=int(t.split(',')[1]), dir='RIGHT') for t, p in pieces])
+        st['self']['hand'][:len(hand)] = hand
+        return st
+
+    def test_arrange_swaps_operators_and_their_summons(self):
+        vigil, wolf = dict(kind='chess', id='chess_char_3_14_a'), dict(kind='token', id='token_10028_vigil_wolf')
+        pieces = [('9,3', dict(vigil, uid=1)), ('10,3', dict(vigil, uid=2)),
+                  ('9,4', dict(wolf, uid=3, ownerUid=1)), ('10,4', dict(wolf, uid=4, ownerUid=2))]
+        swapped = [[1, '10,3', 'RIGHT'], [2, '9,3', 'RIGHT']]
+        wolves = [[wolf['id'], 1, '10,4', 'RIGHT'], [wolf['id'], 2, '9,4', 'RIGHT']]
+        # Identical copies trade nothing, and a summon follows the tile rather than the uid.
+        steps, board, _ = self.arranged(self.field(*pieces), swapped, wolves)
+        self.assertEqual(steps, [])
+        self.assertEqual((board['10,4'][0], board['9,4'][0]), (2, 1))
+        # Equipment tells them apart: now one drag swaps the operators and the wolves follow.
+        pieces[0][1].update(items=[ITEM], itemUids=[9])
+        steps, board, _ = self.arranged(self.field(*pieces), swapped, wolves)
+        self.assertTrue(steps)
+        self.assertEqual({t: p[:2] for t, p in board.items()},
+                         {'10,3': (1, 'chess'), '9,3': (2, 'chess'), '10,4': (1, 'token'), '9,4': (2, 'token')})
+
+    def test_arrange_with_hand_and_field_full(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        pieces = [('9,3', dict(kind='chess', id='chess_char_3_14_a', uid=1)),
+                  ('10,3', dict(CARD, uid=2)), ('9,4', dict(wolf, uid=3, ownerUid=1))]
+        hand = [dict(kind='chess', id='chess_char_4_03_a', uid=4)] + [
+            dict(kind='item', id=ITEM, uid=10 + i) for i in range(9)]
+        # The operator coming on wants the tile the wolf stands on, and the wolf moves over.
+        _, board, own = self.arranged(self.field(*pieces, cap=2, hand=hand),
+                                      [[1, '9,3', 'RIGHT'], [4, '9,4', 'LEFT']],
+                                      [[wolf['id'], 1, '10,4', 'RIGHT']])
+        self.assertEqual({t: p[0] for t, p in board.items()}, {'9,3': 1, '9,4': 4, '10,4': 1})
+        self.assertEqual(board['9,4'][2], 'LEFT')
+        self.assertFalse(any(own['temp']))
+
+    def test_arrange_places_summons_after_their_owner_turns(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st = self.field(('9,3', dict(kind='chess', id='chess_char_3_14_a', uid=1)),
+                        ('9,4', dict(wolf, uid=2, ownerUid=1)))
+        for plan, summons in [([[1, '9,3', 'UP']], [[wolf['id'], 1, '9,4', 'RIGHT']]),
+                              ([[1, '10,5', 'LEFT']], [[wolf['id'], 1, '9,4', 'RIGHT']])]:
+            with self.subTest(plan=plan):
+                _, board, _ = self.arranged(st, plan, summons)
+                self.assertEqual(board['9,4'], (1, 'token', 'RIGHT'))
+                self.assertEqual(board[plan[0][1]], (1, 'chess', plan[0][2]))
+
+    def test_arrange_withdraws_operators_before_unmentioned_summons(self):
+        wolf = dict(kind='token', id='token_10028_vigil_wolf')
+        st = self.field(('9,3', dict(wolf, uid=3, ownerUid=1)),
+                        ('10,3', dict(kind='chess', id='chess_char_3_14_a', uid=1)), ('10,4', dict(CARD, uid=2)),
+                        hand=[dict(kind='item', id=ITEM, uid=10 + i) for i in range(9)])
+        steps, board, _ = self.arranged(st, [[1, '10,3', 'RIGHT']])
+        self.assertEqual([(a['uid'], a['to']['idx']) for a in steps], [(2, 9)])
+        self.assertEqual(sorted(board), ['10,3', '9,3'])
+        s = self.engine.session(st, version=VERSION, stats={})
+        self.assertEqual(s.arrange([[1, '10,3', 'RIGHT']])['left'], 1)
+
+    def test_arrange_uses_only_the_deploy_tiles(self):
+        st = self.field(('9,3', dict(CARD, uid=1)), ('10,3', dict(CARD, id='chess_char_4_03_a', uid=2)))
+        s = self.engine.session(st, version=VERSION, stats={})
+        swap = [[1, '10,3', 'RIGHT'], [2, '9,3', 'RIGHT']]
+        out = s.arrange(swap, deploy_tiles={'9,3': {}, '10,3': {}})
+        self.assertEqual(out['status'], 'ok', out)
+        self.assertTrue(all(f"{a['to']['row']},{a['to']['col']}" in ('9,3', '10,3') for a in out['steps']))
+        self.assertEqual(s.arrange(swap, deploy_tiles={'9,3': {}})['status'], 'unsolvable')
+
+    def test_arrange_turns_an_unread_facing_once(self):
+        st = self.field(('9,3', dict(CARD, uid=1)))
+        del st['self']['board'][0]['dir']
+        s = self.engine.session(st, version=VERSION, stats={})
+        out = s.arrange([[1, '9,3', 'RIGHT']])
+        self.assertEqual(len(out['steps']), 1, out)
+        self.assertTrue(s.issue(1, out['steps'][0])['applied'])
+        self.assertEqual(s.arrange([[1, '9,3', 'RIGHT']])['steps'], [])
+
+    def test_arrange_says_why_it_cannot(self):
+        s = self.engine.session(self.field(('9,3', dict(CARD, uid=1)), hand=[dict(CARD, uid=2)], cap=1),
+                                version=VERSION, stats={})
+        out = s.arrange([[1, '9,3', 'RIGHT'], [2, '9,4', 'RIGHT']])
+        self.assertEqual(out['status'], 'unsolvable')
+        self.assertIn('deployment limit', out['reason'])
+        out = s.arrange([[1, '0,0', 'RIGHT']])
+        self.assertEqual((out['status'], '0,0' in out['reason']), ('unsolvable', True))
+
     def test_issued_turn_records_an_unread_facing(self):
         st = state()
         st['self']['board'] = [dict(CARD, uid=1, row=9, col=3)]

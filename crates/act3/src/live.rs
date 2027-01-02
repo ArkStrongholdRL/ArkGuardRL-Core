@@ -11,6 +11,7 @@ mod bench;
 mod decision;
 mod import;
 mod layout;
+mod moves;
 mod session;
 mod transaction;
 mod wave;
