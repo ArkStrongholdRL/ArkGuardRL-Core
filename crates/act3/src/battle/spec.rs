@@ -59,6 +59,10 @@ pub fn live_normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs) -> Value
     normal_spec(g, seat, wave, None)
 }
 
+/// The live field's battle stream, from the match seed or a caller's replacement for this fight alone.
+pub(super) fn normal_seed(root: u32, round: i64) -> u32 { crate::rng::derive_seed(root, &format!("n:{}:0", round)) }
+pub(super) fn boss_seed(root: u32, round: i64) -> u32 { crate::rng::derive_seed(root, &format!("b1:{}", round)) }
+
 fn normal_spec(g: &mut Game, seat: &SeatTables, wave: &WaveJs, preview: Option<(&Plan, u32)>) -> Value {
     let mut input = match preview {
         Some((plan, _)) => preview_input(g, seat, plan),
@@ -73,7 +77,7 @@ fn normal_spec(g: &mut Game, seat: &SeatTables, wave: &WaveJs, preview: Option<(
     if let Some(v) = &g.live { v.rescale(&enemy_scale(g.d, g.round), &mut spawns); }
     let (seed, field) = match preview {
         Some((_, seed)) => (seed, "r:ai_0"),
-        None => (crate::rng::derive_seed(g.seed, &format!("n:{}:0", g.round)), "n:ai_0"),
+        None => (normal_seed(g.seed, g.round), "n:ai_0"),
     };
     json!({
         "seed": seed, "kind": "normal", "matchSeed": g.seed, "modeId": g.d.mode_id, "round": g.round, "stageId": g.stage_id,
@@ -155,7 +159,7 @@ fn boss_spec(g: &mut Game, sim: &SimCtx, hidden: bool, field: BossField) -> (Val
             let mut input = live_input(g, &sim.seat);
             input["lpForBoss"] = jn(team_lp);
             g.dispatch_battle_start(g.round, kind);
-            let seed = crate::rng::derive_seed(g.seed, &format!("b1:{}", g.round));
+            let seed = boss_seed(g.seed, g.round);
             let scale = if normal20 { Value::Object(enemy_scale(g.d, g.round)) } else { boss_flag_scale(g.d, g.round) };
             (input, seed, "b1", hp, scale)
         }

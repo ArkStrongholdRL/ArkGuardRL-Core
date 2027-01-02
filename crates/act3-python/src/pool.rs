@@ -50,7 +50,7 @@ impl Act3State {
 /// raised through the game loop to leave a match early
 pub(super) struct Leave;
 pub(super) enum Cmd {
-    Layout(Plan), New(u64, Job), Act(usize), Save(mpsc::Sender<Act3State>), Describe(bool, mpsc::Sender<String>),
+    Layout(Plan, Option<u32>), New(u64, Job), Act(usize), Save(mpsc::Sender<Act3State>), Describe(bool, mpsc::Sender<String>),
     #[cfg(feature = "native-placement")]
     Propose(Arc<Models>, mpsc::Sender<Result<String, String>>),
 }
@@ -70,6 +70,8 @@ pub(super) struct Driver<'a> {
     replay: VecDeque<usize>,
     log: Vec<usize>,
     decisions: usize,
+    /// Given with a layout, used by the fight that follows it.
+    pub(super) battle_seed: Option<u32>,
 }
 impl Driver<'_> {
     pub(super) fn save_to(&self, reply: mpsc::Sender<Act3State>) {
@@ -84,6 +86,8 @@ impl Seat<'static> for Driver<'_> {
     fn placement(&mut self, _boss: bool) -> Option<&mut dyn PlacementProvider> {
         if self.job.policy.replayable() { Some(self) } else { None }
     }
+
+    fn battle_seed(&mut self) -> Option<u32> { self.battle_seed.take() }
 
     fn round_start(&mut self, s: RoundState<'static>) {
         let s = SendState::of(s);
@@ -111,7 +115,7 @@ impl Seat<'static> for Driver<'_> {
                 Ok(Cmd::Act(k)) => { self.log.push(k); return k; }
                 Ok(Cmd::New(ep, job)) => { *self.next = Some((ep, job)); resume_unwind(Box::new(Leave)); }
                 Ok(Cmd::Save(r)) => self.save_to(r),
-                Ok(Cmd::Layout(_)) => unreachable!(),
+                Ok(Cmd::Layout(..)) => unreachable!(),
                 #[cfg(feature = "native-placement")]
                 Ok(Cmd::Propose(..)) => unreachable!(),
                 Ok(Cmd::Describe(for_start, r)) => {
@@ -160,7 +164,7 @@ fn worker(env: usize, base: Cfg, rx: mpsc::Receiver<Cmd>, tx: mpsc::Sender<Sent>
         let cfg = Cfg { band: job.band.clone(), core: job.core.clone(), ..base.clone() };
         let origin = Origin { state: job.from.as_ref().map(|s| s.lock().unwrap().get()), start: job.start.as_ref().map(|s| serde_json::from_str(s).unwrap()) };
         let seed = job.seed;
-        let mut d = Driver { env, ep, rx: &rx, tx: &tx, next: &mut next, kept: None, round: 0, replay: job.acts.iter().copied().collect(), log: vec![], decisions: 0, job };
+        let mut d = Driver { env, ep, rx: &rx, tx: &tx, next: &mut next, kept: None, round: 0, replay: job.acts.iter().copied().collect(), log: vec![], decisions: 0, battle_seed: None, job };
         let r = catch_unwind(AssertUnwindSafe(|| run_game_seat(sh, &cfg, seed, None, None, Some(&mut d), Some(origin))));
         let n = d.decisions;
         let ev = match r {
@@ -319,23 +323,27 @@ impl Act3Pool {
         Ok(())
     }
     /// Answer outstanding placement requests. Validate the complete batch before waking any worker.
-    fn place(&mut self, envs: Vec<usize>, plans: Vec<String>, request_ids: Vec<u64>) -> PyResult<()> {
+    /// `battle_seeds[i]` replaces the match seed in the random stream of the fight that follows layout i, and nothing else.
+    #[pyo3(signature = (envs, plans, request_ids, battle_seeds=None))]
+    fn place(&mut self, envs: Vec<usize>, plans: Vec<String>, request_ids: Vec<u64>, battle_seeds: Option<Vec<Option<u32>>>) -> PyResult<()> {
         if envs.len() != plans.len() || envs.len() != request_ids.len() {
             return Err(bad("envs, plans and request_ids differ in length"));
         }
+        let battle_seeds = battle_seeds.unwrap_or_else(|| vec![None; envs.len()]);
+        if envs.len() != battle_seeds.len() { return Err(bad("envs and battle_seeds differ in length")); }
         let mut seen = std::collections::HashSet::new();
         let mut parsed = vec![];
-        for ((i, raw), id) in envs.into_iter().zip(plans).zip(request_ids) {
+        for (((i, raw), id), seed) in envs.into_iter().zip(plans).zip(request_ids).zip(battle_seeds) {
             if !seen.insert(i) || self.env(i)?.st != St::Layout(id) {
                 return Err(bad(format!("stale or unexpected layout {id} for env {i}")));
             }
             let plan = parse_plan(&serde_json::from_str(&raw).map_err(bad)?).map_err(bad)?;
-            parsed.push((i, plan));
+            parsed.push((i, plan, seed));
         }
-        for (i, plan) in parsed {
+        for (i, plan, seed) in parsed {
             let e = &mut self.envs[i];
             e.st = St::Running;
-            e.tx.send(Cmd::Layout(plan)).map_err(|_| PyRuntimeError::new_err("the environment's thread has ended"))?;
+            e.tx.send(Cmd::Layout(plan, seed)).map_err(|_| PyRuntimeError::new_err("the environment's thread has ended"))?;
         }
         Ok(())
     }

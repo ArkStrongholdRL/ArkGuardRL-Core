@@ -31,6 +31,8 @@ while obs is not None:
 
 提交方案时带上发起推理时的 `request_id`。读档或重开后，旧请求的响应会触发 `ValueError`，新请求仍可提交。
 
+同一盘换种子重打时，在布阵请求处 `env.save()`，读档后把新请求的 `request_id` 连同 `battle_seed` 一起交给 `env.place(plan, request_id, battle_seed=n)`。它只换本场战斗的随机数，普通回合和首领回合都生效，盘面、敌人和经济随机数不变。传入本局的种子等于不传。`result["placements"]` 不记录 `battle_seed`，用 `recorded` 回放时这场战斗按默认种子打。批量接口是 `pool.place(envs, plans, request_ids, battle_seeds)`。
+
 请求还含 `state`、`summons`、`current`、`round`、`boss`、`core` 和独立采样用的 `seed`。方案每行为 `[uid, "行,列", "RIGHT"]`，朝向可取 `UP/RIGHT/DOWN/LEFT`。每名已上场干员必须出现一次，召唤物按可用数量填写。格式错误可修正后重新提交。格式正确但不合法的外部方案会保留初始阵型，原因记入 `fallback`。
 
 `result["placements"]` 按回合记录实际采用的 `plan` 和 `fallback`。存档的 `state.layouts` 是已完成回合的 JSON 字符串，也能直接传给 `env.reset(..., layouts=...)`。重放需要相同开局和经济动作。仅续打请用 `env.load(state)`。旧版战斗搜索无法提供完整记录时，两者均为 `None`。

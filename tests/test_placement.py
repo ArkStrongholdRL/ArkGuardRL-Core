@@ -55,6 +55,38 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(done["result"]["faEndLp"], 12)
         self.assertTrue(done["result"]["hid"])
 
+    def test_battle_seed_refights_a_saved_layout(self):
+        env = Act3Env(os.environ["ACT3_TEST_DATA"])
+        ids = ["4_03", "5_03", "3_03", "4_10", "4_05", "4_22", "5_16", "4_07"]
+        # A normal round with a board that leaks, and Final Assault.
+        for number, level, field in ((5, 3, ids[:3:2]), (14, 6, ids)):
+            with self.subTest(round=number):
+                start = dict(mid=True, round=number, level=level, lp=30, diy=[], disabled=[],
+                             pieces=[dict(id=f"chess_char_{i}_a", golden=True, at="field") for i in field])
+                env.pool.reset(0, 1, "band_bonus", None, json.dumps(start), "external", None, max_rounds=1)
+                obs, _ = env._next()
+                while "placement" not in obs:
+                    obs, _ = env.step(0)
+                state = env.save()
+
+                def fight(*seed):
+                    obs, _ = env.load(state)
+                    request = obs["placement"]
+                    obs, done = env.place(request["current"], request["request_id"], *seed)
+                    self.assertIsNone(obs)
+                    return done["rounds"][-1]
+
+                default = fight()
+                self.assertEqual(fight(None), default)
+                self.assertEqual(fight(1), default)  # The match's own seed is the default stream.
+                reseeded = [fight(seed) for seed in (2, 3, 4)]
+                self.assertEqual(fight(2), reseeded[0])
+                self.assertTrue(any(row["fight"] != default["fight"] for row in reseeded))
+                for row in reseeded:
+                    self.assertEqual({**row, "fight": None, "lpAfter": None, "layersAfter": None},
+                                     {**default, "fight": None, "lpAfter": None, "layersAfter": None})
+                self.assertEqual(fight(), default)  # A seed lasts for one fight.
+
     def test_bond_token_layers_reach_999(self):
         env = Act3Env(os.environ["ACT3_TEST_DATA"])
         for layers in (299, 300, 301, 999):

@@ -9,7 +9,9 @@ pub use input::{battle_input, content_info, SeatTables};
 mod normal;
 mod boss;
 pub use normal::{run_normal_live, run_normal_logged};
+pub(crate) use normal::run_normal_seeded;
 pub use boss::{run_final, run_final_observed, FinalObserver, FinalOut};
+pub(crate) use boss::run_final_seeded;
 #[cfg(feature = "legacy-tools")]
 pub(crate) use boss::run_final_profile;
 use crate::sim::defs::SimData;

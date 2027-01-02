@@ -19,12 +19,14 @@ impl<'d> RoundState<'d> {
             return self.stake_battle(run);
         }
 
+        // Taken before every kind of field, so a seed never carries into a later fight.
+        let battle_seed = run.seat.as_deref_mut().and_then(|s| s.battle_seed());
         let d = &run.sh.d;
         if self.r == d.boss_round() || Some(self.r) == d.hidden_round() {
-            return self.boss_battle(run, self.r != d.boss_round());
+            return self.boss_battle(run, self.r != d.boss_round(), battle_seed);
         }
         if run.cfg.real {
-            return self.normal_battle(run);
+            return self.normal_battle(run, battle_seed);
         }
 
         // Economy-only rounds still fire start and result hooks.
@@ -69,7 +71,7 @@ impl<'d> RoundState<'d> {
         None
     }
 
-    fn boss_battle(&mut self, run: &mut Session<'d, '_, '_, '_>, hidden: bool) -> Option<Outcome> {
+    fn boss_battle(&mut self, run: &mut Session<'d, '_, '_, '_>, hidden: bool, battle_seed: Option<u32>) -> Option<Outcome> {
         let sim = run.sim.as_deref().unwrap();
         // Hidden Core carries forward the team LP and layers from Final Assault.
         if !hidden {
@@ -92,7 +94,7 @@ impl<'d> RoundState<'d> {
         let timer = tprof::start();
         #[cfg(feature = "legacy-tools")]
         layercap::live_arm();
-        let out = battle::run_final(&mut self.g, sim, hidden, &mut self.team_lp);
+        let out = battle::run_final_seeded(&mut self.g, sim, hidden, &mut self.team_lp, battle_seed);
         #[cfg(feature = "legacy-tools")]
         {
             tprof::stop(timer, tprof::FINAL);
@@ -234,14 +236,14 @@ impl<'d> RoundState<'d> {
         }
     }
 
-    fn normal_battle(&mut self, run: &Session<'d, '_, '_, '_>) -> Option<Outcome> {
+    fn normal_battle(&mut self, run: &Session<'d, '_, '_, '_>, battle_seed: Option<u32>) -> Option<Outcome> {
         self.g.phase = Phase::Combat;
         let sim = run.sim.as_deref().unwrap();
         #[cfg(feature = "legacy-tools")]
         let timer = tprof::start();
         #[cfg(feature = "legacy-tools")]
         layercap::live_arm();
-        let (pp, stats) = battle::run_normal_logged(&mut self.g, sim);
+        let (pp, stats) = battle::run_normal_seeded(&mut self.g, sim, battle_seed);
         #[cfg(feature = "legacy-tools")]
         tprof::stop(timer, tprof::FINAL);
 
