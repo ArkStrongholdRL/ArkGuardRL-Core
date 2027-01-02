@@ -191,7 +191,10 @@ impl PlacementProvider for Driver<'_> {
                 }
                 loop {
                     match self.rx.recv() {
-                        Ok(Cmd::Layout(plan)) => return Ok(Proposal::new(plan, "external")),
+                        Ok(Cmd::Layout(plan, seed)) => {
+                            self.battle_seed = seed;
+                            return Ok(Proposal::new(plan, "external"));
+                        }
                         #[cfg(feature = "native-placement")]
                         Ok(Cmd::Propose(models, reply)) => {
                             let mut input = json!({"state":request.state, "summons":request.summons, "alternatives":true});

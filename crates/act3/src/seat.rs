@@ -15,6 +15,9 @@ pub trait Seat<'d> {
     /// Optional second decision, after the built-in layout and before the prep ends.
     fn placement(&mut self, _boss: bool) -> Option<&mut dyn crate::placement::PlacementProvider> { None }
 
+    /// A replacement battle seed for the field about to be fought, asked once per fight.
+    fn battle_seed(&mut self) -> Option<u32> { None }
+
     /// the chosen candidate's index
     fn choose(&mut self, g: &Game<'d>, phase: &str, tok: Toks, cands: &[Cand]) -> usize;
     /// Replay origin for this round. An imported prep starts after its recorded state was applied.

@@ -1,5 +1,5 @@
 //! match/combat.js — execute a normal field before round settlement.
-use super::{spec::live_normal_opts, SimCtx};
+use super::{spec::{live_normal_opts, normal_seed}, SimCtx};
 use crate::game::{Game, settlement::{empty_per_player, reconcile_command_chests}};
 use crate::waves::field::normal_wave;
 use serde_json::{json, Value};
@@ -9,8 +9,14 @@ use serde_json::{json, Value};
 pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value { run_normal_logged(g, sim).0 }
 /// The same field with its `stats` when they are on
 pub fn run_normal_logged(g: &mut Game, sim: &SimCtx) -> (Value, Option<Value>) {
+    run_normal_seeded(g, sim, None)
+}
+
+/// `battle_seed` replaces the match seed in this field's battle stream only; the enemies still follow the match.
+pub(crate) fn run_normal_seeded(g: &mut Game, sim: &SimCtx, battle_seed: Option<u32>) -> (Value, Option<Value>) {
     let wave = normal_wave(g.d, &g.setup, g.round);
-    let spec = live_normal_opts(g, &sim.seat, &wave);
+    let mut spec = live_normal_opts(g, &sim.seat, &wave);
+    if let Some(s) = battle_seed { spec["seed"] = json!(normal_seed(s, g.round)); }
     let seed = spec["seed"].as_u64().unwrap() as u32;
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
     if super::stats_on() { b.fight_log = Some(Default::default()); }

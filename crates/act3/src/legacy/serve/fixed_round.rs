@@ -133,7 +133,7 @@ fn settle(game: SendGame, model: Arc<crate::gen::GenRs>, normal20: bool, carry: 
         } else {
             Phase::FinalAssault
         };
-        let out = battle::run_final_profile(&mut g, &sim, hidden, &mut team_lp, None, normal20);
+        let out = battle::run_final_profile(&mut g, &sim, hidden, &mut team_lp, None, normal20, None);
         let (hp, max_hp) = out.pool;
         let share = if max_hp > 0. {
             (1. - hp / max_hp).clamp(0., 1.)

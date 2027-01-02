@@ -39,13 +39,19 @@ pub trait FinalObserver {
     fn frame(&mut self, battle: &crate::sim::Battle, team_lp: f64);
 }
 pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, observer: Option<&mut dyn FinalObserver>) -> FinalOut {
-    run_final_profile(g, sim, hidden, team_lp, observer, false)
+    run_final_profile(g, sim, hidden, team_lp, observer, false, None)
+}
+
+/// `run_final` with `battle_seed` in place of the match seed in this field's battle stream only.
+pub(crate) fn run_final_seeded(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, battle_seed: Option<u32>) -> FinalOut {
+    run_final_profile(g, sim, hidden, team_lp, None, false, battle_seed)
 }
 
 /// The lower-policy benchmark can also use the original, unpressured L20
 /// round table and native countdown. Regular game callers always pass false.
-pub(crate) fn run_final_profile(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, mut observer: Option<&mut dyn FinalObserver>, normal20: bool) -> FinalOut {
-    let (spec, seed, max_hp) = spec::live_boss_opts(g, sim, hidden, *team_lp, normal20);
+pub(crate) fn run_final_profile(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64, mut observer: Option<&mut dyn FinalObserver>, normal20: bool, battle_seed: Option<u32>) -> FinalOut {
+    let (mut spec, mut seed, max_hp) = spec::live_boss_opts(g, sim, hidden, *team_lp, normal20);
+    if let Some(s) = battle_seed { seed = spec::boss_seed(s, g.round); spec["seed"] = json!(seed); }
     let br = &sim.data.raw["game"]["bossRules"];
     if let Some(p) = std::env::var("SH_DUMP_BATTLES").ok().filter(|s| !s.is_empty()) {
         use std::io::Write;

@@ -120,9 +120,12 @@ class Act3Env:
         self.pool.act([0], [int(action)])
         return self._next()
 
-    def place(self, plan, request_id):
-        """Submit [[uid, "row,col", direction], ...] with the original request's ID."""
-        self.pool.place([0], [json.dumps(plan)], [request_id])
+    def place(self, plan, request_id, battle_seed=None):
+        """Submit [[uid, "row,col", direction], ...] with the original request's ID.
+
+        battle_seed reseeds the random stream of this round's fight alone; the board, enemies and economy stay.
+        """
+        self.pool.place([0], [json.dumps(plan)], [request_id], [battle_seed])
         return self._next()
 
     def propose(self, name, request_id):
