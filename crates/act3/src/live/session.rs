@@ -150,10 +150,13 @@ impl<'d> Session<'d> {
         let (out, goal) = moves::arrange(&self.game, req, &own)?;
         let mut trial = self.clone();
         for step in list(&out, "steps") {
-            // What `issue` would answer to the move, such as a choice still to be made.
             let r = trial.advance("move", step)?;
             if !flag(&r, "applied") {
-                return Ok(json!({"status":r["status"],"reason":r["reason"],"observe":r["observe"]}));
+                // Something is still to be read or chosen; anything else means the plan and `issue` disagree.
+                if r["status"] != "partial" {
+                    return Err(format!("a planned move was not applied: {step}: {r}"));
+                }
+                return Ok(json!({"status":"partial","reason":r["reason"],"observe":r["observe"]}));
             }
         }
         if goal.is_some_and(|goal| !moves::reached(&trial.game, &goal)) {

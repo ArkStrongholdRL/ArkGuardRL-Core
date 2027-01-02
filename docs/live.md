@@ -92,7 +92,7 @@ Harness 识别画面并发送操作。Core 用 Game 执行动作，按 Harness �
 
 回合末名单和装备已定时，只调用一次 `engine.layout(state, placement, fill=False)`。两种模式都先按返回的 `plan` 调整站位，再按同一方案的 `summons` 落位召唤物，每项为 `[召唤物 ID, 持有者 UID, "行,列", 朝向]`。原地不动的召唤物保留在 `plan` 中，无需另行部署。只有 `fill=True` 会补上替补、自动穿戴被动装备并返回 `equips`。`layout` 默认 `fill=False`，`evaluate` 默认 `fill=True`。
 
-有会话时，`session.arrange(out['plan'], out['summons'])` 把目标布阵换成按顺序执行的动作，每个都能直接交给 `issue`（场上和手牌之间、场上之间的拖动，含换向），调用本身不改变会话。退回手牌的动作要用拖动执行（重构体只能拖回手牌，不能撤回）。它不穿戴装备，`equips` 仍由调用方处理。
+有会话时，`session.arrange(out['plan'], out['summons'])` 把目标布阵换成按顺序执行的动作，每个都能直接交给 `issue`（场上和手牌之间、场上之间的拖动，含换向），调用本身不改变会话。重构体只能拖回手牌、不能撤回，它回手牌的动作要用拖动执行。它不穿戴装备，`equips` 仍由调用方处理。
 
 - `{status: 'ok', steps, left}`：`steps` 已在会话副本上逐个执行过。`left` 是目标没有提到、又撤不回的召唤物数量。
 - `{status: 'partial', observe}`：先读这些字段。盟约待选等 `issue` 不接受走位的状态也按它的返回格式给出，带 `reason`。
